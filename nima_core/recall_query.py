@@ -2,6 +2,10 @@
 
 Usage:
     python3 -m nima_core.recall_query "search query" [--top-k 5] [--json-output]
+    python3 -m nima_core.recall_query "weather" --since 24h
+    python3 -m nima_core.recall_query "project" --since 2026-02-01 --until 2026-02-07
+    python3 -m nima_core.recall_query --timeline --since 7d
+    python3 -m nima_core.recall_query --timeline --since 24h --who Alice
 """
 
 import argparse
@@ -25,11 +29,11 @@ def format_human_readable(results: list[dict[str, Any]]) -> str:
         who = str(result.get('who', 'Unknown')).replace('\n', ' ')
         what = str(result.get('what', '')).replace('\n', ' ')
         importance = result.get('importance', 0)
-        timestamp = result.get('timestamp', '')
+        when = result.get('when') or result.get('timestamp_iso') or result.get('timestamp', '')
         
         formatted.append(f"{i}. [{importance:.2f}] {who}: {what}")
-        if timestamp:
-            formatted.append(f"   Timestamp: {timestamp}")
+        if when and when != "None":
+            formatted.append(f"   🕐 {when}")
         formatted.append("")
     
     return '\n'.join(formatted)
@@ -45,8 +49,12 @@ def main(argv=None) -> int:
         Exit code (0 for success, 1 for error)
     """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("query", help="Search query")
+    parser.add_argument("query", nargs="?", default=None, help="Search query (optional with --timeline)")
     parser.add_argument("--top-k", type=int, default=5, help="Number of results (default: 5)")
+    parser.add_argument("--since", help="Only memories after this time (e.g. '24h', '7d', '2026-02-01')")
+    parser.add_argument("--until", help="Only memories before this time")
+    parser.add_argument("--who", help="Filter by person")
+    parser.add_argument("--timeline", action="store_true", help="Show memories by time (no search query needed)")
     parser.add_argument("--json-output", action="store_true", dest="json_output", help="Output as JSON (default: human-readable)")
     parser.add_argument("--data-dir", help="Override data directory path")
     
@@ -54,6 +62,9 @@ def main(argv=None) -> int:
     
     if args.top_k < 1:
         parser.error("--top-k must be a positive integer")
+    
+    if not args.query and not args.timeline:
+        parser.error("either provide a search query or use --timeline")
     
     try:
         # Get configuration
@@ -68,7 +79,20 @@ def main(argv=None) -> int:
         )
         
         # Query memories
-        results = nima.recall(args.query, top_k=args.top_k)
+        if args.timeline:
+            results = nima.temporal_recall(
+                since=args.since,
+                until=args.until,
+                who=args.who,
+                top_k=args.top_k,
+            )
+        else:
+            results = nima.recall(
+                args.query,
+                top_k=args.top_k,
+                since=args.since,
+                until=args.until,
+            )
         
         # Output results
         if args.json_output:
