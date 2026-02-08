@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/lilubot/nima-core/main/assets/banner.png" alt="NIMA — Noosphere Integrated Memory Architecture" width="100%">
+<img src="https://raw.githubusercontent.com/nima-project/nima-core/main/assets/banner.png" alt="NIMA — Noosphere Integrated Memory Architecture" width="100%">
 
 <br>
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![GitHub](https://img.shields.io/badge/GitHub-nima--core-blue?style=flat&logo=github)](https://github.com/lilubot/nima-core)
+[![GitHub](https://img.shields.io/badge/GitHub-nima--core-blue?style=flat&logo=github)](https://github.com/nima-project/nima-core)
 
 **Give your AI agent a mind — not just a database.**
 
