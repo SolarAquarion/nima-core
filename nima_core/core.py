@@ -52,6 +52,7 @@ class NimaCore:
         models_dir: Optional[str] = None,
         config: Optional[NimaConfig] = None,
         care_people: Optional[List[str]] = None,
+        important_people: Optional[Dict[str, float]] = None,
         traits: Optional[Dict[str, float]] = None,
         beliefs: Optional[List[str]] = None,
         auto_init: bool = True,
@@ -65,6 +66,9 @@ class NimaCore:
             models_dir: Where projection model lives (default: NIMA_MODELS_DIR env or ./models)
             config: NimaConfig override (or loads from env)
             care_people: Names that boost CARE affect (e.g. ["Alice", "Bob"])
+            important_people: Dict mapping names to importance weight multipliers
+                              e.g. {"Alice": 1.5, "Bob": 1.3} — these people's
+                              memories get higher priority in smart consolidation
             traits: Self-model traits dict (e.g. {"curious": 0.9})
             beliefs: Self-model beliefs list
             auto_init: Initialize all enabled components immediately
@@ -85,6 +89,7 @@ class NimaCore:
         
         # Identity parameters
         self.care_people = care_people or []
+        self.important_people = important_people or {}
         self.traits = traits or {}
         self.beliefs = beliefs or []
         
@@ -169,11 +174,15 @@ class NimaCore:
             
             # Store if should consolidate
             if processed.should_consolidate:
+                now = datetime.now()
                 self._store_memory({
                     "who": who,
                     "what": content,
                     "importance": importance,
                     "timestamp": datetime.now().isoformat(),
+                    "timestamp_ms": kwargs.get("timestamp_ms", int(now.timestamp() * 1000)),
+                    "timestamp_iso": kwargs.get("timestamp_iso", now.isoformat()),
+                    "when": kwargs.get("when", now.strftime("%Y-%m-%d %H:%M")),
                     "affect": processed.affect.get("dominant") if processed.affect else None,
                     "fe_score": processed.free_energy,
                     "fe_reason": processed.consolidation_reason,
@@ -182,11 +191,15 @@ class NimaCore:
         else:
             # No bridge — store everything above threshold
             if importance > 0.3:
+                now = datetime.now()
                 self._store_memory({
                     "who": who,
                     "what": content,
                     "importance": importance,
                     "timestamp": datetime.now().isoformat(),
+                    "timestamp_ms": kwargs.get("timestamp_ms", int(now.timestamp() * 1000)),
+                    "timestamp_iso": kwargs.get("timestamp_iso", now.isoformat()),
+                    "when": kwargs.get("when", now.strftime("%Y-%m-%d %H:%M")),
                 })
                 result["stored"] = True
         
@@ -404,37 +417,42 @@ class NimaCore:
             logger.error(f"Capture failed: {e}")
             return False
     
-    def dream(self, hours: int = 24) -> Dict:
+    def dream(self, hours: int = 24, deep: bool = False) -> Dict:
         """
-        Run dream consolidation.
+        Run dream consolidation via the DreamEngine.
         
         Processes recent memories through:
-        1. Schema extraction (identify patterns)
-        2. FE-ranked replay (novel memories first)
-        3. Pattern & insight extraction
+        1. FE-ranked memory replay (novel first)
+        2. Pattern detection (emotion, participant, cross-domain)
+        3. Schema extraction (Hopfield-based)
+        4. Creative synthesis (cross-domain connections)
+        5. Insight generation ("aha moments")
         
         Args:
             hours: How many hours of memories to process
+            deep: If True, use tighter thresholds and more passes
         
         Returns:
-            Dict with consolidation results
+            Dict with consolidation results including patterns, insights, schemas
         """
         try:
-            from .cognition.schema_extractor import SchemaExtractor
+            from .cognition.dream_engine import DreamEngine
             from .config import NIMA_DATA_DIR
             
-            # Load memories
-            memories = self._load_memories()
-            if not memories:
-                return {"status": "no_memories", "schemas": 0}
-            
-            # Extract schemas
-            extractor = SchemaExtractor()
-            # This is simplified — full dream engine would do more
+            engine = DreamEngine(
+                data_dir=str(NIMA_DATA_DIR),
+                nima_core=self,
+            )
+            session = engine.dream(hours=hours, deep=deep)
             
             return {
                 "status": "complete",
-                "memories_processed": len(memories),
+                "memories_processed": session.memories_processed,
+                "patterns": engine.get_patterns(),
+                "insights": engine.get_insights(),
+                "schemas": session.schemas_extracted,
+                "summary": session.summary,
+                "duration_seconds": session.duration_seconds,
                 "timestamp": datetime.now().isoformat(),
             }
         except Exception as e:
