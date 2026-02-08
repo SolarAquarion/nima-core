@@ -29,5 +29,12 @@ Thumbs.db
 
 # Environment
 .env
+
+# Internal review artifacts (not for distribution)
+CODE_REVIEW*.md
 FIXES_SUMMARY.md
 VERIFICATION_REPORT.md
+PRIVACY_AUDIT.md
+
+# Test cache
+.pytest_cache/
