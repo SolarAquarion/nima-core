@@ -1,7 +1,7 @@
 ---
 name: nima-core
 description: Biologically-inspired cognitive memory for AI agents. Panksepp affects, Free Energy consolidation, VSA binding, sparse retrieval, temporal prediction, metacognition.
-version: 1.0.0
+version: 1.1.0
 ---
 
 # NIMA Core
@@ -60,11 +60,11 @@ heartbeat.start_background()
 
 Memories from important people get boosted. Emotional content is always kept. Noise is filtered out.
 
-## Enable Components
+## Cognitive Stack
 
-```bash
-export NIMA_V2_ALL=true  # Enable full cognitive stack
-```
+All V2 components are **enabled by default** (v1.1.0+). No configuration needed.
+
+To disable: `export NIMA_V2_ALL=false`
 
 ## API
 
@@ -92,7 +92,7 @@ AFFECTIVE CORE — Panksepp's 7 affects (SEEKING, RAGE, FEAR, LUST, CARE, PANIC,
 |----------|---------|-------------|
 | `NIMA_DATA_DIR` | `./nima_data` | Memory storage path |
 | `NIMA_MODELS_DIR` | `./models` | Model files path |
-| `NIMA_V2_ALL` | `false` | Enable all components |
+| `NIMA_V2_ALL` | `true` | Full cognitive stack (affects, binding, FE, etc.) |
 | `NIMA_SPARSE_RETRIEVAL` | `true` | Two-stage sparse index |
 | `NIMA_PROJECTION` | `true` | 384D → 50KD projection |
 

@@ -144,13 +144,14 @@ Input → Embed (384D) → Project (50KD) → Affect → Bind → FE Decision �
 
 ### Feature Flags
 
-All components controlled via environment variables. Defaults are safe (most OFF).
+All cognitive components are **ON by default** (v1.1.0+). Override with environment variables if needed.
 
 ```bash
-# Enable everything at once
-export NIMA_V2_ALL=true
+# Everything is enabled by default — no setup needed!
+# To disable the full cognitive stack:
+export NIMA_V2_ALL=false
 
-# Or enable individually
+# Or disable individually
 export NIMA_V2_AFFECTIVE=true   # Panksepp's 7 affects
 export NIMA_V2_BINDING=true     # VSA circular convolution
 export NIMA_V2_FE=true          # Free Energy consolidation
