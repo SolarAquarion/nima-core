@@ -11,8 +11,20 @@ Plug-and-play cognitive memory architecture for AI agents.
 ## Install
 
 ```bash
-pip install torch numpy sentence-transformers
-# Copy nima_core/ to your project
+pip install nima-core
+
+# Auto-setup (detects OpenClaw, installs hooks, configures everything)
+nima-core
+openclaw gateway restart
+```
+
+### Manual Hook Install
+
+```bash
+openclaw hooks install /path/to/nima-core
+openclaw hooks enable nima-bootstrap
+openclaw hooks enable nima-recall
+openclaw gateway restart
 ```
 
 ## Quick Start
