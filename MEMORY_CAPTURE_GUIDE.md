@@ -98,9 +98,9 @@ nima.synthesize(
     insight="Mercy (eleison) shares root with olive oil (elaion) — "
             "healing, not legal pardon.",
     domain="theology",
-    sparked_by="Melissa"
+    sparked_by="user"
 )
-# Stored as: "Synthesis [theology] (with Melissa): ..."
+# Stored as: "Synthesis [theology] (with user): ..."
 ```
 
 **Good for:**
