@@ -104,6 +104,13 @@ memories = nima.recall("weather conversations", top_k=5)
 # Explicit capture (bypasses FE gate)
 nima.capture("admin", "System deployed successfully", importance=0.9, memory_type="milestone")
 
+# Capture a synthesized insight (lightweight, 280 char max, no bloat)
+nima.synthesize(
+    "Mercy (eleison) shares root with olive oil (elaion) — healing, not legal pardon.",
+    domain="theology",
+    sparked_by="Melissa",
+)
+
 # Run dream consolidation
 nima.dream(hours=24)
 
@@ -203,6 +210,7 @@ nima = NimaCore(
 nima.experience(content, who, importance, **kwargs) → Dict
 nima.recall(query, top_k=5) → List[Dict]
 nima.capture(who, what, importance, memory_type) → bool
+nima.synthesize(insight, domain, sparked_by, importance) → bool
 nima.dream(hours=24) → Dict
 nima.status() → Dict
 nima.introspect() → Dict | None
