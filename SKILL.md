@@ -8,6 +8,9 @@ version: 1.1.0
 
 Plug-and-play cognitive memory architecture for AI agents.
 
+**Website:** https://nima-core.ai  
+**GitHub:** https://github.com/lilubot/nima-core
+
 ## Install
 
 ```bash
@@ -71,6 +74,7 @@ To disable: `export NIMA_V2_ALL=false`
 - `nima.experience(content, who, importance)` — Process through affect → binding → FE pipeline
 - `nima.recall(query, top_k)` — Semantic memory search
 - `nima.capture(who, what, importance)` — Explicit memory capture (bypasses FE gate)
+- `nima.synthesize(insight, domain, sparked_by, importance)` — Lightweight insight capture (280 char max)
 - `nima.dream(hours)` — Run consolidation (schema extraction)
 - `nima.status()` — System status
 - `nima.introspect()` — Metacognitive self-reflection
