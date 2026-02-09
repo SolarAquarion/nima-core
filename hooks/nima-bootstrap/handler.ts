@@ -38,6 +38,29 @@ const handler: HookHandler = (event: HookEvent) => {
   const timeout = hookConfig.timeout || 15000;
 
   try {
+    // First check if nima_core is importable at all
+    const checkScript = `try:\n    from nima_core import NimaCore\n    print('OK')\nexcept Exception as e:\n    print(f'NOT_FOUND: {e}')`;
+    
+    let checkResult: string;
+    try {
+      checkResult = execFileSync("python3", ["-c", checkScript], {
+        cwd: workspaceDir,
+        timeout: 5000,
+        encoding: "utf-8",
+        stdio: ["pipe", "pipe", "pipe"],
+      }).trim();
+    } catch (e) {
+      // Python or nima_core not available - silently skip
+      console.log("[nima-bootstrap] NIMA not installed, skipping");
+      return;
+    }
+
+    if (checkResult.includes("NOT_FOUND")) {
+      // nima_core not available - silently skip
+      console.log("[nima-bootstrap] NIMA not installed, skipping");
+      return;
+    }
+
     // Find nima_core — check workspace first, then pip
     const localPath = join(workspaceDir, "nima-core", "nima_core");
     const localExists = existsSync(localPath);
@@ -48,8 +71,10 @@ const handler: HookHandler = (event: HookEvent) => {
       `from nima_core import NimaCore`,
       `n = NimaCore()`,
       `s = n.status()`,
-      `print(f'memories={s["memory_count"]}')`,
-      `print(f'v2={s["config"]["any_enabled"]}')`,
+      `print(f'memories={s.get("memory_count", 0)}')`,
+      `config = s.get("config", {})`,
+      `v2 = config.get("v2_enabled", False) if isinstance(config, dict) else False`,
+      `print(f'v2={v2}')`,
     ].filter(Boolean).join("; ");
 
     // Use execFileSync to avoid shell — pass workspace path as argv[1]
@@ -95,16 +120,8 @@ NIMA provides persistent cognitive memory across sessions. Use \`nima.recall(que
 
     console.log(`[nima-bootstrap] ✓ ${memoryCount} memories, v2=${v2Enabled}`);
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error);
-    console.error(`[nima-bootstrap] ${errorMsg}`);
-
-    // Inject error status so agent knows
-    if (!context.bootstrapFiles) context.bootstrapFiles = [];
-    context.bootstrapFiles.push({
-      path: "NIMA_STATUS.md",
-      content: `# NIMA Status\n\n⚠️ **NIMA not available**\n\nError: ${errorMsg}\n\nRun \`python3 -c "from nima_core import NimaCore; print('OK')"\` to debug.\n`,
-      source: "nima-bootstrap",
-    });
+    // Silently skip on any error - don't spam logs
+    console.log("[nima-bootstrap] NIMA not available, skipping");
   }
 };
 
