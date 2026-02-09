@@ -109,7 +109,7 @@ class NimaConfig:
             return default
         
         # Check for global enable
-        all_enabled = env_bool("NIMA_V2_ALL", False)
+        all_enabled = env_bool("NIMA_V2_ALL", True)
         
         # Sparse retrieval and projection default ON (validated)
         sparse_default = True
