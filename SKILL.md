@@ -1,7 +1,15 @@
 ---
 name: nima-core
-description: Biologically-inspired cognitive memory for AI agents. Panksepp affects, Free Energy consolidation, VSA binding, sparse retrieval, temporal prediction, metacognition.
-version: 1.1.0
+description: Biologically-inspired cognitive memory for AI agents. Panksepp affects, Free Energy consolidation, VSA binding, sparse retrieval, temporal prediction, metacognition. Website - https://nima-core.ai
+version: 1.1.1
+metadata:
+  {
+    "openclaw":
+      {
+        "emoji": "🧠",
+        "requires": { "bins": ["python3"] },
+      },
+  }
 ---
 
 # NIMA Core
