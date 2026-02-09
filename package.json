@@ -1,0 +1,11 @@
+{
+  "name": "nima-core-hooks",
+  "version": "1.0.0",
+  "description": "NIMA cognitive memory hooks for OpenClaw agents",
+  "openclaw": {
+    "hooks": [
+      "hooks/nima-bootstrap",
+      "hooks/nima-recall"
+    ]
+  }
+}
