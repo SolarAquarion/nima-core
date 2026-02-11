@@ -153,9 +153,9 @@ nima.capture("admin", "System deployed successfully", importance=0.9, memory_typ
 
 # Capture a synthesized insight (lightweight, 280 char max, no bloat)
 nima.synthesize(
-    "Mercy (eleison) shares root with olive oil (elaion) — healing, not legal pardon.",
-    domain="theology",
-    sparked_by="Melissa",
+    "Insight from conversation: affect precedes cognition in decision-making.",
+    domain="cognitive_science",
+    sparked_by="user",
 )
 
 # Run dream consolidation

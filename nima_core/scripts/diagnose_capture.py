@@ -28,11 +28,11 @@ print()
 print("[2/5] Initializing NimaCore...")
 try:
     nima = NimaCore()
-    print(f"   ✓ NimaCore initialized")
+    print("   ✓ NimaCore initialized")
     print(f"   → Config path: {nima.config.config_path}")
     print(f"   → Data path: {nima.config.data_path}")
 except Exception as e:
-    print(f"   ✗ Failed to initialize: {e}")
+    print(f"   ✗ Failed to initialize ({type(e).__name__}): {e}")
     sys.exit(1)
 
 # Check 3: Config settings
@@ -68,7 +68,7 @@ try:
         what="Test capture from diagnostic script",
         importance=0.1
     )
-    print(f"   ✓ Capture successful!")
+    print("   ✓ Capture successful!")
     print(f"   → Result: {result}")
     
     # Verify it was stored
@@ -94,7 +94,7 @@ print("[Bonus] Checking OpenClaw hooks...")
 hook_dir = Path.home() / ".openclaw/extensions/nima-core/hooks"
 if hook_dir.exists():
     hooks = list(hook_dir.iterdir())
-    print(f"   ✓ Hook directory exists")
+    print("   ✓ Hook directory exists")
     print(f"   → Hooks found: {[h.name for h in hooks]}")
 else:
     print(f"   ⚠️  Hook directory not found: {hook_dir}")
