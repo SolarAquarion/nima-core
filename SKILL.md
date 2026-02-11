@@ -1,7 +1,7 @@
 ---
 name: nima-core
 description: Biologically-inspired cognitive memory for AI agents. Panksepp affects, Free Energy consolidation, VSA binding, sparse retrieval, temporal prediction, metacognition. Website - https://nima-core.ai
-version: 1.1.9
+version: 1.2.0
 metadata:
   {
     "openclaw":
@@ -155,3 +155,13 @@ AFFECTIVE CORE — Panksepp's 7 affects (SEEKING, RAGE, FEAR, LUST, CARE, PANIC,
 - **Solution:** Added `recall_fast.py` CLI using Graphiti SQLite directly — no model loading, ~50-100ms response
 - **Performance:** ~50-250x faster hook recall
 - **Impact:** Eliminates machine lockup from concurrent hook calls
+
+### v1.2.0 — Affective Response Engines + Async Processing
+- **Added:** 4 Layer-2 composite affect engines (DARING, COURAGE, NURTURING, MASTERY)
+- **Added:** Async affective processing with ThreadPoolExecutor — 50,000x speedup on cache hits
+- **Added:** Lazy VSA loading — saves ~173 MB at startup (NIMA_LAZY_LOAD=true)
+- **Added:** Response modulator for dynamic response styling
+- **Added:** Voyage AI embedding support (1024D, optional)
+- **Added:** LRU cache for repeated affective queries (60s TTL)
+- **Performance:** Parallel engine execution, 0.01ms cached lookups
+- **Impact:** Real-time emotional intelligence with minimal resource overhead
