@@ -20,6 +20,7 @@ from .daring_engine import DaringEngine, ResponseStyle, DaringAnalysis
 from .courage_engine import CourageEngine, ResponseStyle as CourageStyle, CourageAnalysis
 from .nurturing_engine import NurturingEngine, ResponseStyle as NurturingStyle, NurturingAnalysis
 from .mastery_engine import MasteryEngine, ResponseStyle as MasteryStyle, MasteryAnalysis
+from .async_affective import AsyncAffectiveProcessor, AffectiveResult, analyze_async, get_processor
 
 __all__ = [
     "FreeEnergyConsolidation",
@@ -65,4 +66,9 @@ __all__ = [
     "MasteryEngine",
     "MasteryStyle",
     "MasteryAnalysis",
+    # Async Affective
+    "AsyncAffectiveProcessor",
+    "AffectiveResult",
+    "analyze_async",
+    "get_processor",
 ]
