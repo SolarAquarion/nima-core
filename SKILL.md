@@ -1,7 +1,7 @@
 ---
 name: nima-core
 description: Biologically-inspired cognitive memory for AI agents. Panksepp affects, Free Energy consolidation, VSA binding, sparse retrieval, temporal prediction, metacognition. Website - https://nima-core.ai
-version: 1.1.8
+version: 1.1.9
 metadata:
   {
     "openclaw":
@@ -113,3 +113,11 @@ AFFECTIVE CORE — Panksepp's 7 affects (SEEKING, RAGE, FEAR, LUST, CARE, PANIC,
 - `README.md` — Full documentation with all settings
 - `nima_core/config/nima_config.py` — All feature flags
 - `.env.example` — Environment variable template
+
+## Changelog
+
+### v1.1.9 — Hook Efficiency Fix
+- **Fixed:** nima-recall hook was spawning NEW Python process on every bootstrap, loading 77MB projection matrix (2-15s delay)
+- **Solution:** Added `recall_fast.py` CLI using Graphiti SQLite directly — no model loading, ~50-100ms response
+- **Performance:** ~50-250x faster hook recall
+- **Impact:** Eliminates machine lockup from concurrent hook calls
