@@ -7,6 +7,19 @@ from .active_inference import ActiveInferenceEngine
 from .hyperbolic_memory import HyperbolicTaxonomy
 from .metacognitive import MetacognitiveLayer
 from .dream_engine import DreamEngine, DreamSession, Insight, Pattern
+from .affect_layer import (
+    LayeredAffectEngine,
+    FoundationAffect,
+    AffectState,
+    CompositeAffect,
+    DomainProfile,
+    AffectTree
+)
+from .response_modulator import DaringResponseModulator
+from .daring_engine import DaringEngine, ResponseStyle, DaringAnalysis
+from .courage_engine import CourageEngine, ResponseStyle as CourageStyle, CourageAnalysis
+from .nurturing_engine import NurturingEngine, ResponseStyle as NurturingStyle, NurturingAnalysis
+from .mastery_engine import MasteryEngine, ResponseStyle as MasteryStyle, MasteryAnalysis
 
 __all__ = [
     "FreeEnergyConsolidation",
@@ -27,4 +40,29 @@ __all__ = [
     "DreamSession",
     "Insight",
     "Pattern",
+    # Affect Layer
+    "LayeredAffectEngine",
+    "FoundationAffect",
+    "AffectState",
+    "CompositeAffect",
+    "DomainProfile",
+    "AffectTree",
+    # Response Modulation
+    "DaringResponseModulator",
+    # DARING Engine
+    "DaringEngine",
+    "ResponseStyle",
+    "DaringAnalysis",
+    # COURAGE Engine
+    "CourageEngine",
+    "CourageStyle",
+    "CourageAnalysis",
+    # NURTURING Engine
+    "NurturingEngine",
+    "NurturingStyle",
+    "NurturingAnalysis",
+    # MASTERY Engine
+    "MasteryEngine",
+    "MasteryStyle",
+    "MasteryAnalysis",
 ]

@@ -51,6 +51,40 @@ nima.experience("Alice asked about the project", who="Alice", importance=0.7)
 results = nima.recall("project")
 ```
 
+## How Memory Capture Works
+
+NIMA provides **three** capture methods:
+
+### 1. Manual Capture (Always Works)
+```python
+nima.capture(who="user", what="what happened", importance=0.8)
+```
+Call this anytime to explicitly store a memory.
+
+### 2. Experience Pipeline (Affects + FE)
+```python
+nima.experience("User asked about...", who="user", importance=0.7)
+```
+Processes through: Affect detection → VSA binding → Free Energy consolidation decision.
+
+### 3. Heartbeat Capture (Automatic)
+Configure the heartbeat service to capture periodically (default: every 10 minutes).
+
+### ⚠️ Important: Hook Events
+
+**OpenClaw currently supports these hook events:**
+- ✅ `agent:bootstrap` — When sessions start
+- ✅ `command:*` — When commands run  
+- ✅ `gateway:startup` — When gateway starts
+- ❌ `message:received` — **NOT AVAILABLE YET** (future feature)
+
+**What this means:**
+- Hooks work for **bootstrap** and **recall** (on session start)
+- **Per-message auto-capture requires `message:received`** — not yet implemented in OpenClaw
+- Use **heartbeat + manual capture** as the reliable approach for now
+
+See `README.md` troubleshooting section for diagnostic scripts.
+
 ## Smart Consolidation
 
 Configure which people, emotions, and topics matter most:
