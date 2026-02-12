@@ -96,6 +96,8 @@ class OtherMindModel:
             names.append("frustrated/targeted")
         if affect & Affects.PANIC:
             names.append("distressed/overwhelmed")
+        if affect & Affects.LUST:
+            names.append("desire/attraction")
         if not names:
             names.append("neutral")
         return ", ".join(names)
@@ -290,20 +292,37 @@ class TheoryOfMindEngine:
         
         This is the core Theory of Mind capability:
         "If I say X, what will David think?"
+        
+        Args:
+            agent_name: The agent to simulate
+            my_message: The message they are responding to
         """
         model = self.model_other_mind(agent_name)
         
-        # Simple simulation based on affect
+        # Analyze the message content to inform the response
+        message_lower = my_message.lower()
+        is_question = any(q in message_lower for q in ['?', 'how', 'what', 'why', 'when', 'where'])
+        is_help_request = any(h in message_lower for h in ['help', 'assist', 'support', 'can you'])
+        
+        # Simulate based on affect + message content
         if model.inferred_affect & Affects.SEEKING:
-            return f"[Simulated {agent_name}]: That's interesting! Tell me more about how that works."
+            if is_question:
+                return f"[Simulated {agent_name}]: That's an interesting question! I'd explore {my_message[:30]}... by looking at the underlying patterns."
+            return f"[Simulated {agent_name}]: That's interesting! Tell me more about {my_message[:30]}..."
         elif model.inferred_affect & Affects.FEAR:
-            return f"[Simulated {agent_name}]: I'm cautious about that. What are the risks?"
+            return f"[Simulated {agent_name}]: I'm cautious about {my_message[:30]}... What are the risks?"
         elif model.inferred_affect & Affects.PLAY:
-            return f"[Simulated {agent_name}]: Cool! Let's experiment with that idea!"
+            return f"[Simulated {agent_name}]: Cool! Let's experiment with {my_message[:30]}... and see what happens!"
         elif model.inferred_affect & Affects.CARE:
-            return f"[Simulated {agent_name}]: I appreciate you sharing that. How can I help?"
+            if is_help_request:
+                return f"[Simulated {agent_name}]: I'd be happy to help with {my_message[:30]}... What do you need?"
+            return f"[Simulated {agent_name}]: I appreciate you sharing that about {my_message[:30]}... How can I support you?"
+        elif model.inferred_affect & Affects.RAGE:
+            return f"[Simulated {agent_name}]: I'm frustrated by {my_message[:30]}... This needs to be fixed."
+        elif model.inferred_affect & Affects.PANIC:
+            return f"[Simulated {agent_name}]: I'm worried about {my_message[:30]}... Are we okay?"
         else:
-            return f"[Simulated {agent_name}]: I see. What comes next?"
+            return f"[Simulated {agent_name}]: I see. Regarding {my_message[:30]}... what comes next?"
     
     def get_all_models(self) -> Dict[str, OtherMindModel]:
         """Get all Theory of Mind models."""
