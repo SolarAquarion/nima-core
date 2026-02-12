@@ -18,25 +18,25 @@ import torch
 from datetime import datetime, timedelta
 
 # Import all systems
-from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
-from cognition.sparse_block_memory import SparseBlockMemory, SparseBlockConfig
-from cognition.consciousness_workspace import (
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
+from .sparse_block_memory import SparseBlockMemory, SparseBlockConfig
+from .consciousness_workspace import (
     GlobalWorkspace, WorkspaceEntry, Agent, AffectiveCore, Affects
 )
-from cognition.phi_estimator import PhiEstimator, PhiMeasurement
-from cognition.self_observer_agent import SelfObserverAgent
-from cognition.self_narrative import (
+from .phi_estimator import PhiEstimator, PhiMeasurement
+from .self_observer_agent import SelfObserverAgent
+from .self_narrative import (
     SelfNarrativeGenerator, NarrativeTheme, SelfNarrative
 )
-from cognition.affective_binding import (
+from .affective_binding import (
     AffectivelyModulatedAgent, BindingConfig
 )
-from cognition.theory_of_mind import (
+from .theory_of_mind import (
     TheoryOfMindEngine, OtherMindModel
 )
-from cognition.dreaming import DreamingEngine, DreamEpisode, DreamSession
-from cognition.volition import VolitionalAgent, Goal, VolitionalWorkspace
-from cognition.nima_consciousness_core import ConsciousnessCore, ConsciousnessConfig
+from .dreaming import DreamingEngine, DreamEpisode, DreamSession
+from .volition import VolitionalAgent, Goal, VolitionalWorkspace
+from .nima_consciousness_core import ConsciousnessCore, ConsciousnessConfig
 
 
 class TestSparseBlockVSA(unittest.TestCase):

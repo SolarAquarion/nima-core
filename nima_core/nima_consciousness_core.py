@@ -37,26 +37,26 @@ from datetime import datetime
 import numpy as np
 
 # Import all 8 systems
-from cognition.consciousness_workspace import (
+from .consciousness_workspace import (
     GlobalWorkspace, WorkspaceEntry, Agent, 
     AffectiveCore, Affects, ConsciousnessMetacognitive
 )
-from cognition.phi_estimator import PhiEstimator, PhiMeasurement
-from cognition.self_observer_agent import SelfObserverAgent
-from cognition.self_narrative import (
+from .phi_estimator import PhiEstimator, PhiMeasurement
+from .self_observer_agent import SelfObserverAgent
+from .self_narrative import (
     SelfNarrativeGenerator, SelfNarrative, NarrativeMetacognitive
 )
-from cognition.affective_binding import (
+from .affective_binding import (
     AffectivelyModulatedAgent, EmotionalRegulator, BindingConfig
 )
-from cognition.theory_of_mind import (
+from .theory_of_mind import (
     TheoryOfMindEngine, OtherMindModel, SocialConsciousnessWorkspace
 )
-from cognition.dreaming import DreamingEngine, DreamSession
-from cognition.volition import VolitionalAgent, Goal, VolitionalWorkspace
+from .dreaming import DreamingEngine, DreamSession
+from .volition import VolitionalAgent, Goal, VolitionalWorkspace
 
-from cognition.sparse_block_memory import SparseBlockMemory, SparseBlockConfig
-from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
+from .sparse_block_memory import SparseBlockMemory, SparseBlockConfig
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
 
 
 @dataclass
