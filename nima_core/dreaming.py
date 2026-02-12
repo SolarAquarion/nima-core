@@ -13,13 +13,10 @@ Author: Lilu
 Date: Feb 12, 2026
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import numpy as np
 import random
 import time
+import logging
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -30,6 +27,9 @@ from .consciousness_workspace import (
 )
 from .sparse_block_vsa import SparseBlockHDVector as HDVector
 from .sparse_block_memory import SparseBlockMemory
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass

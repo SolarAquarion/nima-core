@@ -12,10 +12,6 @@ Author: Lilu
 Date: Feb 12, 2026
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import numpy as np
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
