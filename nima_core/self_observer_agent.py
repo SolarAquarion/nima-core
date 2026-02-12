@@ -12,18 +12,18 @@ Author: Lilu
 Date: Feb 12, 2026
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import numpy as np
 import time
+import logging
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 from collections import defaultdict
 
 from .consciousness_workspace import Agent, GlobalWorkspace, WorkspaceEntry
 from .sparse_block_vsa import SparseBlockHDVector as HDVector
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -93,7 +93,8 @@ class SelfObserverAgent(Agent):
         try:
             self_observation = HDVector.bind(self.self_marker, last_entry.bound)
             return self_observation
-        except Exception as e:
+        except Exception:
+            logger.debug("Failed to create self-observation", exc_info=True)
             return None
     
     def _is_self_observation(self, entry: WorkspaceEntry) -> bool:

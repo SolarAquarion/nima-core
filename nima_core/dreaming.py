@@ -353,40 +353,60 @@ class DreamingEngine:
     def consolidate_to_memory(self, session: DreamSession = None) -> List[int]:
         """
         Consolidate dream insights into real episodic memory.
-        
-        This is how dreams affect waking consciousness - 
+
+        This is how dreams affect waking consciousness -
         insights get stored as memories.
-        
+
         Returns:
             List of memory indices created
         """
         if session is None:
             session = self.current_session
-        
+
         if not session:
             return []
-        
+
+        if not self.memory_store:
+            raise RuntimeError("No memory store available for consolidation")
+
         print(f"\n💾 Consolidating dream insights to memory...")
-        
+
         memory_indices = []
-        
+
         # Store insights as memories
         for insight in session.insights:
             # Create memory entry
-            # In real implementation, this would call memory_store.store()
-            print(f"   Consolidating: {insight}")
-            # Simulate memory index
-            memory_indices.append(len(self.memory_store.memory_vectors) + len(memory_indices))
-        
-        # Store dominant themes
+            memory_idx = self.memory_store.store(
+                content=insight,
+                metadata={
+                    'source': 'dream',
+                    'session_id': session.id,
+                    'type': 'insight',
+                    'timestamp': datetime.now().isoformat()
+                }
+            )
+            memory_indices.append(memory_idx)
+            print(f"   Consolidated insight: {insight[:60]}...")
+
+        # Store dominant themes from top episodes
         for episode in session.episodes[:3]:  # Top 3 episodes
-            print(f"   Remembering dream: {episode.content[:50]}...")
-            memory_indices.append(len(self.memory_store.memory_vectors) + len(memory_indices))
-        
+            memory_idx = self.memory_store.store(
+                content=episode.content,
+                metadata={
+                    'source': 'dream',
+                    'session_id': session.id,
+                    'type': 'episode',
+                    'affective_tone': episode.affective_tone,
+                    'timestamp': datetime.now().isoformat()
+                }
+            )
+            memory_indices.append(memory_idx)
+            print(f"   Remembered dream: {episode.content[:50]}...")
+
         session.consolidation_targets = memory_indices
-        
+
         print(f"✅ Consolidated {len(memory_indices)} dream elements to memory")
-        
+
         return memory_indices
     
     def get_dream_report(self, session: DreamSession = None) -> str:
