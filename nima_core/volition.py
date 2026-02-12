@@ -13,11 +13,8 @@ Author: Lilu
 Date: Feb 12, 2026
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import numpy as np
+import logging
 from typing import Dict, List, Optional, Tuple, Callable
 from dataclasses import dataclass, field
 from collections import defaultdict
@@ -28,6 +25,9 @@ from .consciousness_workspace import (
 )
 from .sparse_block_vsa import SparseBlockHDVector as HDVector
 from .self_narrative import SelfNarrativeGenerator
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -287,7 +287,8 @@ class VolitionalWorkspace(GlobalWorkspace):
                 hyp = agent.propose(self)
                 if hyp is not None:
                     hypotheses.append((agent, hyp))
-            except:
+            except Exception:
+                logger.exception(f"Agent {agent.name} failed to propose")
                 continue
         
         if not hypotheses:
@@ -308,7 +309,6 @@ class VolitionalWorkspace(GlobalWorkspace):
         )
         
         # Create entry
-        from cognition.consciousness_workspace import WorkspaceEntry
         entry = WorkspaceEntry(
             bound=best_hyp,
             source_agent=best_agent.name,
@@ -351,7 +351,7 @@ def demo_volition():
     ws = VolitionalWorkspace(capacity=4)
     
     # Add some regular agents
-    from cognition.affective_binding import DemoAffectiveAgent
+    from .affective_binding import DemoAffectiveAgent
     ws.add_agent(DemoAffectiveAgent("MemoryAgent"))
     ws.add_agent(DemoAffectiveAgent("PatternAgent"))
     

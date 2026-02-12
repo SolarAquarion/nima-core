@@ -11,17 +11,13 @@ Author: Lilu
 Date: Feb 12, 2026
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import numpy as np
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from collections import defaultdict
 from datetime import datetime
 
-from .consciousness_workspace import GlobalWorkspace, WorkspaceEntry
+from .consciousness_workspace import GlobalWorkspace, WorkspaceEntry, Affects
 from .sparse_block_vsa import SparseBlockHDVector as HDVector
 
 
@@ -262,17 +258,15 @@ class SelfNarrativeGenerator:
         
         return result
     
-    def _analyze_affective_tone(self, 
+    def _analyze_affective_tone(self,
                                entries: List[WorkspaceEntry],
                                workspace: GlobalWorkspace) -> str:
         """Analyze overall affective tone of recent experience."""
         if not workspace.affective_core:
             return "neutral"
-        
+
         current = workspace.affective_core.current_affect
-        
-        from cognition.consciousness_workspace import Affects
-        
+
         tones = []
         if current & Affects.SEEKING:
             tones.append("exploratory")
@@ -286,10 +280,12 @@ class SelfNarrativeGenerator:
             tones.append("frustrated")
         if current & Affects.PANIC:
             tones.append("distressed")
-        
+        if current & Affects.LUST:
+            tones.append("desire/attraction")
+
         if not tones:
             tones.append("neutral")
-        
+
         return ", ".join(tones)
     
     def _calculate_recursion_depth(self, entries: List[WorkspaceEntry]) -> int:
