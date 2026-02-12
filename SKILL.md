@@ -214,6 +214,22 @@ See `docs/INTEGRATION_GUIDE.md` for complete idiot-proof instructions.
 
 ---
 
+## Security Review Checklist
+
+**Before installing in production, verify:**
+
+1. **Package Source** — Confirm PyPI `nima-core` matches GitHub `lilubot/nima-core` (not squatted)
+2. **Inspect Artifacts** — Check `setup.py`, `requirements.txt` for no network calls in install
+3. **Review Hooks** — Inspect `hooks/nima-bootstrap/handler.ts` and `hooks/nima-recall/handler.ts` for no telemetry
+4. **Backup Config** — `cp ~/.openclaw/openclaw.json ~/.openclaw/openclaw.json.backup`
+5. **Limit Paths** — Don't point `NIMA_MARKDOWN_DIR` at home or sensitive directories
+6. **Test Isolated** — Run in Docker/container first to observe behavior
+7. **Kill Switches** — Set `NIMA_V2_DISABLED=true` to evaluate incrementally
+
+**See `SECURITY.md` for complete audit guide.**
+
+---
+
 ## Security & Data Flow
 
 ### Install Mechanism
