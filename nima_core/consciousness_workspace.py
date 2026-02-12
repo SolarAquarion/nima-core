@@ -10,22 +10,16 @@ Date: Feb 12, 2026
 """
 
 import numpy as np
+import time
+import logging
 from typing import Dict, List, Callable, Optional, Set, Tuple
 from dataclasses import dataclass, field
 from collections import deque
-import time
 
-# Import VSA components
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent))
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
 
-try:
-    from sparse_block_vsa import SparseBlockHDVector as HDVector
-except ImportError:
-    # Fallback stub
-    class SparseBlockHDVector:
-        pass
+
+logger = logging.getLogger(__name__)
 
 
 # =============================================================================
@@ -226,13 +220,6 @@ class Agent:
 # Affective Core Interface (Stub for integration)
 # =============================================================================
 
-# Import HDVector for affective core
-import numpy as np
-try:
-    from .sparse_block_vsa import SparseBlockHDVector as HDVector
-except ImportError:
-    from sparse_block_vsa import SparseBlockHDVector as HDVector
-
 
 class AffectiveCore:
     """
@@ -259,8 +246,6 @@ class AffectiveCore:
         Returns:
             HDVector encoding current affective state, or None
         """
-        import numpy as np
-        
         # Create a simple affect encoding
         rng = np.random.default_rng(self.current_affect)
         affect_vec = HDVector(block_dim=500, num_blocks=100, rng=rng)
@@ -388,8 +373,9 @@ class GlobalWorkspace:
                 hyp = agent.propose(self)
                 if hyp is not None:
                     hypotheses.append((agent, hyp))
-            except Exception as e:
+            except Exception:
                 # Agent failed to propose - skip
+                logger.debug(f"Agent {agent.name} failed to propose", exc_info=True)
                 continue
         
         if not hypotheses:

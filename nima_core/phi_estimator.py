@@ -14,25 +14,22 @@ Date: Feb 12, 2026
 """
 
 import numpy as np
+import time
+import logging
 from typing import Dict, List, Tuple, Optional
 from dataclasses import dataclass
-import time
-import sys
-from pathlib import Path
 
-# Setup paths for imports
-sys.path.insert(0, str(Path(__file__).parent))
-sys.path.insert(0, str(Path(__file__).parent.parent / 'retrieval'))
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
 
 try:
-    from sparse_block_vsa import SparseBlockHDVector as HDVector
-    from resonator import ResonatorNetwork
+    from ..retrieval.resonator import ResonatorNetwork
 except ImportError:
-    # Fallback stub if modules not available
-    class SparseBlockHDVector:
-        pass
+    # Fallback stub if module not available
     class ResonatorNetwork:
         pass
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -197,8 +194,9 @@ class PhiEstimator:
             # Run resonator dynamics
             factors = self.resonator.factor(bound_vector)
             return factors
-        except Exception as e:
+        except Exception:
             # Decomposition failed
+            logger.debug("Decomposition failed for bound_vector", exc_info=True)
             return None
     
     def _rebind_factors(self, factors: Dict[str, HDVector]) -> HDVector:
