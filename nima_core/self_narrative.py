@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from collections import defaultdict
 from datetime import datetime
 
-from cognition.consciousness_workspace import GlobalWorkspace, WorkspaceEntry
-from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
+from .consciousness_workspace import GlobalWorkspace, WorkspaceEntry
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
 
 
 @dataclass

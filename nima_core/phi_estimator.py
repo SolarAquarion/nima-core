@@ -17,22 +17,22 @@ import numpy as np
 from typing import Dict, List, Tuple, Optional
 from dataclasses import dataclass
 import time
+import sys
+from pathlib import Path
+
+# Setup paths for imports
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent.parent / 'retrieval'))
 
 try:
-    from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
-    from retrieval.resonator import ResonatorNetwork
+    from sparse_block_vsa import SparseBlockHDVector as HDVector
+    from resonator import ResonatorNetwork
 except ImportError:
-    try:
-        from sparse_block_vsa import SparseBlockHDVector as HDVector
-        from retrieval.resonator import ResonatorNetwork
-    except ImportError:
-        import sys
-        from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).parent))
-        sys.path.insert(0, str(Path(__file__).parent.parent / 'retrieval'))
-        from sparse_block_vsa import SparseBlockHDVector as HDVector
-        from resonator import ResonatorNetwork
-        from resonator import ResonatorNetwork
+    # Fallback stub if modules not available
+    class SparseBlockHDVector:
+        pass
+    class ResonatorNetwork:
+        pass
 
 
 @dataclass

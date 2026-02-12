@@ -22,8 +22,8 @@ from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 from collections import defaultdict
 
-from cognition.consciousness_workspace import Agent, GlobalWorkspace, WorkspaceEntry
-from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
+from .consciousness_workspace import Agent, GlobalWorkspace, WorkspaceEntry
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
 
 
 @dataclass

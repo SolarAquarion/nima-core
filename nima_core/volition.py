@@ -23,11 +23,11 @@ from dataclasses import dataclass, field
 from collections import defaultdict
 from datetime import datetime
 
-from cognition.consciousness_workspace import (
+from .consciousness_workspace import (
     GlobalWorkspace, WorkspaceEntry, Agent, AffectiveCore, Affects
 )
-from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
-from cognition.self_narrative import SelfNarrativeGenerator
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
+from .self_narrative import SelfNarrativeGenerator
 
 
 @dataclass

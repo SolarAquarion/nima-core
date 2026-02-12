@@ -16,17 +16,16 @@ from collections import deque
 import time
 
 # Import VSA components
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+
 try:
-    from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
+    from sparse_block_vsa import SparseBlockHDVector as HDVector
 except ImportError:
-    try:
-        from sparse_block_vsa import SparseBlockHDVector as HDVector
-    except ImportError:
-        # Fallback for standalone use
-        import sys
-        from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).parent))
-        from sparse_block_vsa import SparseBlockHDVector as HDVector
+    # Fallback stub
+    class SparseBlockHDVector:
+        pass
 
 
 # =============================================================================
@@ -230,7 +229,7 @@ class Agent:
 # Import HDVector for affective core
 import numpy as np
 try:
-    from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
+    from .sparse_block_vsa import SparseBlockHDVector as HDVector
 except ImportError:
     from sparse_block_vsa import SparseBlockHDVector as HDVector
 

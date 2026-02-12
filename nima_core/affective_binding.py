@@ -20,10 +20,10 @@ import numpy as np
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 
-from cognition.consciousness_workspace import (
+from .consciousness_workspace import (
     GlobalWorkspace, Agent, WorkspaceEntry, AffectiveCore, Affects
 )
-from cognition.sparse_block_vsa import SparseBlockHDVector as HDVector
+from .sparse_block_vsa import SparseBlockHDVector as HDVector
 
 
 @dataclass
