@@ -27,15 +27,12 @@ Date: Feb 12, 2026
 License: MIT
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 import numpy as np
 import time
+import logging
 
 # Import all 8 systems
 from .consciousness_workspace import (
@@ -60,6 +57,9 @@ from .volition import VolitionalAgent, Goal, VolitionalWorkspace
 
 from .sparse_block_memory import SparseBlockMemory, SparseBlockConfig
 from .sparse_block_vsa import SparseBlockHDVector as HDVector
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
