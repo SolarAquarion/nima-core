@@ -112,10 +112,14 @@ class AffectCorrelation:
         if target_idx is None:
             return []
         
-        # Collect correlation data
+        # Collect correlation data under lock
         correlations: Dict[str, List[Tuple[float, float]]] = {}
         
-        for trans in self._transitions:
+        with self._lock:
+            # Snapshot transitions for thread-safe iteration
+            transitions = list(self._transitions)
+        
+        for trans in transitions:
             # Calculate change in target affect
             delta = trans.to_values[target_idx] - trans.from_values[target_idx]
             
@@ -165,7 +169,10 @@ class AffectCorrelation:
         """
         sensitivities: Dict[str, List[float]] = {a: [] for a in AFFECTS}
         
-        for trans in self._transitions:
+        with self._lock:
+            transitions = list(self._transitions)
+        
+        for trans in transitions:
             for i, affect in enumerate(AFFECTS):
                 delta = abs(trans.to_values[i] - trans.from_values[i])
                 sensitivities[affect].append(delta)
@@ -189,7 +196,10 @@ class AffectCorrelation:
         """
         distribution: Dict[str, int] = {}
         
-        for trans in self._transitions:
+        with self._lock:
+            transitions = list(self._transitions)
+        
+        for trans in transitions:
             for affect in trans.input_affects.keys():
                 distribution[affect] = distribution.get(affect, 0) + 1
         
@@ -205,7 +215,8 @@ class AffectCorrelation:
         Returns:
             List of transition summaries
         """
-        recent = self._transitions[-count:] if count < len(self._transitions) else self._transitions
+        with self._lock:
+            recent = list(self._transitions)[-count:] if self._transitions else []
         
         result = []
         for trans in recent:
@@ -224,13 +235,16 @@ class AffectCorrelation:
     
     def clear(self) -> None:
         """Clear all transition history."""
-        self._transitions = []
+        with self._lock:
+            self._transitions.clear()
     
     def __len__(self) -> int:
-        return len(self._transitions)
+        with self._lock:
+            return len(self._transitions)
     
     def __repr__(self) -> str:
-        return f"AffectCorrelation({len(self._transitions)} transitions)"
+        with self._lock:
+            return f"AffectCorrelation({len(self._transitions)} transitions)"
 
 
 def detect_emotional_patterns(

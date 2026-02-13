@@ -145,8 +145,10 @@ class AffectHistory:
             metadata=metadata or {}
         )
         
-        self._snapshots.append(snapshot)
-        self._prune()
+        with self._lock:
+            self._snapshots.append(snapshot)
+            self._prune()
+        
         self._save()
         
         return snapshot
@@ -225,18 +227,19 @@ class AffectHistory:
         Returns:
             Nearest snapshot within 1 hour, or None
         """
-        if not self._snapshots:
+        with self._lock:
+            if not self._snapshots:
+                return None
+            
+            closest = min(
+                self._snapshots,
+                key=lambda s: abs(s.timestamp - timestamp)
+            )
+            
+            # Only return if within 1 hour
+            if abs(closest.timestamp - timestamp) < 3600:
+                return closest
             return None
-        
-        closest = min(
-            self._snapshots,
-            key=lambda s: abs(s.timestamp - timestamp)
-        )
-        
-        # Only return if within 1 hour
-        if abs(closest.timestamp - timestamp) < 3600:
-            return closest
-        return None
     
     def get_timeline(
         self, 
@@ -253,9 +256,10 @@ class AffectHistory:
         Returns:
             List of snapshots, oldest first
         """
-        cutoff = time.time() - (duration_hours * 3600)
-        result = [s for s in self._snapshots if s.timestamp > cutoff]
-        return result[-limit:] if len(result) > limit else result
+        with self._lock:
+            cutoff = time.time() - (duration_hours * 3600)
+            result = [s for s in self._snapshots if s.timestamp > cutoff]
+            return result[-limit:] if len(result) > limit else result
     
     def get_dominant_timeline(
         self,
@@ -330,11 +334,14 @@ class AffectHistory:
     
     def clear(self) -> None:
         """Clear all history."""
-        self._snapshots = []
+        with self._lock:
+            self._snapshots = []
         self._save()
     
     def __len__(self) -> int:
-        return len(self._snapshots)
+        with self._lock:
+            return len(self._snapshots)
     
     def __repr__(self) -> str:
-        return f"AffectHistory({len(self._snapshots)} snapshots, max_age={self.max_age_hours}h)"
+        with self._lock:
+            return f"AffectHistory({len(self._snapshots)} snapshots, max_age={self.max_age_hours}h)"
