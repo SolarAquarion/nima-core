@@ -1,5 +1,7 @@
 # NIMA Dynamic Affect System
 
+![NIMA Core Banner](assets/banner.png)
+
 **Biologically-inspired emotional intelligence for AI agents.**
 
 > "An AI shouldn't just *say* it's happy — it should *feel* the momentum of joy, the lingering decay of sadness, and the sudden spark of curiosity."
