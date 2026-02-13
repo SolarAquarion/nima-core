@@ -46,6 +46,8 @@ from .exceptions import (
     StatePersistenceError,
 )
 from .affect_interactions import apply_cross_affect_interactions
+from .affect_history import AffectHistory
+from .affect_correlation import AffectCorrelation
 
 
 # Canonical affect order
@@ -201,6 +203,15 @@ class DynamicAffectSystem:
         # Current state (mutable, persisted)
         self._current: Optional[AffectVector] = None
         self._load_state()
+        
+        # History and correlation tracking
+        self.history = AffectHistory(
+            max_snapshots=1000,
+            max_age_hours=168,  # 1 week
+            persist_dir=self.data_dir,
+            identity_name=identity_name
+        )
+        self.correlation = AffectCorrelation(window_size=100)
     
     def _load_state(self) -> None:
         """Load persisted state or initialize to baseline."""
@@ -394,9 +405,27 @@ class DynamicAffectSystem:
         # Bound to [0, 1]
         new_values = np.clip(new_values, 0.0, 1.0)
         
+        # Record transition for correlation analysis
+        old_values = self._current.values.copy() if self._current else self.baseline.values.copy()
+        
         # Update state
         self._current = AffectVector(new_values, source="blended")
         self._save_state()
+        
+        # Record history snapshot
+        self.history.record(
+            values=new_values,
+            baseline=self.baseline.values,
+            source="input",
+            metadata={"inputs": detected_affect, "intensity": intensity}
+        )
+        
+        # Record correlation transition
+        self.correlation.record_transition(
+            input_affects=detected_affect,
+            from_state=old_values,
+            to_state=new_values
+        )
         
         return self._current
     
