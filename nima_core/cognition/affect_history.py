@@ -174,9 +174,13 @@ class AffectHistory:
             return
         
         try:
+            # Snapshot under lock to avoid race with mutations
+            with self._lock:
+                snapshots = list(self._snapshots)
+            
             path = self.persist_dir / f"history_{self.identity_name}.json"
             data = {
-                "snapshots": [s.to_dict() for s in self._snapshots],
+                "snapshots": [s.to_dict() for s in snapshots],
                 "saved_at": time.time()
             }
             # Atomic write
@@ -206,16 +210,18 @@ class AffectHistory:
             with open(path, 'r') as f:
                 data = json.load(f)
             
-            self._snapshots = [
-                AffectSnapshot.from_dict(s) 
-                for s in data.get("snapshots", [])
-            ]
+            with self._lock:
+                self._snapshots = [
+                    AffectSnapshot.from_dict(s) 
+                    for s in data.get("snapshots", [])
+                ]
             
             # Prune on load
             self._prune()
-        except Exception as e:
+        except (OSError, json.JSONDecodeError, ValueError) as e:
             logger.warning(f"Failed to load affect history, starting fresh: {e}")
-            self._snapshots = []
+            with self._lock:
+                self._snapshots = []
     
     def get_state_at(self, timestamp: float) -> Optional[AffectSnapshot]:
         """

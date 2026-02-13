@@ -260,11 +260,20 @@ class DynamicAffectSystem:
         """Persist current state to disk with atomic write."""
         import tempfile
         try:
+            # Snapshot under lock to avoid race with concurrent updates
+            with self._lock:
+                current_data = self._current.to_dict() if self._current else None
+                baseline_data = self.baseline.to_dict()
+                identity = self.identity_name
+            
+            if current_data is None:
+                return
+            
             data = {
                 "version": 1,
-                "current": self._current.to_dict(),
-                "baseline": self.baseline.to_dict(),
-                "identity_name": self.identity_name,
+                "current": current_data,
+                "baseline": baseline_data,
+                "identity_name": identity,
                 "saved_at": datetime.now().isoformat(),
             }
             # Atomic write: write to temp file, then rename
