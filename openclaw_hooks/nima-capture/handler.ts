@@ -73,7 +73,6 @@ const DEFAULT_CONFIG = {
     "🎭 AFFECT STATE",
     "GatewayRestart:",
   ],
-  capture_assistant: false,
   max_content_length: 500,
 };
 
@@ -174,6 +173,7 @@ function findCaptureScript(workspaceDir: string): string | null {
 
 /**
  * Store memory via capture CLI
+ * Note: execFileSync with array args is safe from shell injection
  */
 function captureMemory(
   workspaceDir: string,
@@ -190,20 +190,20 @@ function captureMemory(
       return false;
     }
     
-    // Escape args
-    const escapedWho = who.replace(/"/g, '\\"').replace(/\n/g, ' ');
-    const escapedWhat = what.replace(/"/g, '\\"').replace(/\n/g, ' ');
-    
+    // execFileSync with array args is safe - no shell interpolation
+    // Using -I flag for Python isolated mode to prevent path hijacking
     const result = execFileSync(
       "python3",
-      [captureScript, escapedWho, escapedWhat, "--importance", importance.toFixed(2), "--type", "conversation"],
+      ["-I", captureScript, who, what, "--importance", importance.toFixed(2), "--type", "conversation"],
       { cwd: workspaceDir, timeout, encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] }
     ).trim();
     
     return result.includes("captured") || result.includes("✅");
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.includes("ETIMEDOUT") && !msg.includes("SIGTERM")) {
+    const isTimeout = err && typeof err === "object" && 
+      ("killed" in err || (err as NodeJS.ErrnoException).code === "ETIMEDOUT");
+    if (!isTimeout) {
+      const msg = err instanceof Error ? err.message : String(err);
       console.error("[nima-capture] Error:", msg.substring(0, 100));
     }
     return false;
