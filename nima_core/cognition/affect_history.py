@@ -13,12 +13,17 @@ Date: Feb 13, 2026
 """
 
 import json
+import logging
+import threading
 import time
 import numpy as np
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any
 from pathlib import Path
 from datetime import datetime
+
+# Set up logging
+logger = logging.getLogger(__name__)
 
 
 # Panksepp 7-affect order
@@ -99,6 +104,7 @@ class AffectHistory:
         self.max_age_hours = max_age_hours
         self.persist_dir = persist_dir
         self.identity_name = identity_name
+        self._lock = threading.RLock()
         self._snapshots: List[AffectSnapshot] = []
         
         # Load existing history if persistence enabled
@@ -139,8 +145,10 @@ class AffectHistory:
             metadata=metadata or {}
         )
         
-        self._snapshots.append(snapshot)
-        self._prune()
+        with self._lock:
+            self._snapshots.append(snapshot)
+            self._prune()
+        
         self._save()
         
         return snapshot
@@ -166,9 +174,13 @@ class AffectHistory:
             return
         
         try:
+            # Snapshot under lock to avoid race with mutations
+            with self._lock:
+                snapshots = list(self._snapshots)
+            
             path = self.persist_dir / f"history_{self.identity_name}.json"
             data = {
-                "snapshots": [s.to_dict() for s in self._snapshots],
+                "snapshots": [s.to_dict() for s in snapshots],
                 "saved_at": time.time()
             }
             # Atomic write
@@ -183,8 +195,7 @@ class AffectHistory:
                 temp_path = Path(f.name)
             temp_path.replace(path)
         except Exception as e:
-            # Don't crash on save errors
-            pass
+            logger.warning(f"Failed to save affect history: {e}")
     
     def _load(self) -> None:
         """Load history from disk."""
@@ -199,16 +210,18 @@ class AffectHistory:
             with open(path, 'r') as f:
                 data = json.load(f)
             
-            self._snapshots = [
-                AffectSnapshot.from_dict(s) 
-                for s in data.get("snapshots", [])
-            ]
+            with self._lock:
+                self._snapshots = [
+                    AffectSnapshot.from_dict(s) 
+                    for s in data.get("snapshots", [])
+                ]
             
             # Prune on load
             self._prune()
-        except Exception:
-            # Start fresh on load errors
-            self._snapshots = []
+        except (OSError, json.JSONDecodeError, ValueError) as e:
+            logger.warning(f"Failed to load affect history, starting fresh: {e}")
+            with self._lock:
+                self._snapshots = []
     
     def get_state_at(self, timestamp: float) -> Optional[AffectSnapshot]:
         """
@@ -220,18 +233,19 @@ class AffectHistory:
         Returns:
             Nearest snapshot within 1 hour, or None
         """
-        if not self._snapshots:
+        with self._lock:
+            if not self._snapshots:
+                return None
+            
+            closest = min(
+                self._snapshots,
+                key=lambda s: abs(s.timestamp - timestamp)
+            )
+            
+            # Only return if within 1 hour
+            if abs(closest.timestamp - timestamp) < 3600:
+                return closest
             return None
-        
-        closest = min(
-            self._snapshots,
-            key=lambda s: abs(s.timestamp - timestamp)
-        )
-        
-        # Only return if within 1 hour
-        if abs(closest.timestamp - timestamp) < 3600:
-            return closest
-        return None
     
     def get_timeline(
         self, 
@@ -248,9 +262,10 @@ class AffectHistory:
         Returns:
             List of snapshots, oldest first
         """
-        cutoff = time.time() - (duration_hours * 3600)
-        result = [s for s in self._snapshots if s.timestamp > cutoff]
-        return result[-limit:] if len(result) > limit else result
+        with self._lock:
+            cutoff = time.time() - (duration_hours * 3600)
+            result = [s for s in self._snapshots if s.timestamp > cutoff]
+            return result[-limit:] if len(result) > limit else result
     
     def get_dominant_timeline(
         self,
@@ -325,11 +340,14 @@ class AffectHistory:
     
     def clear(self) -> None:
         """Clear all history."""
-        self._snapshots = []
+        with self._lock:
+            self._snapshots = []
         self._save()
     
     def __len__(self) -> int:
-        return len(self._snapshots)
+        with self._lock:
+            return len(self._snapshots)
     
     def __repr__(self) -> str:
-        return f"AffectHistory({len(self._snapshots)} snapshots, max_age={self.max_age_hours}h)"
+        with self._lock:
+            return f"AffectHistory({len(self._snapshots)} snapshots, max_age={self.max_age_hours}h)"
