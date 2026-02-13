@@ -9,14 +9,14 @@
  * - Scores importance based on content analysis
  * - Stores in Lilu memory via capture.py CLI
  * 
+ * Requirements:
+ * - lilu_core with cli/capture.py in workspace
+ * 
  * Configuration (in openclaw.json):
  *   hooks.internal.entries["nima-capture"]: {
  *     enabled: true,
  *     min_length: 10,
- *     importance_base: 0.3,
- *     importance_boost_keywords: ["important", "remember", "don't forget"],
- *     skip_patterns: ["HEARTBEAT", "System:", "Pre-compaction"],
- *     capture_assistant: false
+ *     importance_base: 0.3
  *   }
  * 
  * Created: Feb 13, 2026
@@ -91,7 +91,7 @@ function calculateImportance(content: string, config: typeof DEFAULT_CONFIG): nu
     }
   }
   
-  // Boost for questions (seeking information)
+  // Boost for questions
   if (content.includes("?")) {
     score += 0.1;
   }
@@ -104,12 +104,11 @@ function calculateImportance(content: string, config: typeof DEFAULT_CONFIG): nu
     }
   }
   
-  // Longer messages often contain more important info
+  // Longer messages = more important
   if (content.length > 200) {
     score += 0.1;
   }
   
-  // Cap at 1.0
   return Math.min(1.0, score);
 }
 
@@ -119,26 +118,16 @@ function calculateImportance(content: string, config: typeof DEFAULT_CONFIG): nu
 function extractSender(event: HookEvent): string {
   const data = event.data;
   
-  // Try various sender fields
-  if (data?.sender?.name) {
-    return data.sender.name;
-  }
-  if (data?.sender?.username) {
-    return `@${data.sender.username}`;
-  }
-  if (data?.sender?.id) {
-    return `user:${data.sender.id}`;
-  }
+  if (data?.sender?.name) return data.sender.name;
+  if (data?.sender?.username) return `@${data.sender.username}`;
+  if (data?.sender?.id) return `user:${data.sender.id}`;
   
-  // Check metadata
   if (data?.metadata) {
     const meta = data.metadata as Record<string, unknown>;
     if (meta.from_name) return String(meta.from_name);
     if (meta.username) return `@${meta.username}`;
-    if (meta.sender_name) return String(meta.sender_name);
   }
   
-  // Fallback
   return "unknown";
 }
 
@@ -146,15 +135,13 @@ function extractSender(event: HookEvent): string {
  * Check if message should be skipped
  */
 function shouldSkip(content: string, config: typeof DEFAULT_CONFIG): boolean {
-  // Skip short messages
   if (content.length < config.min_length) return true;
   
-  // Skip patterns
   for (const pattern of config.skip_patterns) {
     if (content.includes(pattern)) return true;
   }
   
-  // Skip code-heavy messages (likely tool outputs)
+  // Skip code-heavy messages
   const codeIndicators = ["```", "import ", "function ", "const ", "export "];
   const codeMatches = codeIndicators.filter(ind => content.includes(ind)).length;
   if (codeMatches >= 2 && content.length > 500) return true;
@@ -171,7 +158,22 @@ function truncateContent(content: string, maxLength: number): string {
 }
 
 /**
- * Store memory via Lilu capture CLI
+ * Find capture script
+ */
+function findCaptureScript(workspaceDir: string): string | null {
+  const paths = [
+    join(workspaceDir, "lilu_core", "cli", "capture.py"),
+    join(workspaceDir, "nima-core", "cli", "capture.py"),
+  ];
+  
+  for (const p of paths) {
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+/**
+ * Store memory via capture CLI
  */
 function captureMemory(
   workspaceDir: string,
@@ -181,33 +183,21 @@ function captureMemory(
   timeout: number = 5000
 ): boolean {
   try {
-    const captureScript = join(workspaceDir, "lilu_core", "cli", "capture.py");
+    const captureScript = findCaptureScript(workspaceDir);
     
-    if (!existsSync(captureScript)) {
-      console.log("[nima-capture] capture.py not found at", captureScript);
+    if (!captureScript) {
+      console.log("[nima-capture] capture.py not found");
       return false;
     }
     
-    // Escape args for shell
+    // Escape args
     const escapedWho = who.replace(/"/g, '\\"').replace(/\n/g, ' ');
     const escapedWhat = what.replace(/"/g, '\\"').replace(/\n/g, ' ');
     
-    // Run capture.py
     const result = execFileSync(
       "python3",
-      [
-        captureScript,
-        escapedWho,
-        escapedWhat,
-        "--importance", importance.toFixed(2),
-        "--type", "conversation",
-      ],
-      {
-        cwd: workspaceDir,
-        timeout,
-        encoding: "utf-8",
-        stdio: ["pipe", "pipe", "pipe"],
-      }
+      [captureScript, escapedWho, escapedWhat, "--importance", importance.toFixed(2), "--type", "conversation"],
+      { cwd: workspaceDir, timeout, encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] }
     ).trim();
     
     return result.includes("captured") || result.includes("✅");
@@ -225,9 +215,7 @@ function captureMemory(
  */
 const handler: HookHandler = async (event: HookEvent) => {
   // Only handle message_received
-  if (event.type !== "message" || event.action !== "received") {
-    return;
-  }
+  if (event.type !== "message" || event.action !== "received") return;
 
   // Skip subagent sessions
   if (event.sessionKey?.includes(":subagent:")) return;

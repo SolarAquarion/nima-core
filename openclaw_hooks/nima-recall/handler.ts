@@ -1,8 +1,18 @@
 /**
- * NIMA Auto-Recall Hook (Ultra-Fast Version)
+ * NIMA Recall Hook
  * 
- * Queries NIMA memory on session bootstrap using lightweight keyword search.
- * NO heavy ML models loaded - pure text matching for instant results.
+ * Queries memory on session bootstrap and injects relevant memories.
+ * Works with lilu_core memory system.
+ * 
+ * Requirements:
+ * - lilu_core with cli/recall.py or cli/quick_recall.py in workspace
+ * 
+ * Configuration (in openclaw.json):
+ *   hooks.internal.entries["nima-recall"]: {
+ *     enabled: true,
+ *     limit: 3,
+ *     timeout: 15000
+ *   }
  */
 
 import { execFileSync } from "child_process";
@@ -60,29 +70,52 @@ function extractRecentContext(sessionFile: string, maxLines: number = 100): stri
 }
 
 /**
- * Query NIMA using ultra-fast CLI (no heavy models loaded)
+ * Find recall script
  */
-function queryNIMAFast(workspaceDir: string, query: string, limit: number): string | null {
+function findRecallScript(workspaceDir: string): { script: string; args: string[] } | null {
+  const paths = [
+    { script: join(workspaceDir, "lilu_core", "cli", "quick_recall.py"), args: [] },
+    { script: join(workspaceDir, "lilu_core", "cli", "recall.py"), args: [] },
+  ];
+  
+  for (const p of paths) {
+    if (existsSync(p.script)) {
+      return p;
+    }
+  }
+  return null;
+}
+
+/**
+ * Query memory for relevant context
+ */
+function queryMemory(workspaceDir: string, query: string, limit: number, timeout: number): string | null {
   try {
-    // Use lightweight recall script - NO embeddings, NO model loading
-    const scriptPath = join(workspaceDir, "nima-core", "nima_core", "cli", "recall_fast.py");
+    const scriptInfo = findRecallScript(workspaceDir);
     
-    // Fallback: try system path if not in workspace
-    const args = existsSync(scriptPath) 
-      ? [scriptPath, query, "--top-k", String(limit)]
-      : ["-m", "nima_core.cli.recall_fast", query, "--top-k", String(limit)];
+    if (!scriptInfo) {
+      console.log("[nima-recall] recall script not found");
+      return null;
+    }
+    
+    const args = [scriptInfo.script, query, "--top", String(limit), "--compact"];
     
     const result = execFileSync("python3", args, {
       cwd: workspaceDir,
-      timeout: 5000, // 5 second timeout (was 15s)
+      timeout,
       encoding: "utf-8",
       stdio: ["pipe", "pipe", "pipe"],
     }).trim();
 
+    // Check for no results
+    if (result.toLowerCase().includes("no relevant memories") || 
+        result.toLowerCase().includes("no matches")) {
+      return null;
+    }
+
     return result || null;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    // Silently fail - don't spam logs on timeout
     if (!msg.includes("ETIMEDOUT") && !msg.includes("SIGTERM")) {
       console.error("[nima-recall] Query error:", msg.substring(0, 100));
     }
@@ -99,16 +132,17 @@ function formatResults(raw: string, querySnippet: string): string {
 
   let md = `# 🔮 NIMA Recall\n\n`;
   md += `**Context:** ${querySnippet.substring(0, 100)}${querySnippet.length > 100 ? "..." : ""}\n\n`;
-
+  
   for (let i = 0; i < lines.length; i++) {
-    const parts = lines[i].split("|");
-    const who = parts[0]?.trim() || "?";
-    const what = parts.slice(1).join("|").trim() || lines[i];
-    const truncated = what.length > 150 ? what.substring(0, 150) + "..." : what;
-    md += `**[${i + 1}]** ${who}: ${truncated}\n\n`;
+    // Handle different output formats
+    const line = lines[i];
+    // Skip header lines
+    if (line.startsWith("🧠") || line.startsWith("=") || line.startsWith("-")) continue;
+    
+    md += `**[${i + 1}]** ${line}\n\n`;
   }
 
-  md += `---\n*${lines.length} memories retrieved*\n`;
+  md += `---\n*Memories retrieved from conversation history*\n`;
   return md;
 }
 
@@ -127,6 +161,7 @@ const handler: HookHandler = async (event) => {
   const hookConfig = (event.context.cfg as any)?.hooks?.internal?.entries?.["nima-recall"] || {};
   if (hookConfig.enabled === false) return;
   const limit = hookConfig.limit ?? 3;
+  const timeout = hookConfig.timeout ?? 15000;
 
   try {
     // Extract conversation context
@@ -140,8 +175,8 @@ const handler: HookHandler = async (event) => {
       return;
     }
 
-    // Query NIMA (ultra-fast, no model loading)
-    const results = queryNIMAFast(workspaceDir, queryContext, limit);
+    // Query memory
+    const results = queryMemory(workspaceDir, queryContext, limit, timeout);
     if (!results) return;
 
     // Format and inject
