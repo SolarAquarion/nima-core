@@ -12,6 +12,8 @@ Date: Feb 13, 2026
 """
 
 import math
+import threading
+from collections import deque
 import numpy as np
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any
@@ -59,7 +61,9 @@ class AffectCorrelation:
             window_size: Number of recent transitions to analyze
         """
         self.window_size = window_size
-        self._transitions: List[StateTransition] = []
+        self._lock = threading.RLock()
+        # Use deque for O(1) append/popleft instead of O(n) list operations
+        self._transitions: deque = deque(maxlen=window_size)
     
     def record_transition(
         self,
@@ -82,11 +86,9 @@ class AffectCorrelation:
             timestamp=get_time()
         )
         
-        self._transitions.append(transition)
-        
-        # Prune to window size
-        if len(self._transitions) > self.window_size:
-            self._transitions.pop(0)
+        # deque with maxlen auto-prunes when full (O(1))
+        with self._lock:
+            self._transitions.append(transition)
     
     def analyze_triggers(
         self,

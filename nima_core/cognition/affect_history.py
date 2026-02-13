@@ -13,12 +13,17 @@ Date: Feb 13, 2026
 """
 
 import json
+import logging
+import threading
 import time
 import numpy as np
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any
 from pathlib import Path
 from datetime import datetime
+
+# Set up logging
+logger = logging.getLogger(__name__)
 
 
 # Panksepp 7-affect order
@@ -99,6 +104,7 @@ class AffectHistory:
         self.max_age_hours = max_age_hours
         self.persist_dir = persist_dir
         self.identity_name = identity_name
+        self._lock = threading.RLock()
         self._snapshots: List[AffectSnapshot] = []
         
         # Load existing history if persistence enabled
@@ -183,8 +189,7 @@ class AffectHistory:
                 temp_path = Path(f.name)
             temp_path.replace(path)
         except Exception as e:
-            # Don't crash on save errors
-            pass
+            logger.warning(f"Failed to save affect history: {e}")
     
     def _load(self) -> None:
         """Load history from disk."""
@@ -206,8 +211,8 @@ class AffectHistory:
             
             # Prune on load
             self._prune()
-        except Exception:
-            # Start fresh on load errors
+        except Exception as e:
+            logger.warning(f"Failed to load affect history, starting fresh: {e}")
             self._snapshots = []
     
     def get_state_at(self, timestamp: float) -> Optional[AffectSnapshot]:

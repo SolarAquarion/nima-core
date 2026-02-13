@@ -74,6 +74,9 @@ def apply_cross_affect_interactions(
     When one affect is high, it can suppress or amplify others.
     For example, high FEAR suppresses PLAY.
     
+    FIXED: Calculate all deltas first, then apply them at once to avoid
+    sequential dependency issues.
+    
     Args:
         values: 7D numpy array of affect values [SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY]
         affect_index: Optional custom affect index (defaults to AFFECT_INDEX)
@@ -85,6 +88,9 @@ def apply_cross_affect_interactions(
         affect_index = AFFECT_INDEX
     
     result = values.copy()
+    
+    # Calculate all deltas first (to avoid sequential dependency)
+    deltas = np.zeros(7, dtype=np.float32)
     
     for source_affect, interactions in INTERACTION_MATRIX.items():
         source_idx = affect_index.get(source_affect)
@@ -102,12 +108,11 @@ def apply_cross_affect_interactions(
             if target_idx is None:
                 continue
             
-            # Interaction strength scales with source intensity
-            # Higher source = stronger effect
-            delta = source_val * strength
-            
-            # Apply the interaction
-            result[target_idx] = np.clip(result[target_idx] + delta, 0.0, 1.0)
+            # Accumulate delta (don't apply yet)
+            deltas[target_idx] += source_val * strength
+    
+    # Apply all deltas at once
+    result = np.clip(result + deltas, 0.0, 1.0)
     
     return result
 
