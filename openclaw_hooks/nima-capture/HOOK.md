@@ -87,7 +87,7 @@ Place the hook in:
 
 ## Example Output
 
-```
+```text
 [nima-capture] ✓ David: "Remember to check the config tomorrow" (importance=0.45)
 [nima-capture] ✓ David: "Build the capture hook now" (importance=0.40)
 ```

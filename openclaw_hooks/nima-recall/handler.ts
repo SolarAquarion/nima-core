@@ -72,16 +72,14 @@ function extractRecentContext(sessionFile: string, maxLines: number = 100): stri
 /**
  * Find recall script
  */
-function findRecallScript(workspaceDir: string): { script: string; args: string[] } | null {
+function findRecallScript(workspaceDir: string): string | null {
   const paths = [
-    { script: join(workspaceDir, "lilu_core", "cli", "quick_recall.py"), args: [] },
-    { script: join(workspaceDir, "lilu_core", "cli", "recall.py"), args: [] },
+    join(workspaceDir, "lilu_core", "cli", "quick_recall.py"),
+    join(workspaceDir, "lilu_core", "cli", "recall.py"),
   ];
   
   for (const p of paths) {
-    if (existsSync(p.script)) {
-      return p;
-    }
+    if (existsSync(p)) return p;
   }
   return null;
 }
@@ -91,16 +89,16 @@ function findRecallScript(workspaceDir: string): { script: string; args: string[
  */
 function queryMemory(workspaceDir: string, query: string, limit: number, timeout: number): string | null {
   try {
-    const scriptInfo = findRecallScript(workspaceDir);
+    const scriptPath = findRecallScript(workspaceDir);
     
-    if (!scriptInfo) {
+    if (!scriptPath) {
       console.log("[nima-recall] recall script not found");
       return null;
     }
     
-    const args = [scriptInfo.script, query, "--top", String(limit), "--compact"];
-    
-    const result = execFileSync("python3", args, {
+    // execFileSync with array args is safe - no shell interpolation
+    // Using -I flag for Python isolated mode to prevent path hijacking
+    const result = execFileSync("python3", ["-I", scriptPath, query, "--top", String(limit), "--compact"], {
       cwd: workspaceDir,
       timeout,
       encoding: "utf-8",
@@ -115,8 +113,10 @@ function queryMemory(workspaceDir: string, query: string, limit: number, timeout
 
     return result || null;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.includes("ETIMEDOUT") && !msg.includes("SIGTERM")) {
+    const isTimeout = err && typeof err === "object" && 
+      ("killed" in err || (err as NodeJS.ErrnoException).code === "ETIMEDOUT");
+    if (!isTimeout) {
+      const msg = err instanceof Error ? err.message : String(err);
       console.error("[nima-recall] Query error:", msg.substring(0, 100));
     }
     return null;
@@ -126,24 +126,24 @@ function queryMemory(workspaceDir: string, query: string, limit: number, timeout
 /**
  * Format results as markdown
  */
-function formatResults(raw: string, querySnippet: string): string {
+function formatResults(raw: string, querySnippet: string): { md: string; count: number } {
   const lines = raw.split("\n").filter((l) => l.trim());
-  if (lines.length === 0) return "";
+  if (lines.length === 0) return { md: "", count: 0 };
 
   let md = `# 🔮 NIMA Recall\n\n`;
   md += `**Context:** ${querySnippet.substring(0, 100)}${querySnippet.length > 100 ? "..." : ""}\n\n`;
   
-  for (let i = 0; i < lines.length; i++) {
-    // Handle different output formats
-    const line = lines[i];
+  let count = 0;
+  for (const line of lines) {
     // Skip header lines
     if (line.startsWith("🧠") || line.startsWith("=") || line.startsWith("-")) continue;
     
-    md += `**[${i + 1}]** ${line}\n\n`;
+    count++;
+    md += `**[${count}]** ${line}\n\n`;
   }
 
-  md += `---\n*Memories retrieved from conversation history*\n`;
-  return md;
+  md += `---\n*${count} memories retrieved from conversation history*\n`;
+  return { md, count };
 }
 
 const handler: HookHandler = async (event) => {
@@ -180,8 +180,8 @@ const handler: HookHandler = async (event) => {
     if (!results) return;
 
     // Format and inject
-    const md = formatResults(results, queryContext);
-    if (!md) return;
+    const { md, count } = formatResults(results, queryContext);
+    if (!md || count === 0) return;
 
     if (!event.context.bootstrapFiles) event.context.bootstrapFiles = [];
     event.context.bootstrapFiles.push({
@@ -190,9 +190,12 @@ const handler: HookHandler = async (event) => {
       source: "nima-recall",
     });
 
-    console.log(`[nima-recall] ✓ Injected ${limit} memories`);
+    console.log(`[nima-recall] ✓ Injected ${count} memories`);
   } catch (err) {
-    // Silent fail - don't block agent startup
+    // Silent fail - don't block agent startup, but log for debugging
+    if (process.env.DEBUG) {
+      console.debug("[nima-recall] Bootstrap error:", err instanceof Error ? err.message : err);
+    }
   }
 };
 

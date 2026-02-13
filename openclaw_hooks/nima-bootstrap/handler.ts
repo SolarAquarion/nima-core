@@ -33,17 +33,19 @@ const handler: HookHandler = (event: HookEvent) => {
   if (sessionKey?.includes("heartbeat")) return;
   if (!workspaceDir) return;
 
-  // Get timeout from config
+  // Get config and check enabled flag
   const hookConfig = (context.cfg as any)?.hooks?.internal?.entries?.["nima-bootstrap"] || {};
+  if (hookConfig.enabled === false) return;
   const timeout = hookConfig.timeout || 15000;
 
   try {
     // First check if nima_core is importable at all
+    // Using -I flag for Python isolated mode to prevent path hijacking
     const checkScript = `try:\n    from nima_core import NimaCore\n    print('OK')\nexcept Exception as e:\n    print(f'NOT_FOUND: {e}')`;
     
     let checkResult: string;
     try {
-      checkResult = execFileSync("python3", ["-c", checkScript], {
+      checkResult = execFileSync("python3", ["-I", "-c", checkScript], {
         cwd: workspaceDir,
         timeout: 5000,
         encoding: "utf-8",
@@ -78,7 +80,8 @@ const handler: HookHandler = (event: HookEvent) => {
     ].filter(Boolean).join("; ");
 
     // Use execFileSync to avoid shell — pass workspace path as argv[1]
-    const args = ["-c", pythonScript];
+    // Using -I flag for Python isolated mode
+    const args = ["-I", "-c", pythonScript];
     if (localExists) args.push(join(workspaceDir, "nima-core"));
 
     const result = execFileSync("python3", args, {
@@ -120,8 +123,12 @@ NIMA provides persistent cognitive memory across sessions. Use \`nima.recall(que
 
     console.log(`[nima-bootstrap] ✓ ${memoryCount} memories, v2=${v2Enabled}`);
   } catch (error) {
-    // Silently skip on any error - don't spam logs
-    console.log("[nima-bootstrap] NIMA not available, skipping");
+    // Log error for debugging but don't block startup
+    if (process.env.DEBUG) {
+      console.debug("[nima-bootstrap] Error:", error instanceof Error ? error.message : String(error));
+    } else {
+      console.log("[nima-bootstrap] NIMA not available, skipping");
+    }
   }
 };
 
