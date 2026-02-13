@@ -97,11 +97,11 @@ class GenericResponseModulator:
                 secondary_tones.append(self._affect_to_tone_hint(name))
         
         # Style guidance
-        style = self._determine_style(dominant_name, affects, intensity)
+        style = self._determine_style(affects, intensity)
         
         # Embrace/avoid lists
-        embrace = self._get_embrace_list(dominant_name, affects)
-        avoid = self._get_avoid_list(dominant_name, affects)
+        embrace = self._get_embrace_list(affects)
+        avoid = self._get_avoid_list(affects)
         
         # Summary
         affect_summary = f"{dominant_name}({dominant_val:.2f})"
@@ -168,7 +168,7 @@ class GenericResponseModulator:
         }
         return hints.get(affect, "balanced")
     
-    def _determine_style(self, dominant: str, affects: Dict[str, float], intensity: float) -> str:
+    def _determine_style(self, affects: Dict[str, float], intensity: float) -> str:
         """Determine response style based on affect state."""
         # High SEEKING → expansive
         if affects.get("SEEKING", 0) > 0.6:
@@ -197,7 +197,7 @@ class GenericResponseModulator:
         # Default
         return "balanced"
     
-    def _get_embrace_list(self, dominant: str, affects: Dict[str, float]) -> List[str]:
+    def _get_embrace_list(self, affects: Dict[str, float]) -> List[str]:
         """Get list of things to embrace based on affect state."""
         embrace = []
         
@@ -225,7 +225,7 @@ class GenericResponseModulator:
         # Deduplicate and limit
         return list(dict.fromkeys(embrace))[:5]
     
-    def _get_avoid_list(self, dominant: str, affects: Dict[str, float]) -> List[str]:
+    def _get_avoid_list(self, affects: Dict[str, float]) -> List[str]:
         """Get list of things to avoid based on affect state."""
         avoid = []
         

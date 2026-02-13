@@ -19,10 +19,17 @@ Date: Feb 13, 2026
 import json
 import logging
 import threading
-import fcntl
+import os
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 from typing import Dict, List, Optional, Any
+
+# Handle Windows compatibility for fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 logger = logging.getLogger(__name__)
 
@@ -365,7 +372,10 @@ class PersonalityManager:
         self.state_file = self.storage_dir / "current_personality.json"
         self.profiles = deepcopy(DEFAULT_PROFILES)
         self.current_profile_name = "baseline"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        
+        if fcntl is None:
+            logger.warning("fcntl module not found (Windows detected). File locking disabled.")
         
         self._ensure_storage()
         self._load_state()
@@ -381,7 +391,8 @@ class PersonalityManager:
                 try:
                     with open(self.state_file, "r") as f:
                         # Acquire shared lock for reading
-                        fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+                        if fcntl:
+                            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
                         try:
                             data = json.load(f)
                             self.current_profile_name = data.get("current", "baseline")
@@ -389,13 +400,13 @@ class PersonalityManager:
                             customs = data.get("custom_profiles", {})
                             self.profiles.update(customs)
                         finally:
-                            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                            if fcntl:
+                                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
                 except Exception as e:
-                    logger.error(f"Error loading personality state: {e}")
+                    logger.exception(f"Error loading personality state: {e}")
 
     def _save_state(self):
         """Save current state to disk (thread-safe with atomic write)."""
-        import tempfile
         with self._lock:
             data = {
                 "current": self.current_profile_name,
@@ -411,10 +422,9 @@ class PersonalityManager:
                 )
                 json.dump(data, tmp, indent=2)
                 tmp.flush()
-                import os
                 os.fsync(tmp.fileno())
                 tmp.close()
-                os.rename(tmp.name, str(self.state_file))
+                os.replace(tmp.name, str(self.state_file))
             except Exception as e:
                 logger.error(f"Error saving personality state: {e}")
 

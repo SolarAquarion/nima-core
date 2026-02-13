@@ -14,6 +14,7 @@ Date: Feb 13, 2026
 """
 
 from typing import Dict, List, Tuple
+import re
 
 # Canonical affect names
 AFFECTS = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
@@ -142,22 +143,24 @@ def map_emotions_to_affects(
     affect_sums = {name: 0.0 for name in AFFECTS}
     affect_counts = {name: 0 for name in AFFECTS}
     total_intensity = 0.0
+    mapped_count = 0
     
     for em in emotions:
         emotion = em.get("emotion", "").lower()
         intensity = em.get("intensity", 0.5)
         
-        # Apply emotion-specific modifier if enabled
-        if use_modifiers and emotion in EMOTION_INTENSITY_MODIFIERS:
-            intensity *= EMOTION_INTENSITY_MODIFIERS[emotion]
-            intensity = min(1.0, intensity)
-        
         # Map emotion to affect
         affect = EMOTION_TO_AFFECT.get(emotion)
         if affect:
+            # Apply emotion-specific modifier if enabled
+            if use_modifiers and emotion in EMOTION_INTENSITY_MODIFIERS:
+                intensity *= EMOTION_INTENSITY_MODIFIERS[emotion]
+                intensity = min(1.0, intensity)
+                
             affect_sums[affect] += intensity
             affect_counts[affect] += 1
             total_intensity += intensity
+            mapped_count += 1
     
     # Average for each affect
     detected = {}
@@ -165,8 +168,8 @@ def map_emotions_to_affects(
         if affect_counts[name] > 0:
             detected[name] = affect_sums[name] / affect_counts[name]
     
-    # Overall intensity (normalized)
-    overall_intensity = min(1.0, total_intensity / max(1, len(emotions)))
+    # Overall intensity (normalized by mapped count)
+    overall_intensity = min(1.0, total_intensity / max(1, mapped_count))
     
     return detected, overall_intensity
 
@@ -189,7 +192,8 @@ def detect_affect_from_text(text: str) -> Dict[str, float]:
     if not text:
         return {}
     
-    text_lower = text.lower()
+    # Tokenize text using regex to match whole words only
+    words = set(re.findall(r'\b\w+\b', text.lower()))
     affects = {}
     
     # Simple keyword matching (very basic)
@@ -204,8 +208,9 @@ def detect_affect_from_text(text: str) -> Dict[str, float]:
         "LUST": ["desire", "want", "crave", "passion", "attractive"],
     }
     
-    for affect, words in keywords.items():
-        count = sum(1 for word in words if word in text_lower)
+    for affect, key_words in keywords.items():
+        # Check if any keyword is in the set of tokenized words
+        count = sum(1 for kw in key_words if kw in words)
         if count > 0:
             # Simple intensity based on match count
             affects[affect] = min(1.0, count * 0.3)
