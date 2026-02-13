@@ -1,5 +1,14 @@
 """NIMA Core cognition module."""
 
+# Cross-affect interactions
+from .affect_interactions import (
+    apply_cross_affect_interactions,
+    get_interaction_effects,
+    explain_interactions,
+    INTERACTION_MATRIX,
+    INTERACTION_THRESHOLD,
+)
+
 # Exceptions
 from .exceptions import (
     NimaError,
@@ -37,6 +46,12 @@ from .archetypes import (
 )
 
 __all__ = [
+    # Cross-affect interactions
+    "apply_cross_affect_interactions",
+    "get_interaction_effects",
+    "explain_interactions",
+    "INTERACTION_MATRIX",
+    "INTERACTION_THRESHOLD",
     # Exceptions
     "NimaError",
     "AffectVectorError",

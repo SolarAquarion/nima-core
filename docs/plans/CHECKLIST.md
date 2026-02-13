@@ -3,26 +3,21 @@
 **Date:** 2026-02-13
 **Status:** In Progress
 
-## Phase 1: Critical Fixes
+## Phase 2: Affective Model Enhancements
 
-### 1.1 Momentum Parameter
-- [x] Lilu Core: Already uses momentum correctly
-- [x] NIMA Core: Fixed blend formula to use `(1 - momentum) * shift`
-- [x] OpenClaw Plugin (JS): Fixed blendAffect to use momentum
+### 2.1 Cross-Affect Interactions
+- [x] Created `nima_core/cognition/affect_interactions.py`
+- [x] Interaction matrix: FEAR suppresses PLAY, CARE suppresses RAGE, etc.
+- [x] Threshold of 0.5 — only strong emotions affect others
+- [x] Integrated into `process_input()` with `cross_affect` toggle
+- [x] Synced to lilu_core
 
-### 1.2 Typo Fixes
-- [x] Checked both packages — no typos found (code is clean)
-
-### 1.3 Exception Hierarchy
-- [x] Created `nima_core/cognition/exceptions.py`
-- [x] Added custom exceptions: NimaError, AffectVectorError, InvalidAffectNameError, etc.
-- [x] Updated `__init__.py` to export exceptions
-
-### 1.4 Input Validation
-- [x] Added `_validate_affect_dict()` - validates affect names and values
-- [x] Added `_validate_intensity()` - validates intensity range
-- [x] Both called at start of `process_input()`
-- [x] All tests passing
+### 2.2 Intensity-Aware Decay
+- [x] Updated `_apply_temporal_decay()` in dynamic_affect.py
+- [x] Low intensity (< 0.3): faster decay (1.3x)
+- [x] Moderate (0.3-0.6): normal decay
+- [x] High intensity (> 0.6): slower decay (emotional hangover)
+- [x] Synced to lilu_core
 
 ## Files to Update
 1. `lilu_core/cognition/dynamic_affect.py`
