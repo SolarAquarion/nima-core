@@ -9,6 +9,19 @@ from .affect_interactions import (
     INTERACTION_THRESHOLD,
 )
 
+# Emotion history
+from .affect_history import (
+    AffectSnapshot,
+    AffectHistory,
+)
+
+# Correlation analysis
+from .affect_correlation import (
+    AffectCorrelation,
+    StateTransition,
+    detect_emotional_patterns,
+)
+
 # Exceptions
 from .exceptions import (
     NimaError,
@@ -52,6 +65,13 @@ __all__ = [
     "explain_interactions",
     "INTERACTION_MATRIX",
     "INTERACTION_THRESHOLD",
+    # Emotion history
+    "AffectSnapshot",
+    "AffectHistory",
+    # Correlation analysis
+    "AffectCorrelation",
+    "StateTransition",
+    "detect_emotional_patterns",
     # Exceptions
     "NimaError",
     "AffectVectorError",

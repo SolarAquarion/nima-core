@@ -3,7 +3,29 @@
 **Date:** 2026-02-13
 **Status:** In Progress
 
-## Phase 2: Affective Model Enhancements
+## Phase 3: Feature Additions
+
+### 3.1 Emotion History API
+- [x] Created `nima_core/cognition/affect_history.py`
+- [x] AffectSnapshot: frozen moment in affect state
+- [x] AffectHistory: manager with size/time-based pruning
+- [x] Timeline queries: get_timeline, get_dominant_timeline
+- [x] Deviation trend analysis
+- [x] Optional persistence to disk
+
+### 3.2 Correlation Analysis
+- [x] Created `nima_core/cognition/affect_correlation.py`
+- [x] AffectCorrelation: tracks input→state transitions
+- [x] analyze_triggers(): which inputs trigger which affects
+- [x] analyze_sensitivity(): which affects are most reactive
+- [x] get_input_distribution(): input frequency analysis
+- [x] detect_emotional_patterns(): pattern detection utility
+
+### 3.3 Integration
+- [x] Integrated history into DynamicAffectSystem
+- [x] Integrated correlation into process_input()
+- [x] Synced to lilu_core
+- [x] All tests passing
 
 ### 2.1 Cross-Affect Interactions
 - [x] Created `nima_core/cognition/affect_interactions.py`
