@@ -260,9 +260,16 @@ function applyDecay(current, baselineVals, timestampSec) {
 function blendAffect(currentVals, inputAffects, intensity, baseline) {
   const inputVec = AFFECTS.map(name => inputAffects[name] || 0);
   
-  // Standard EMA blending (no momentum dampening on input)
+  // Apply intensity scaling
+  const scaledInput = inputVec.map(v => v * intensity);
+  
+  // Calculate effective blend with momentum
+  // Momentum makes current state "sticky" - high momentum = slower changes
+  const effectiveBlend = BLEND_STRENGTH * intensity;
+  
   return currentVals.map((val, i) => {
-    let newVal = val + BLEND_STRENGTH * (inputVec[i] - val);
+    const shift = effectiveBlend * (scaledInput[i] - val);
+    let newVal = val + (1 - MOMENTUM) * shift;
     // Baseline pull (separate from input blending)
     newVal += BASELINE_PULL * (baseline[i] - newVal);
     return Math.max(0, Math.min(1, newVal));
