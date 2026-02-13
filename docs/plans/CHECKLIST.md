@@ -3,7 +3,28 @@
 **Date:** 2026-02-13
 **Status:** In Progress
 
-## Phase 3: Feature Additions
+## Phase 4: Integration
+
+### 4.1 Response Injection Hook
+- [x] Added `before_response_send` hook to OpenClaw plugin
+- [x] Injects affect hints based on dominant affect:
+  - CARE > 0.6 → "💚 [express warmth and nurturing]"
+  - PLAY > 0.6 → "😊 [light-hearted, humor welcome]"
+  - SEEKING > 0.6 → "🔍 [curious, exploratory tone]"
+  - RAGE > 0.4 → "⚡ [direct, firm, boundary-setting]"
+  - FEAR > 0.4 → "⚠️ [cautious, thorough, careful]"
+  - PANIC > 0.4 → "💜 [gentle, reassuring, grounding]"
+- [x] Adds `affect_state` metadata to response
+
+### 4.2 Conversation Isolation
+- [x] Modified `getStatePath()` to accept `conversationId`
+- [x] Creates `~/.nima/affect/conversations/{identity}_{convId}.json`
+- [x] Updated all hooks to extract conversationId from context
+- [x] Falls back to shared state if no conversationId
+
+### Status
+- [x] All 4 phases complete
+- [x] Synced to active plugin
 
 ### 3.1 Emotion History API
 - [x] Created `nima_core/cognition/affect_history.py`
