@@ -197,10 +197,24 @@ function detectEmotions(text) {
 // AFFECT STATE MANAGER
 // =============================================================================
 
-function getStatePath(identityName) {
+function getStatePath(identityName, conversationId = null) {
   // Support NIMA_HOME env var, fallback to ~/.nima/affect
   const nimaHome = process.env.NIMA_HOME || join(os.homedir(), ".nima");
-  return join(nimaHome, "affect", `affect_state_${identityName}.json`);
+  const affectDir = join(nimaHome, "affect");
+  
+  // Conversation isolation: separate state file per conversation
+  if (conversationId) {
+    // Create conversations subdirectory
+    const convDir = join(affectDir, "conversations");
+    if (!existsSync(convDir)) {
+      mkdirSync(convDir, { recursive: true });
+    }
+    // Use sanitized conversation ID in filename
+    const safeId = conversationId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+    return join(convDir, `${identityName}_${safeId}.json`);
+  }
+  
+  return join(affectDir, `affect_state_${identityName}.json`);
 }
 
 function loadState(statePath, baseline) {
@@ -276,8 +290,8 @@ function blendAffect(currentVals, inputAffects, intensity, baseline) {
   });
 }
 
-function updateAffectState(identityName, detectedAffects, intensity, baseline) {
-  const statePath = getStatePath(identityName);
+function updateAffectState(identityName, detectedAffects, intensity, baseline, conversationId = null) {
+  const statePath = getStatePath(identityName, conversationId);
   const state = loadState(statePath, baseline);
   
   let values = applyDecay(state.current.values, baseline, state.current.timestamp);
@@ -298,8 +312,8 @@ function updateAffectState(identityName, detectedAffects, intensity, baseline) {
   return state.current;
 }
 
-function getCurrentAffect(identityName, baseline) {
-  const statePath = getStatePath(identityName);
+function getCurrentAffect(identityName, baseline, conversationId = null) {
+  const statePath = getStatePath(identityName, conversationId);
   const state = loadState(statePath, baseline);
   
   const values = applyDecay(state.current.values, baseline, state.current.timestamp);
@@ -416,6 +430,9 @@ export default function register(api) {
       // Skip system compaction messages
       if (content.startsWith("Pre-compaction")) return;
       
+      // Extract conversation ID for isolation (if available)
+      const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
+      
       const t0 = performance.now();
       const { emotions, affects, signals, matchCount } = detectEmotions(content);
       const detectMs = (performance.now() - t0).toFixed(2);
@@ -426,7 +443,7 @@ export default function register(api) {
         Object.values(affects).reduce((sum, v) => sum + v, 0) / Math.max(1, Object.keys(affects).length)
       );
       
-      const updated = updateAffectState(identityName, affects, intensity, baseline);
+      const updated = updateAffectState(identityName, affects, intensity, baseline, conversationId);
       
       const dominant = AFFECTS.reduce((best, name, i) => 
         updated.values[i] > best.val ? { name, val: updated.values[i] } : best,
@@ -450,6 +467,9 @@ export default function register(api) {
     try {
       if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
       
+      // Extract conversation ID for isolation (if available)
+      const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
+      
       // Also detect from prompt (belt & suspenders with message_received)
       const { affects, matchCount } = detectEmotions(event.prompt);
       
@@ -457,10 +477,10 @@ export default function register(api) {
         const intensity = Math.min(1.0,
           Object.values(affects).reduce((sum, v) => sum + v, 0) / Math.max(1, Object.keys(affects).length)
         );
-        updateAffectState(identityName, affects, intensity, baseline);
+        updateAffectState(identityName, affects, intensity, baseline, conversationId);
       }
       
-      const affect = getCurrentAffect(identityName, baseline);
+      const affect = getCurrentAffect(identityName, baseline, conversationId);
       const context = formatAffectContext(affect);
       
       return { prependContext: context };
@@ -474,10 +494,57 @@ export default function register(api) {
   api.on("agent_end", (event, ctx) => {
     try {
       if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
-      const affect = getCurrentAffect(identityName, baseline);
+      const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
+      const affect = getCurrentAffect(identityName, baseline, conversationId);
       log.info(`[nima-affect] session end: ${affect.dominant.name}(${affect.dominant.val.toFixed(2)}) dev=${affect.deviation.toFixed(3)}`);
     } catch (err) { /* silent */ }
   });
   
-  log.info("[nima-affect] registered ✅ (lexicon + emoji + contextual signals)");
+  // ─── Hook 4: before_response_send (injects affect style hints) ───
+  api.on("before_response_send", (event, ctx) => {
+    try {
+      if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
+      
+      const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
+      const affect = getCurrentAffect(identityName, baseline, conversationId);
+      const { named, dominant } = affect;
+      
+      // Build affect hint based on dominant affect
+      let hint = "";
+      
+      if (dominant.name === "CARE" && named.CARE > 0.6) {
+        hint = "💚 [express warmth and nurturing]";
+      } else if (dominant.name === "PLAY" && named.PLAY > 0.6) {
+        hint = "😊 [light-hearted, humor welcome]";
+      } else if (dominant.name === "SEEKING" && named.SEEKING > 0.6) {
+        hint = "🔍 [curious, exploratory tone]";
+      } else if (dominant.name === "RAGE" && named.RAGE > 0.4) {
+        hint = "⚡ [direct, firm, boundary-setting]";
+      } else if (dominant.name === "FEAR" && named.FEAR > 0.4) {
+        hint = "⚠️ [cautious, thorough, careful]";
+      } else if (dominant.name === "PANIC" && named.PANIC > 0.4) {
+        hint = "💜 [gentle, reassuring, grounding]";
+      }
+      
+      // Inject hint as metadata (agent can use this for tone guidance)
+      if (hint && event.response) {
+        event.response.metadata = event.response.metadata || {};
+        event.response.metadata.affect_hint = hint;
+        event.response.metadata.affect_state = {
+          dominant: dominant.name,
+          value: Math.round(dominant.val * 100) / 100,
+          deviation: Math.round(affect.deviation * 100) / 100,
+          top3: Object.entries(named)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([name, val]) => ({ name, val: Math.round(val * 100) / 100 }))
+        };
+      }
+      
+    } catch (err) {
+      log.debug?.(`[nima-affect] before_response_send error: ${err.message}`);
+    }
+  }, { priority: 5 });
+  
+  log.info("[nima-affect] registered ✅ (lexicon + emoji + contextual signals + response hints)");
 }
