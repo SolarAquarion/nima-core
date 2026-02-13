@@ -29,14 +29,19 @@ Date: Feb 13, 2026
 """
 
 import json
+import logging
 import math
 import os
+import threading
 import time
 import numpy as np
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any, Union
 from dataclasses import dataclass, field
 from datetime import datetime
+
+# Set up logging
+logger = logging.getLogger(__name__)
 
 # Import exceptions
 from .exceptions import (
@@ -64,6 +69,18 @@ DEFAULT_BASELINE = np.array([
     0.1,   # PANIC - low default distress
     0.4,   # PLAY - moderate playfulness
 ], dtype=np.float32)
+
+# Named constants for intensity-aware decay
+LOW_INTENSITY_THRESHOLD = 0.3
+MODERATE_INTENSITY_THRESHOLD = 0.6
+LOW_INTENSITY_DECAY_MULTIPLIER = 1.3
+HIGH_INTENSITY_DECAY_BASE = 0.5
+
+# Baseline pull gravity
+BASELINE_PULL_STRENGTH = 0.02
+
+# Epsilon for float comparisons
+EPSILON = 1e-10
 
 
 @dataclass
@@ -158,7 +175,9 @@ class DynamicAffectSystem:
             cross_affect: Enable cross-affect interactions (default True)
         """
         self.identity_name = identity_name
-        self.cross_affect_enabled = cross_affect
+        
+        # Thread safety
+        self._lock = threading.RLock()
         
         # Support NIMA_HOME env var
         if data_dir:
@@ -261,7 +280,7 @@ class DynamicAffectSystem:
             tmp.close()
             os.rename(tmp.name, str(self.state_file))
         except Exception as e:
-            print(f"⚠️ Failed to save affect state: {e}")
+            logger.warning(f"Failed to save affect state: {e}")
     
     def _apply_temporal_decay(self) -> None:
         """
@@ -282,20 +301,17 @@ class DynamicAffectSystem:
         deviation = np.abs(self._current.values - self.baseline.values)
         avg_deviation = np.mean(deviation)
         
-        # Intensity-aware decay:
-        # - Low intensity (< 0.3): normal/fast return to baseline
-        # - Moderate (0.3-0.6): standard decay
-        # - High intensity (> 0.6): slower decay (emotional hangover)
-        if avg_deviation < 0.3:
-            # Low intensity: faster return to baseline (1.3x decay rate)
-            decay_multiplier = 1.3
-        elif avg_deviation < 0.6:
+        # Intensity-aware decay using named constants
+        if avg_deviation < LOW_INTENSITY_THRESHOLD:
+            # Low intensity: faster return to baseline
+            decay_multiplier = LOW_INTENSITY_DECAY_MULTIPLIER
+        elif avg_deviation < MODERATE_INTENSITY_THRESHOLD:
             # Moderate: normal decay
             decay_multiplier = 1.0
         else:
             # High intensity: slower decay (emotional hangover)
-            # The stronger the emotion, the slower it fades
-            decay_multiplier = max(0.5, 1.0 - (avg_deviation - 0.6) * 0.5)
+            decay_multiplier = max(HIGH_INTENSITY_DECAY_BASE, 
+                                   1.0 - (avg_deviation - MODERATE_INTENSITY_THRESHOLD) * 0.5)
         
         # Apply decay with intensity adjustment
         effective_decay_rate = self.decay_rate * decay_multiplier
@@ -310,10 +326,14 @@ class DynamicAffectSystem:
     
     @property
     def current(self) -> AffectVector:
-        """Get current affect state."""
-        if self._current is None:
-            self._current = AffectVector(self.baseline.values.copy(), source="baseline")
-        return self._current
+        """Get current affect state (thread-safe copy)."""
+        with self._lock:
+            if self._current is None:
+                self._current = AffectVector(self.baseline.values.copy(), source="baseline")
+            # Return a copy to prevent external mutation
+            return AffectVector(self._current.values.copy(), 
+                              timestamp=self._current.timestamp,
+                              source=self._current.source)
     
     def _validate_affect_dict(self, affect_dict: Dict[str, float]) -> None:
         """Validate affect dictionary has correct keys and values.
@@ -360,59 +380,60 @@ class DynamicAffectSystem:
         Returns:
             Updated current affect state
         """
-        # Validate inputs
-        self._validate_affect_dict(detected_affect)
-        self._validate_intensity(intensity)
+        with self._lock:  # Thread-safe state mutation
+            # Validate inputs
+            self._validate_affect_dict(detected_affect)
+            self._validate_intensity(intensity)
+            
+            # Convert detected to vector
+            input_vec = np.zeros(7, dtype=np.float32)
+            for name, value in detected_affect.items():
+                name_upper = name.upper()
+                if name_upper in AFFECT_INDEX:
+                    input_vec[AFFECT_INDEX[name_upper]] = float(value)
+            
+            # Apply personality profile amplifiers if specified
+            if profile:
+                from .personality_profiles import get_profile
+                p = get_profile(profile)
+                if p and 'amplifiers' in p:
+                    for affect, amp in p['amplifiers'].items():
+                        affect_upper = affect.upper()
+                        if affect_upper in AFFECT_INDEX and input_vec[AFFECT_INDEX[affect_upper]] > 0:
+                            input_vec[AFFECT_INDEX[affect_upper]] *= amp
+                            input_vec[AFFECT_INDEX[affect_upper]] = min(1.0, input_vec[AFFECT_INDEX[affect_upper]])
+            
+            # Apply intensity scaling
+            input_vec = input_vec * intensity
+            
+            # Calculate effective blend with momentum
+            effective_blend = self.blend_strength * intensity
+            shift = effective_blend * (input_vec - self._current.values)
+            
+            # Apply shift with momentum (current state is sticky)
+            new_values = self._current.values + (1 - self.momentum) * shift
+            
+            # Soft pull toward baseline (always some gravity)
+            baseline_pull = BASELINE_PULL_STRENGTH * (self.baseline.values - new_values)
+            new_values = new_values + baseline_pull
+            
+            # Apply cross-affect interactions (if enabled)
+            if self.cross_affect_enabled:
+                new_values = apply_cross_affect_interactions(new_values)
+            
+            # Bound to [0, 1]
+            new_values = np.clip(new_values, 0.0, 1.0)
+            
+            # Record transition for correlation analysis
+            old_values = self._current.values.copy()
+            
+            # Update state
+            self._current = AffectVector(new_values, source="blended")
         
-        # Convert detected to vector
-        input_vec = np.zeros(7, dtype=np.float32)
-        for name, value in detected_affect.items():
-            name_upper = name.upper()
-            if name_upper in AFFECT_INDEX:
-                input_vec[AFFECT_INDEX[name_upper]] = float(value)
-        
-        # Apply personality profile amplifiers if specified
-        if profile:
-            from .personality_profiles import get_profile
-            p = get_profile(profile)
-            if p and 'amplifiers' in p:
-                for affect, amp in p['amplifiers'].items():
-                    affect_upper = affect.upper()
-                    if affect_upper in AFFECT_INDEX and input_vec[AFFECT_INDEX[affect_upper]] > 0:
-                        input_vec[AFFECT_INDEX[affect_upper]] *= amp
-                        input_vec[AFFECT_INDEX[affect_upper]] = min(1.0, input_vec[AFFECT_INDEX[affect_upper]])
-        
-        # Apply intensity scaling
-        input_vec = input_vec * intensity
-        
-        # Calculate effective blend with momentum
-        # Momentum makes the current state "sticky" - high momentum = slower changes
-        effective_blend = self.blend_strength * intensity
-        shift = effective_blend * (input_vec - self._current.values)
-        
-        # Apply shift with momentum (current state is sticky)
-        new_values = self._current.values + (1 - self.momentum) * shift
-        
-        # Soft pull toward baseline (always some gravity)
-        baseline_pull = 0.02 * (self.baseline.values - new_values)
-        new_values = new_values + baseline_pull
-        
-        # Apply cross-affect interactions (if enabled)
-        # (e.g., FEAR suppresses PLAY, CARE suppresses RAGE)
-        if self.cross_affect_enabled:
-            new_values = apply_cross_affect_interactions(new_values)
-        
-        # Bound to [0, 1]
-        new_values = np.clip(new_values, 0.0, 1.0)
-        
-        # Record transition for correlation analysis
-        old_values = self._current.values.copy() if self._current else self.baseline.values.copy()
-        
-        # Update state
-        self._current = AffectVector(new_values, source="blended")
+        # Save state outside lock (I/O operation)
         self._save_state()
         
-        # Record history snapshot
+        # Record history snapshot (also I/O)
         self.history.record(
             values=new_values,
             baseline=self.baseline.values,
