@@ -1,5 +1,19 @@
 """NIMA Core cognition module."""
 
+# Exceptions
+from .exceptions import (
+    NimaError,
+    AffectVectorError,
+    InvalidAffectNameError,
+    AffectValueError,
+    BaselineValidationError,
+    StatePersistenceError,
+    ProfileNotFoundError,
+    EmotionDetectionError,
+    ArchetypeError,
+    UnknownArchetypeError,
+)
+
 # Dynamic Affect System
 from .dynamic_affect import (
     DynamicAffectSystem,
@@ -23,6 +37,17 @@ from .archetypes import (
 )
 
 __all__ = [
+    # Exceptions
+    "NimaError",
+    "AffectVectorError",
+    "InvalidAffectNameError",
+    "AffectValueError",
+    "BaselineValidationError",
+    "StatePersistenceError",
+    "ProfileNotFoundError",
+    "EmotionDetectionError",
+    "ArchetypeError",
+    "UnknownArchetypeError",
     # Dynamic Affect System
     "DynamicAffectSystem",
     "AffectVector",
