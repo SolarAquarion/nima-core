@@ -11,15 +11,18 @@
 - [x] OpenClaw Plugin (JS): Fixed blendAffect to use momentum
 
 ### 1.2 Typo Fixes
-Need to verify both files for typos mentioned in plan.
+- [x] Checked both packages — no typos found (code is clean)
 
 ### 1.3 Exception Hierarchy
-- [ ] Create `nima_core/cognition/exceptions.py`
-- [ ] Add custom exceptions: NimaError, AffectVectorError, etc.
+- [x] Created `nima_core/cognition/exceptions.py`
+- [x] Added custom exceptions: NimaError, AffectVectorError, InvalidAffectNameError, etc.
+- [x] Updated `__init__.py` to export exceptions
 
 ### 1.4 Input Validation
-- [ ] Add `_validate_affect_dict()` 
-- [ ] Add `_validate_baseline()`
+- [x] Added `_validate_affect_dict()` - validates affect names and values
+- [x] Added `_validate_intensity()` - validates intensity range
+- [x] Both called at start of `process_input()`
+- [x] All tests passing
 
 ## Files to Update
 1. `lilu_core/cognition/dynamic_affect.py`

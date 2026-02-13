@@ -38,6 +38,14 @@ from typing import Dict, List, Optional, Tuple, Any, Union
 from dataclasses import dataclass, field
 from datetime import datetime
 
+# Import exceptions
+from .exceptions import (
+    InvalidAffectNameError,
+    AffectValueError,
+    BaselineValidationError,
+    StatePersistenceError,
+)
+
 
 # Canonical affect order
 AFFECTS = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
@@ -266,6 +274,33 @@ class DynamicAffectSystem:
             self._current = AffectVector(self.baseline.values.copy(), source="baseline")
         return self._current
     
+    def _validate_affect_dict(self, affect_dict: Dict[str, float]) -> None:
+        """Validate affect dictionary has correct keys and values.
+        
+        Raises:
+            InvalidAffectNameError: If an unknown affect name is used
+            AffectValueError: If a value is out of range
+        """
+        for name, value in affect_dict.items():
+            name_upper = name.upper()
+            if name_upper not in AFFECT_INDEX:
+                raise InvalidAffectNameError(name_upper, AFFECTS)
+            if not isinstance(value, (int, float)):
+                raise AffectValueError(name_upper, float(value) if isinstance(value, (int, float)) else 0)
+            if not 0 <= value <= 1:
+                raise AffectValueError(name_upper, value)
+    
+    def _validate_intensity(self, intensity: float) -> None:
+        """Validate intensity is in valid range.
+        
+        Raises:
+            ValueError: If intensity is out of range
+        """
+        if not isinstance(intensity, (int, float)):
+            raise ValueError(f"Intensity must be numeric, got {type(intensity).__name__}")
+        if not 0 <= intensity <= 1:
+            raise ValueError(f"Intensity must be in [0, 1], got {intensity}")
+    
     def process_input(self, detected_affect: Dict[str, float], intensity: float = 1.0, profile: Optional[str] = None) -> AffectVector:
         """
         Process new emotional input and update state.
@@ -284,6 +319,10 @@ class DynamicAffectSystem:
         Returns:
             Updated current affect state
         """
+        # Validate inputs
+        self._validate_affect_dict(detected_affect)
+        self._validate_intensity(intensity)
+        
         # Convert detected to vector
         input_vec = np.zeros(7, dtype=np.float32)
         for name, value in detected_affect.items():
