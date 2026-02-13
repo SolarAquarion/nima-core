@@ -1,0 +1,19 @@
+{
+  "name": "nima-affect",
+  "version": "1.0.0",
+  "description": "Dynamic Affect System for NIMA Core - Real-time emotion detection and Panksepp 7-affect state management",
+  "author": "NIMA Core Team",
+  "entry": "index.js",
+  "type": "module",
+  "hooks": [
+    "message_received",
+    "before_agent_start",
+    "agent_end"
+  ],
+  "config": {
+    "identity_name": "agent",
+    "baseline": null,
+    "enabled": true
+  },
+  "documentation": "README.md"
+}

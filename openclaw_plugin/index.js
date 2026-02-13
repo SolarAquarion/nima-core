@@ -1,0 +1,476 @@
+/**
+ * NIMA Dynamic Affect System Plugin
+ * ==================================
+ * Real-time emotion detection and Panksepp 7-affect state management.
+ * 
+ * Detection Stack (all <1ms combined):
+ *   Tier 1: Emotion Lexicon (~500 words → Panksepp affects)
+ *   Tier 2: Emoji affect map (30+ emoji → direct affect weights)
+ *   Tier 3: Contextual signals (caps, exclamations, message structure)
+ * 
+ * Hooks:
+ *   message_received  → detect emotions, update affect state (fire-and-forget)
+ *   before_agent_start → inject current affect into prompt context (blocking)
+ *   agent_end          → log conversation affect drift
+ * 
+ * Configuration:
+ *   Set custom baseline in openclaw.plugin.json config section.
+ * 
+ * Author: NIMA Core Team
+ * Date: Feb 13, 2026
+ */
+
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import os from "node:os";
+import { LEXICON, EMOJI_AFFECTS } from "./emotion-lexicon.js";
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+const AFFECTS = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"];
+
+const ARCHETYPES = {
+  "guardian": { baseline: [0.6, 0.05, 0.2, 0.05, 0.8, 0.15, 0.3], description: "Protective, alert, caring" },
+  "explorer": { baseline: [0.8, 0.05, 0.1, 0.1, 0.4, 0.05, 0.5], description: "Curious, adventurous" },
+  "trickster": { baseline: [0.7, 0.1, 0.05, 0.1, 0.3, 0.05, 0.8], description: "Playful, mischievous" },
+  "stoic": { baseline: [0.4, 0.05, 0.05, 0.05, 0.3, 0.05, 0.2], description: "Calm, measured" },
+  "empath": { baseline: [0.5, 0.05, 0.15, 0.1, 0.9, 0.2, 0.4], description: "Deep feeling, high care" },
+  "warrior": { baseline: [0.7, 0.3, 0.1, 0.05, 0.4, 0.05, 0.3], description: "Action-oriented, higher rage tolerance" },
+  "sage": { baseline: [0.7, 0.05, 0.05, 0.05, 0.5, 0.05, 0.3], description: "Wisdom-seeking, balanced" },
+  "nurturer": { baseline: [0.4, 0.02, 0.1, 0.1, 0.9, 0.15, 0.5], description: "Maximum care, gentle" },
+  "rebel": { baseline: [0.8, 0.2, 0.05, 0.15, 0.2, 0.05, 0.6], description: "Independent, defiant" },
+  "sentinel": { baseline: [0.5, 0.1, 0.3, 0.05, 0.5, 0.25, 0.1], description: "Vigilant, watchful, anxious" }
+};
+
+// Default balanced baseline (agents should configure their own)
+const DEFAULT_BASELINE = [0.5, 0.1, 0.1, 0.1, 0.5, 0.1, 0.4];
+
+// Dynamics
+const MOMENTUM = 0.85;
+const BLEND_STRENGTH = 0.25;
+const BASELINE_PULL = 0.02;
+const DECAY_RATE = 0.1; // per hour
+
+// =============================================================================
+// CONTEXTUAL SIGNAL DETECTOR (Tier 3 — zero cost metadata)
+// =============================================================================
+
+function detectContextualSignals(text) {
+  const signals = {
+    intensityMultiplier: 1.0,
+    affects: {},
+  };
+  
+  if (!text) return signals;
+  
+  // Exclamation density → amplifies intensity
+  const exclamations = (text.match(/!/g) || []).length;
+  if (exclamations >= 3) signals.intensityMultiplier = 1.4;
+  else if (exclamations >= 1) signals.intensityMultiplier = 1.15;
+  
+  // ALL CAPS words → amplifies intensity + slight RAGE/PLAY
+  const capsWords = (text.match(/\b[A-Z]{2,}\b/g) || []).filter(w => 
+    !["OK", "I", "AI", "API", "JS", "CSS", "HTML", "HTTP", "URL", "CLI", "SQL", "SSH",
+      "NIMA", "VSA", "ONNX", "NRC", "TF", "ML", "LLM", "GPU", "CPU", "RAM", "SSD",
+      "SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY", "AM", "PM", "EST",
+      "UTC", "ID", "PR", "CI", "CD"].includes(w)
+  );
+  if (capsWords.length >= 2) {
+    signals.intensityMultiplier *= 1.3;
+    signals.affects.PLAY = (signals.affects.PLAY || 0) + 0.15;
+  }
+  
+  // Question marks → SEEKING
+  const questions = (text.match(/\?/g) || []).length;
+  if (questions >= 1) {
+    signals.affects.SEEKING = (signals.affects.SEEKING || 0) + 0.1 * Math.min(questions, 3);
+  }
+  
+  // Message length signals
+  if (text.length > 500) {
+    signals.affects.SEEKING = (signals.affects.SEEKING || 0) + 0.1;
+  }
+  
+  // Ellipsis → uncertainty, slight FEAR or PANIC
+  if (text.includes("...") || text.includes("…")) {
+    signals.affects.FEAR = (signals.affects.FEAR || 0) + 0.05;
+    signals.affects.PANIC = (signals.affects.PANIC || 0) + 0.05;
+  }
+  
+  // Multiple emoji → amplifies detected emotion
+  const emojiCount = (text.match(/[\u{1F300}-\u{1F9FF}]|[\u{2600}-\u{26FF}]|[\u{2700}-\u{27BF}]/gu) || []).length;
+  if (emojiCount >= 3) signals.intensityMultiplier *= 1.2;
+  
+  return signals;
+}
+
+// =============================================================================
+// LEXICON-BASED EMOTION DETECTOR (Tier 1+2 — <1ms)
+// =============================================================================
+
+// Pre-compute lowercase lexicon keys for fast lookup
+const LEXICON_LOWER = {};
+for (const [word, affects] of Object.entries(LEXICON)) {
+  LEXICON_LOWER[word.toLowerCase()] = affects;
+}
+
+function detectEmotions(text) {
+  if (!text || typeof text !== "string") return { emotions: [], affects: {}, signals: null };
+  
+  const affects = {};
+  const matchedWords = [];
+  
+  // Tier 1: Lexicon word lookup
+  const words = text.toLowerCase().replace(/['']/g, "'").split(/[\s,.:;!?()\[\]{}"]+/).filter(Boolean);
+  
+  for (const word of words) {
+    // Strip common suffixes for basic stemming
+    const stems = [word];
+    if (word.endsWith("ing") && word.length > 5) stems.push(word.slice(0, -3));
+    if (word.endsWith("ed") && word.length > 4) stems.push(word.slice(0, -2));
+    if (word.endsWith("ly") && word.length > 4) stems.push(word.slice(0, -2));
+    if (word.endsWith("ness") && word.length > 6) stems.push(word.slice(0, -4));
+    if (word.endsWith("ful") && word.length > 5) stems.push(word.slice(0, -3));
+    if (word.endsWith("less") && word.length > 6) stems.push(word.slice(0, -4));
+    if (word.endsWith("ment") && word.length > 6) stems.push(word.slice(0, -4));
+    if (word.endsWith("s") && word.length > 3 && !word.endsWith("ss")) stems.push(word.slice(0, -1));
+    
+    for (const stem of stems) {
+      const mapping = LEXICON_LOWER[stem];
+      if (mapping) {
+        matchedWords.push({ word, stem, mapping });
+        for (const [affect, weight] of Object.entries(mapping)) {
+          affects[affect] = (affects[affect] || 0) + weight;
+        }
+        break;
+      }
+    }
+  }
+  
+  // Tier 2: Emoji detection
+  for (const [emoji, mapping] of Object.entries(EMOJI_AFFECTS)) {
+    const count = (text.split(emoji).length - 1);
+    if (count > 0) {
+      matchedWords.push({ word: emoji, stem: emoji, mapping });
+      for (const [affect, weight] of Object.entries(mapping)) {
+        affects[affect] = (affects[affect] || 0) + weight * Math.min(count, 3);
+      }
+    }
+  }
+  
+  // Tier 3: Contextual signals
+  const signals = detectContextualSignals(text);
+  
+  // Merge contextual affects
+  for (const [affect, weight] of Object.entries(signals.affects)) {
+    affects[affect] = (affects[affect] || 0) + weight;
+  }
+  
+  // Normalize: if we matched multiple words, scale sub-linearly
+  const matchCount = matchedWords.length || 1;
+  if (matchCount > 1) {
+    for (const affect of AFFECTS) {
+      if (affects[affect]) {
+        affects[affect] = Math.min(1.0, affects[affect] / Math.sqrt(matchCount));
+      }
+    }
+  }
+  
+  // Apply intensity multiplier from contextual signals
+  for (const affect of AFFECTS) {
+    if (affects[affect]) {
+      affects[affect] = Math.min(1.0, affects[affect] * signals.intensityMultiplier);
+    }
+  }
+  
+  return { 
+    emotions: matchedWords.map(m => ({ word: m.word, mapping: m.mapping })),
+    affects, 
+    signals,
+    matchCount,
+  };
+}
+
+// =============================================================================
+// AFFECT STATE MANAGER
+// =============================================================================
+
+function getStatePath(identityName) {
+  // Support NIMA_HOME env var, fallback to ~/.nima/affect
+  const nimaHome = process.env.NIMA_HOME || join(os.homedir(), ".nima");
+  return join(nimaHome, "affect", `affect_state_${identityName}.json`);
+}
+
+function loadState(statePath, baseline) {
+  try {
+    if (existsSync(statePath)) {
+      const state = JSON.parse(readFileSync(statePath, "utf-8"));
+      
+      // Apply temporal decay since last save
+      if (state.current && state.current.timestamp) {
+        const hoursElapsed = (Date.now() / 1000 - state.current.timestamp) / 3600;
+        if (hoursElapsed > 0) {
+          const decayFactor = Math.exp(-DECAY_RATE * hoursElapsed);
+          const baselineVals = state.baseline?.values || baseline;
+          state.current.values = state.current.values.map((v, i) => 
+            baselineVals[i] + decayFactor * (v - baselineVals[i])
+          );
+          state.current.values = state.current.values.map(v => Math.max(0, Math.min(1, v)));
+          state.current.timestamp = Date.now() / 1000;
+          state.current.source = "loaded_with_decay";
+        }
+      }
+      
+      return state;
+    }
+  } catch (e) { /* corrupted, start fresh */ }
+  
+  return {
+    version: 1,
+    current: { values: [...baseline], timestamp: Date.now() / 1000, source: "baseline" },
+    baseline: { values: [...baseline], timestamp: Date.now() / 1000, source: "baseline" },
+    saved_at: new Date().toISOString(),
+  };
+}
+
+function saveState(statePath, state) {
+  try {
+    const dir = statePath.substring(0, statePath.lastIndexOf("/"));
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    // Atomic write: write to .tmp file, then rename
+    const tmpPath = statePath + '.tmp';
+    writeFileSync(tmpPath, JSON.stringify(state, null, 2));
+    renameSync(tmpPath, statePath);
+  } catch (e) {
+    console.error("[nima-affect] Failed to save state:", e.message);
+  }
+}
+
+function applyDecay(current, baselineVals, timestampSec) {
+  const hoursElapsed = (Date.now() / 1000 - timestampSec) / 3600;
+  if (hoursElapsed <= 0) return current;
+  const decayFactor = Math.exp(-DECAY_RATE * hoursElapsed);
+  return current.map((val, i) => 
+    Math.max(0, Math.min(1, baselineVals[i] + decayFactor * (val - baselineVals[i])))
+  );
+}
+
+function blendAffect(currentVals, inputAffects, intensity, baseline) {
+  const inputVec = AFFECTS.map(name => inputAffects[name] || 0);
+  
+  // Standard EMA blending (no momentum dampening on input)
+  return currentVals.map((val, i) => {
+    let newVal = val + BLEND_STRENGTH * (inputVec[i] - val);
+    // Baseline pull (separate from input blending)
+    newVal += BASELINE_PULL * (baseline[i] - newVal);
+    return Math.max(0, Math.min(1, newVal));
+  });
+}
+
+function updateAffectState(identityName, detectedAffects, intensity, baseline) {
+  const statePath = getStatePath(identityName);
+  const state = loadState(statePath, baseline);
+  
+  let values = applyDecay(state.current.values, baseline, state.current.timestamp);
+  
+  if (Object.keys(detectedAffects).length > 0) {
+    values = blendAffect(values, detectedAffects, intensity, baseline);
+  }
+  
+  state.current = {
+    values,
+    timestamp: Date.now() / 1000,
+    source: "plugin_lexicon",
+    named: Object.fromEntries(AFFECTS.map((name, i) => [name, values[i]])),
+  };
+  state.saved_at = new Date().toISOString();
+  
+  saveState(statePath, state);
+  return state.current;
+}
+
+function getCurrentAffect(identityName, baseline) {
+  const statePath = getStatePath(identityName);
+  const state = loadState(statePath, baseline);
+  
+  const values = applyDecay(state.current.values, baseline, state.current.timestamp);
+  const named = Object.fromEntries(AFFECTS.map((name, i) => [name, values[i]]));
+  const dominant = AFFECTS.reduce((best, name, i) => 
+    values[i] > best.val ? { name, val: values[i] } : best, 
+    { name: "CARE", val: 0 }
+  );
+  const deviation = Math.sqrt(values.reduce((sum, v, i) => sum + (v - baseline[i]) ** 2, 0));
+  
+  return { values, named, dominant, deviation };
+}
+
+function formatAffectContext(affect) {
+  const { named, dominant, deviation } = affect;
+  
+  const sorted = Object.entries(named).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const topStr = sorted.map(([name, val]) => `${name}(${val.toFixed(2)})`).join(" ");
+  
+  const moodWords = [];
+  if (named.CARE > 0.6) moodWords.push("nurturing");
+  if (named.SEEKING > 0.55) moodWords.push("curious");
+  if (named.PLAY > 0.45) moodWords.push("playful");
+  if (named.RAGE > 0.3) moodWords.push("fired up");
+  if (named.FEAR > 0.3) moodWords.push("cautious");
+  if (named.PANIC > 0.3) moodWords.push("distressed");
+  if (named.LUST > 0.3) moodWords.push("passionate");
+  
+  const mood = moodWords.length > 0 ? moodWords.join(", ") : "balanced";
+  
+  return [
+    `🎭 AFFECT STATE [${dominant.name} ${dominant.val.toFixed(2)}]`,
+    `Top: ${topStr}`,
+    `Mood: ${mood} | Deviation: ${deviation.toFixed(3)}`,
+    `[Dynamic affect system active — emotions shift organically based on conversation]`,
+  ].join("\n");
+}
+
+function getBaselineFromConfig(configValue, log) {
+  // 1. Array (legacy raw baseline)
+  if (Array.isArray(configValue)) {
+    if (configValue.length === 7 && configValue.every(v => typeof v === 'number' && v >= 0 && v <= 1)) {
+      return configValue;
+    }
+    log.warn('[nima-affect] Invalid array baseline (must be 7 floats 0-1). Using default.');
+    return [...DEFAULT_BASELINE];
+  }
+
+  // 2. String (Archetype name)
+  if (typeof configValue === 'string') {
+    const key = configValue.toLowerCase();
+    if (ARCHETYPES[key]) {
+      return [...ARCHETYPES[key].baseline];
+    }
+    log.warn(`[nima-affect] Unknown archetype '${configValue}'. Using default.`);
+    return [...DEFAULT_BASELINE];
+  }
+
+  // 3. Object (Archetype + modifiers)
+  if (typeof configValue === 'object' && configValue !== null) {
+    if (configValue.archetype) {
+      const key = configValue.archetype.toLowerCase();
+      if (ARCHETYPES[key]) {
+        let baseline = [...ARCHETYPES[key].baseline];
+        
+        // Apply modifiers
+        if (configValue.modifiers) {
+          for (const [affect, delta] of Object.entries(configValue.modifiers)) {
+            const idx = AFFECTS.indexOf(affect.toUpperCase());
+            if (idx !== -1) {
+              baseline[idx] = Math.max(0, Math.min(1, baseline[idx] + delta));
+            }
+          }
+        }
+        return baseline;
+      }
+      log.warn(`[nima-affect] Unknown archetype '${configValue.archetype}'. Using default.`);
+    }
+  }
+
+  // Fallback
+  return [...DEFAULT_BASELINE];
+}
+
+// =============================================================================
+// PLUGIN REGISTRATION
+// =============================================================================
+
+export default function register(api) {
+  const log = api.logger;
+  
+  // Get configuration
+  const pluginConfig = api.config?.plugins?.["nima-affect"] || {};
+  const identityName = pluginConfig.identity_name || "agent";
+  const customBaseline = pluginConfig.baseline || null;
+  const skipSubagents = pluginConfig.skipSubagents !== false; // default true
+  
+  // Validate custom baseline (IMPORTANT FIX 14)
+  let baseline = DEFAULT_BASELINE;
+  if (customBaseline) {
+    baseline = getBaselineFromConfig(customBaseline, log);
+  }
+  
+  const lexiconSize = Object.keys(LEXICON).length;
+  const emojiSize = Object.keys(EMOJI_AFFECTS).length;
+  log.info(`[nima-affect] registering — identity: ${identityName}, lexicon: ${lexiconSize} words, ${emojiSize} emoji`);
+  
+  // ─── Hook 1: message_received (fire-and-forget) ───
+  api.on("message_received", (event, ctx) => {
+    try {
+      const { content } = event;
+      if (!content || content.length < 2) return;
+      
+      // Skip system compaction messages
+      if (content.startsWith("Pre-compaction")) return;
+      
+      const t0 = performance.now();
+      const { emotions, affects, signals, matchCount } = detectEmotions(content);
+      const detectMs = (performance.now() - t0).toFixed(2);
+      
+      if (matchCount === 0) return;
+      
+      const intensity = Math.min(1.0, 
+        Object.values(affects).reduce((sum, v) => sum + v, 0) / Math.max(1, Object.keys(affects).length)
+      );
+      
+      const updated = updateAffectState(identityName, affects, intensity, baseline);
+      
+      const dominant = AFFECTS.reduce((best, name, i) => 
+        updated.values[i] > best.val ? { name, val: updated.values[i] } : best,
+        { name: "CARE", val: 0 }
+      );
+      
+      const topAffects = Object.entries(affects)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([k, v]) => `${k}:${v.toFixed(2)}`)
+        .join(" ");
+      
+      log.info(`[nima-affect] ${detectMs}ms | ${matchCount} words | [${topAffects}] → ${dominant.name}(${dominant.val.toFixed(2)}) | intensity=${signals?.intensityMultiplier?.toFixed(2) || "1.00"}x`);
+    } catch (err) {
+      log.debug?.(`[nima-affect] message_received error: ${err.message}`);
+    }
+  });
+  
+  // ─── Hook 2: before_agent_start (blocking, injects context) ───
+  api.on("before_agent_start", (event, ctx) => {
+    try {
+      if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
+      
+      // Also detect from prompt (belt & suspenders with message_received)
+      const { affects, matchCount } = detectEmotions(event.prompt);
+      
+      if (matchCount > 0) {
+        const intensity = Math.min(1.0,
+          Object.values(affects).reduce((sum, v) => sum + v, 0) / Math.max(1, Object.keys(affects).length)
+        );
+        updateAffectState(identityName, affects, intensity, baseline);
+      }
+      
+      const affect = getCurrentAffect(identityName, baseline);
+      const context = formatAffectContext(affect);
+      
+      return { prependContext: context };
+    } catch (err) {
+      log.debug?.(`[nima-affect] before_agent_start error: ${err.message}`);
+      return undefined;
+    }
+  }, { priority: 10 });
+  
+  // ─── Hook 3: agent_end (fire-and-forget) ───
+  api.on("agent_end", (event, ctx) => {
+    try {
+      if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
+      const affect = getCurrentAffect(identityName, baseline);
+      log.info(`[nima-affect] session end: ${affect.dominant.name}(${affect.dominant.val.toFixed(2)}) dev=${affect.deviation.toFixed(3)}`);
+    } catch (err) { /* silent */ }
+  });
+  
+  log.info("[nima-affect] registered ✅ (lexicon + emoji + contextual signals)");
+}

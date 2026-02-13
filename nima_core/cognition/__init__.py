@@ -1,74 +1,49 @@
 """NIMA Core cognition module."""
-from .free_energy import FreeEnergyConsolidation, FreeEnergyResult, ConsolidationReason
-from .schema_extractor import SchemaExtractor, Schema, SchemaConfig
-from .temporal_encoder import TemporalEncoder, TemporalConfig, SequenceEncoding
-from .sequence_predictor import SequenceCorpus, NextTurnPredictor
-from .active_inference import ActiveInferenceEngine
-from .hyperbolic_memory import HyperbolicTaxonomy
-from .metacognitive import MetacognitiveLayer
-from .dream_engine import DreamEngine, DreamSession, Insight, Pattern
-from .affect_layer import (
-    LayeredAffectEngine,
-    FoundationAffect,
-    AffectState,
-    CompositeAffect,
-    DomainProfile,
-    AffectTree
+
+# Dynamic Affect System
+from .dynamic_affect import (
+    DynamicAffectSystem,
+    AffectVector,
+    get_affect_system,
+    get_current_affect,
+    process_emotional_input,
+    AFFECTS,
+    AFFECT_INDEX,
+    DEFAULT_BASELINE,
 )
-from .response_modulator import DaringResponseModulator
-from .daring_engine import DaringEngine, ResponseStyle, DaringAnalysis
-from .courage_engine import CourageEngine, ResponseStyle as CourageStyle, CourageAnalysis
-from .nurturing_engine import NurturingEngine, ResponseStyle as NurturingStyle, NurturingAnalysis
-from .mastery_engine import MasteryEngine, ResponseStyle as MasteryStyle, MasteryAnalysis
-from .async_affective import AsyncAffectiveProcessor, AffectiveResult, analyze_async, get_processor
+from .personality_profiles import PersonalityManager, get_profile, list_profiles
+from .emotion_detection import map_emotions_to_affects, detect_affect_from_text
+from .response_modulator_v2 import GenericResponseModulator, ResponseGuidance, modulate_response
+from .archetypes import (
+    ARCHETYPES,
+    get_archetype,
+    list_archetypes,
+    baseline_from_archetype,
+    baseline_from_description
+)
 
 __all__ = [
-    "FreeEnergyConsolidation",
-    "FreeEnergyResult",
-    "ConsolidationReason",
-    "SchemaExtractor",
-    "Schema",
-    "SchemaConfig",
-    "TemporalEncoder",
-    "TemporalConfig",
-    "SequenceEncoding",
-    "SequenceCorpus",
-    "NextTurnPredictor",
-    "ActiveInferenceEngine",
-    "HyperbolicTaxonomy",
-    "MetacognitiveLayer",
-    "DreamEngine",
-    "DreamSession",
-    "Insight",
-    "Pattern",
-    # Affect Layer
-    "LayeredAffectEngine",
-    "FoundationAffect",
-    "AffectState",
-    "CompositeAffect",
-    "DomainProfile",
-    "AffectTree",
-    # Response Modulation
-    "DaringResponseModulator",
-    # DARING Engine
-    "DaringEngine",
-    "ResponseStyle",
-    "DaringAnalysis",
-    # COURAGE Engine
-    "CourageEngine",
-    "CourageStyle",
-    "CourageAnalysis",
-    # NURTURING Engine
-    "NurturingEngine",
-    "NurturingStyle",
-    "NurturingAnalysis",
-    # MASTERY Engine
-    "MasteryEngine",
-    "MasteryStyle",
-    "MasteryAnalysis",
-    # Async Affective
-    "AsyncAffectiveProcessor",
-    "AffectiveResult",
-    "analyze_async",
-    "get_processor",
+    # Dynamic Affect System
+    "DynamicAffectSystem",
+    "AffectVector",
+    "get_affect_system",
+    "get_current_affect",
+    "process_emotional_input",
+    "AFFECTS",
+    "AFFECT_INDEX",
+    "DEFAULT_BASELINE",
+    "PersonalityManager",
+    "get_profile",
+    "list_profiles",
+    "map_emotions_to_affects",
+    "detect_affect_from_text",
+    "GenericResponseModulator",
+    "ResponseGuidance",
+    "modulate_response",
+    # Archetypes
+    "ARCHETYPES",
+    "get_archetype",
+    "list_archetypes",
+    "baseline_from_archetype",
+    "baseline_from_description",
 ]
