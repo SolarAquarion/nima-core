@@ -177,9 +177,9 @@ class DynamicAffectSystem:
                 dtype=np.float32
             )
         elif isinstance(baseline, (list, tuple)):
-             baseline_vec = np.array(baseline, dtype=np.float32)
+            baseline_vec = np.array(baseline, dtype=np.float32)
         elif isinstance(baseline, np.ndarray):
-             baseline_vec = baseline
+            baseline_vec = baseline
 
         # Identity baseline (immutable after initialization)
         final_baseline = baseline_vec if baseline_vec is not None else DEFAULT_BASELINE.copy()
@@ -420,7 +420,8 @@ def get_affect_system(
         import warnings
         warnings.warn(
             "DynamicAffectSystem singleton already exists; kwargs ignored. "
-            "Use DynamicAffectSystem() directly for custom instances."
+            "Use DynamicAffectSystem() directly for custom instances.",
+            stacklevel=2
         )
     return _instance
 

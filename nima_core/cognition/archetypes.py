@@ -150,35 +150,32 @@ def baseline_from_description(description: str) -> List[float]:
     # 2. Determine modifiers
     modifiers = {}
     
-    # Keyword to affect mapping
+    # Keyword to affect mapping (list of tuples for multiple effects)
     keyword_map = {
-        "protective": ("CARE", 0.1),
-        "caring": ("CARE", 0.2),
-        "curious": ("SEEKING", 0.2),
-        "playful": ("PLAY", 0.2),
-        "fun": ("PLAY", 0.1),
-        "fierce": ("RAGE", 0.2),
-        "angry": ("RAGE", 0.2),
-        "anxious": ("FEAR", 0.15),
-        "worried": ("PANIC", 0.1),
-        "calm": ("ALL", -0.1), # Special case
-        "passionate": ("LUST", 0.2),
-        "excited": ("SEEKING", 0.1),
-        "scared": ("FEAR", 0.2),
-        "lonely": ("PANIC", 0.2)
+        "protective": [("CARE", 0.1)],
+        "caring": [("CARE", 0.2)],
+        "curious": [("SEEKING", 0.2)],
+        "playful": [("PLAY", 0.2)],
+        "fun": [("PLAY", 0.1)],
+        "fierce": [("RAGE", 0.2)],
+        "angry": [("RAGE", 0.2)],
+        "anxious": [("FEAR", 0.15)],
+        "worried": [("PANIC", 0.1)],
+        "calm": [("ALL", -0.1)], # Special case
+        "passionate": [("LUST", 0.2), ("SEEKING", 0.1)],
+        "excited": [("SEEKING", 0.1)],
+        "scared": [("FEAR", 0.2)],
+        "lonely": [("PANIC", 0.2)]
     }
     
-    for word, (affect, delta) in keyword_map.items():
+    for word, effects in keyword_map.items():
         if word in desc_lower:
-            if affect == "ALL":
-                # Dampen everything
-                for k in AFFECT_MAP.keys():
-                    modifiers[k] = modifiers.get(k, 0.0) + delta
-            else:
-                modifiers[affect] = modifiers.get(affect, 0.0) + delta
+            for affect, delta in effects:
+                if affect == "ALL":
+                    # Dampen everything
+                    for k in AFFECT_MAP.keys():
+                        modifiers[k] = modifiers.get(k, 0.0) + delta
+                else:
+                    modifiers[affect] = modifiers.get(affect, 0.0) + delta
                 
-    # Special handling for "passionate" -> LUST + SEEKING
-    if "passionate" in desc_lower:
-        modifiers["SEEKING"] = modifiers.get("SEEKING", 0.0) + 0.1
-        
     return baseline_from_archetype(base_name, modifiers)
