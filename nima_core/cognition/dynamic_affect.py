@@ -251,7 +251,7 @@ class DynamicAffectSystem:
                 self._apply_temporal_decay()
                 
             except Exception as e:
-                print(f"⚠️ Failed to load affect state: {e}")
+                logger.warning(f"Failed to load affect state: {e}")
                 self._current = AffectVector(self.baseline.values.copy(), source="baseline")
         else:
             self._current = AffectVector(self.baseline.values.copy(), source="baseline")
@@ -448,7 +448,7 @@ class DynamicAffectSystem:
             to_state=new_values
         )
         
-        return self._current
+        return self.current  # Use property for thread-safe copy
     
     def process_emotions(self, emotions: List[Dict]) -> AffectVector:
         """
@@ -478,12 +478,13 @@ class DynamicAffectSystem:
         Args:
             strength: How much to pull (0-1, typical: 0.05)
         """
-        pull = strength * (self.baseline.values - self._current.values)
-        self._current.values = np.clip(self._current.values + pull, 0.0, 1.0)
-        self._current.timestamp = time.time()
-        self._current.source = "heartbeat_decay"
+        with self._lock:
+            pull = strength * (self.baseline.values - self._current.values)
+            self._current.values = np.clip(self._current.values + pull, 0.0, 1.0)
+            self._current.timestamp = time.time()
+            self._current.source = "heartbeat_decay"
         self._save_state()
-        return self._current
+        return self.current
     
     def get_state_summary(self) -> Dict[str, Any]:
         """Get human-readable state summary."""
@@ -513,9 +514,10 @@ class DynamicAffectSystem:
             if name_upper in AFFECT_INDEX:
                 values[AFFECT_INDEX[name_upper]] = float(value)
         
-        self._current = AffectVector(values, source=source)
+        with self._lock:
+            self._current = AffectVector(values, source=source)
         self._save_state()
-        return self._current
+        return self.current
 
 
 # =============================================================================
