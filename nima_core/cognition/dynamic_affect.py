@@ -45,6 +45,7 @@ from .exceptions import (
     BaselineValidationError,
     StatePersistenceError,
 )
+from .affect_interactions import apply_cross_affect_interactions
 
 
 # Canonical affect order
@@ -136,6 +137,7 @@ class DynamicAffectSystem:
         momentum: float = 0.85,
         decay_rate: float = 0.1,  # Per hour
         blend_strength: float = 0.25,  # How much new input shifts state
+        cross_affect: bool = True,  # Enable cross-affect interactions
     ):
         """
         Initialize the dynamic affect system.
@@ -151,8 +153,10 @@ class DynamicAffectSystem:
             momentum: How sticky current state is (0-1, default 0.85)
             decay_rate: Drift toward baseline per hour (default 0.1)
             blend_strength: How much new input influences state (0-1, default 0.25)
+            cross_affect: Enable cross-affect interactions (default True)
         """
         self.identity_name = identity_name
+        self.cross_affect_enabled = cross_affect
         
         # Support NIMA_HOME env var
         if data_dir:
@@ -171,6 +175,7 @@ class DynamicAffectSystem:
         self.momentum = momentum
         self.decay_rate = decay_rate
         self.blend_strength = blend_strength
+        self.cross_affect_enabled = cross_affect
         
         # Resolve baseline from archetype if needed
         baseline_vec = None
@@ -248,7 +253,13 @@ class DynamicAffectSystem:
             print(f"⚠️ Failed to save affect state: {e}")
     
     def _apply_temporal_decay(self) -> None:
-        """Decay current state toward baseline based on time elapsed."""
+        """
+        Decay current state toward baseline with intensity awareness.
+        
+        High-intensity states decay slower initially, then accelerate.
+        This models the "emotional hangover" effect where strong emotions
+        persist longer than mild ones.
+        """
         if self._current is None:
             return
         
@@ -256,13 +267,32 @@ class DynamicAffectSystem:
         if hours_elapsed <= 0:
             return
         
-        # Exponential decay toward baseline
-        # After 6 hours at decay_rate=0.1, ~45% of deviation remains
-        decay_factor = math.exp(-self.decay_rate * hours_elapsed)
+        # Calculate deviation magnitude (how far from baseline)
+        deviation = np.abs(self._current.values - self.baseline.values)
+        avg_deviation = np.mean(deviation)
+        
+        # Intensity-aware decay:
+        # - Low intensity (< 0.3): normal/fast return to baseline
+        # - Moderate (0.3-0.6): standard decay
+        # - High intensity (> 0.6): slower decay (emotional hangover)
+        if avg_deviation < 0.3:
+            # Low intensity: faster return to baseline (1.3x decay rate)
+            decay_multiplier = 1.3
+        elif avg_deviation < 0.6:
+            # Moderate: normal decay
+            decay_multiplier = 1.0
+        else:
+            # High intensity: slower decay (emotional hangover)
+            # The stronger the emotion, the slower it fades
+            decay_multiplier = max(0.5, 1.0 - (avg_deviation - 0.6) * 0.5)
+        
+        # Apply decay with intensity adjustment
+        effective_decay_rate = self.decay_rate * decay_multiplier
+        decay_factor = math.exp(-effective_decay_rate * hours_elapsed)
         
         # Blend: current = baseline + decay_factor * (current - baseline)
-        deviation = self._current.values - self.baseline.values
-        self._current.values = self.baseline.values + decay_factor * deviation
+        deviation_signed = self._current.values - self.baseline.values
+        self._current.values = self.baseline.values + decay_factor * deviation_signed
         self._current.values = np.clip(self._current.values, 0.0, 1.0)
         self._current.timestamp = time.time()
         self._current.source = "decayed"
@@ -355,6 +385,11 @@ class DynamicAffectSystem:
         # Soft pull toward baseline (always some gravity)
         baseline_pull = 0.02 * (self.baseline.values - new_values)
         new_values = new_values + baseline_pull
+        
+        # Apply cross-affect interactions (if enabled)
+        # (e.g., FEAR suppresses PLAY, CARE suppresses RAGE)
+        if self.cross_affect_enabled:
+            new_values = apply_cross_affect_interactions(new_values)
         
         # Bound to [0, 1]
         new_values = np.clip(new_values, 0.0, 1.0)
