@@ -305,8 +305,13 @@ class DynamicAffectSystem:
         # Apply intensity scaling
         input_vec = input_vec * intensity
         
-        # Standard EMA blending (no momentum dampening on input)
-        new_values = self._current.values + self.blend_strength * (input_vec - self._current.values)
+        # Calculate effective blend with momentum
+        # Momentum makes the current state "sticky" - high momentum = slower changes
+        effective_blend = self.blend_strength * intensity
+        shift = effective_blend * (input_vec - self._current.values)
+        
+        # Apply shift with momentum (current state is sticky)
+        new_values = self._current.values + (1 - self.momentum) * shift
         
         # Soft pull toward baseline (always some gravity)
         baseline_pull = 0.02 * (self.baseline.values - new_values)
