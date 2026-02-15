@@ -251,7 +251,7 @@ ls ~/.openclaw/hooks/nima-bootstrap    # Should fail
 ls ~/.openclaw/extensions/nima-memory/index.js       # Capture plugin
 ls ~/.openclaw/extensions/nima-memory/recall.js       # Recall engine
 ls ~/.openclaw/extensions/nima-affect/index.js        # Affect plugin
-ls ~/.openclaw/hooks/nima-recall/handler.ts           # Bootstrap hook
+ls ~/.openclaw/extensions/nima-recall-live/index.js   # Recall hook
 ls ~/.nima/memory/graph.sqlite                         # Memory database
 ```
 

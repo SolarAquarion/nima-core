@@ -172,7 +172,11 @@ print('✅ Database initialized')
 if [ "$INSTALL_LADYBUG" = true ]; then
     echo ""
     echo "🔄 Migrating to LadybugDB..."
-    python3 "$SCRIPT_DIR/../lilu_core/cli/ladybug_parallel.py" --migrate || echo "⚠️ Migration had issues, SQLite will be used as fallback"
+    if [ -f "$SCRIPT_DIR/scripts/ladybug_parallel.py" ]; then
+        python3 "$SCRIPT_DIR/scripts/ladybug_parallel.py" --migrate || echo "⚠️ Migration had issues, SQLite will be used as fallback"
+    else
+        echo "⚠️ Migration script not found, skipping. Run manually: python scripts/ladybug_parallel.py --migrate"
+    fi
 fi
 
 # Summary

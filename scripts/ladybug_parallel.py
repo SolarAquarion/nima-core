@@ -18,6 +18,24 @@ import sys
 sys.path.insert(0, str(Path.home() / ".openclaw/workspace/.venv/lib/python3.11/site-packages"))
 
 import real_ladybug as lb
+import re
+
+
+def escape_cypher_string(s: str) -> str:
+    """Safely escape a string for Cypher-like queries.
+
+    Handles:
+    - Backslashes (must be escaped first)
+    - Single quotes
+    - Null bytes
+    - Control characters
+    """
+    if not s:
+        return ""
+    s = s.replace("\\", "\\\\")
+    s = s.replace("'", "\\'")
+    s = re.sub(r'[\x00-\x1f]', '', s)
+    return s
 
 
 def sanitize_text(s: str, max_len: int = 500) -> str:
@@ -33,7 +51,6 @@ def sanitize_text(s: str, max_len: int = 500) -> str:
     s = s.replace("'", "''")      # Single quotes
     s = "".join(c if ord(c) >= 32 or c in "\t" else " " for c in s)
     # Collapse multiple spaces
-    import re
     s = re.sub(r' +', ' ', s)
     return s.strip()
 
@@ -270,21 +287,21 @@ class NIMALadybugDB:
         
     def query_by_text(self, search_term: str, limit: int = 10) -> List[Tuple]:
         """Search nodes by text content (Cypher query)"""
-        # Escape the search term
-        search_term = search_term.replace("'", "\\'")
+        # Safely escape the search term for Cypher
+        safe_term = escape_cypher_string(search_term)
         result = self.conn.execute(f"""
             MATCH (n:MemoryNode)
-            WHERE n.text CONTAINS '{search_term}'
+            WHERE n.text CONTAINS '{safe_term}'
             RETURN n.id, n.who, n.layer, n.summary
             LIMIT {limit}
         """)
         return list(result)
-    
+
     def query_by_who(self, who: str, limit: int = 10) -> List[Tuple]:
         """Query nodes by who said it"""
-        who = who.replace("'", "\\'")
+        safe_who = escape_cypher_string(who)
         result = self.conn.execute(f"""
-            MATCH (n:MemoryNode {{who: '{who}'}})
+            MATCH (n:MemoryNode {{who: '{safe_who}'}})
             RETURN n.id, n.text, n.summary
             ORDER BY n.timestamp DESC
             LIMIT {limit}
