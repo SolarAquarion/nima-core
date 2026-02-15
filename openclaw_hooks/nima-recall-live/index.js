@@ -151,11 +151,11 @@ function quickRecall(query) {
   
   // Use the new lazy recall Python script
   // Use v3 with pre-computed index, query cache, and deferred loading
-  const scriptPath = join(os.homedir(), ".openclaw", "extensions", "nima-recall-live", "lazy_recall_v3.py");
-  const fallbackPath = join(os.homedir(), ".openclaw", "extensions", "nima-recall-live", "lazy_recall_v2.py");
-  const legacyPath = join(os.homedir(), ".openclaw", "extensions", "nima-recall-live", "lazy_recall.py");
+  const scriptPath = join(os.homedir(), ".openclaw", "extensions", "nima-recall-live", "lazy_recall.py");
+  const fallbackPath = join(os.homedir(), ".openclaw", "extensions", "nima-recall-live", "lazy_recall_legacy_v2.py");
+  const legacyPath = join(os.homedir(), ".openclaw", "extensions", "nima-recall-live", "lazy_recall_legacy_v1.py");
   
-  // Try v3 first, then v2, then v1
+  // Try canonical first, then legacy v2, then legacy v1
   const actualPath = existsSync(scriptPath) ? scriptPath : 
                      existsSync(fallbackPath) ? fallbackPath : legacyPath;
   if (!existsSync(actualPath)) {
@@ -163,8 +163,8 @@ function quickRecall(query) {
     return null;
   }
   
-  // Build args for v3+ scripts
-  const isV3 = actualPath.includes("v3");
+  // Build args for v3+ scripts (canonical lazy_recall.py is v3+)
+  const isV3 = actualPath.endsWith("lazy_recall.py") || actualPath.includes("lazy_recall_v3.py");
   const args = isV3 ? [
     actualPath, 
     query, 
