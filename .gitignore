@@ -39,6 +39,3 @@ PRIVACY_AUDIT.md
 
 # Test cache
 .pytest_cache/
-
-# Ignore docs folder
-docs/
