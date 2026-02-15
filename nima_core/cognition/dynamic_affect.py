@@ -534,6 +534,7 @@ class DynamicAffectSystem:
 # =============================================================================
 
 _instance: Optional[DynamicAffectSystem] = None
+_instance_lock = threading.Lock()
 
 
 def get_affect_system(
@@ -551,11 +552,14 @@ def get_affect_system(
     """
     global _instance
     if _instance is None:
-        _instance = DynamicAffectSystem(
-            identity_name=identity_name,
-            baseline=baseline,
-            **kwargs
-        )
+        with _instance_lock:
+            # Double-checked locking pattern
+            if _instance is None:
+                _instance = DynamicAffectSystem(
+                    identity_name=identity_name,
+                    baseline=baseline,
+                    **kwargs
+                )
     elif kwargs or baseline is not None or identity_name != "agent":
         import warnings
         warnings.warn(
