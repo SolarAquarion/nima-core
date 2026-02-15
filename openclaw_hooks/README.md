@@ -1,100 +1,285 @@
-# OpenClaw Hooks for NIMA Core
+# NIMA OpenClaw Hooks
 
-These hooks provide memory and affect integration for OpenClaw-based agents.
+Unified memory and affect system for OpenClaw-powered agents.
 
-## Installation
+## Architecture
 
-Copy the desired hook folders to your OpenClaw hooks directory:
+```
+Message in → nima-affect (emotion detection)
+           → agent processes
+           → agent_end → nima-memory (three-layer capture to SQLite graph)
 
-```bash
-# Install all hooks
-cp -r openclaw_hooks/* ~/.openclaw/hooks/
-
-# Or install individually
-cp -r openclaw_hooks/nima-capture ~/.openclaw/hooks/
-cp -r openclaw_hooks/nima-recall ~/.openclaw/hooks/
-cp -r openclaw_hooks/nima-bootstrap ~/.openclaw/hooks/
+Session start → nima-recall (FTS5 + graph traversal → context injection)
 ```
 
-Then enable in your `openclaw.json`:
+## Components
+
+### `nima-memory/` — Unified Capture & Recall Plugin
+**Type:** OpenClaw extension (`~/.openclaw/extensions/nima-memory/`)  
+**Event:** `agent_end`
+
+Captures every conversation turn as a three-layer experience:
+- **Input** — What was received (user message + sender info)
+- **Contemplation** — What was thought (thinking/reasoning blocks)
+- **Output** — What was said (response text)
+
+Each layer is stored as a node in an SQLite graph with edges connecting them.
+Affect state is bound to each turn.
+
+**Files:**
+| File | Purpose |
+|------|---------|
+| `index.js` | Capture plugin (agent_end hook) |
+| `recall.js` | Graph-augmented recall engine (FTS5 + traversal) |
+| `cli_recall.py` | CLI tool for querying memories |
+| `backfill.py` | Ingest historical session transcripts |
+| `openclaw.plugin.json` | Plugin manifest |
+| `package.json` | Node.js package metadata |
+
+### `nima-recall` (separate hook)
+**Type:** OpenClaw internal hook (`~/.openclaw/hooks/nima-recall/`)  
+**Event:** `agent.bootstrap`
+
+Queries the memory graph at session startup and injects relevant memories
+into agent context as `NIMA_RECALL.md`.
+
+### `nima-affect` (separate extension)
+**Type:** OpenClaw extension (`~/.openclaw/extensions/nima-affect/`)  
+**Events:** `message_received`, `before_agent_start`, `agent_end`
+
+Detects emotions via keyword matching against Panksepp's 7 affects,
+updates dynamic affect state with EMA blending, and injects affect
+context into agent prompts.
+
+## Database
+
+SQLite graph at `~/.nima/memory/graph.sqlite`:
+- **Tables:** `memory_nodes`, `memory_edges`, `memory_turns`
+- **FTS5:** `memory_fts` (full-text search with auto-sync triggers)
+- **Mode:** WAL (concurrent reads, serialized writes)
+
+## Security (Hardened Feb 13, 2026)
+
+- ✅ No SQL injection — data passed via temp JSON files
+- ✅ Bounded traversal — 500-node cap, iterative BFS
+- ✅ Transaction wrapping — atomic multi-insert
+- ✅ LIKE wildcard escaping
+- ✅ FTS5 query sanitization
+- ✅ Content length limits (3000 chars text, 300 chars summary)
+- ✅ Error logging (no silent failures)
+- ✅ Init retry on failure
+
+---
+
+## Fresh Install
+
+### 1. Install nima-memory plugin
+
+```bash
+# Create extension directory
+mkdir -p ~/.openclaw/extensions/nima-memory
+
+# Copy plugin files
+cp openclaw_hooks/nima-memory/index.js ~/.openclaw/extensions/nima-memory/
+cp openclaw_hooks/nima-memory/recall.js ~/.openclaw/extensions/nima-memory/
+cp openclaw_hooks/nima-memory/cli_recall.py ~/.openclaw/extensions/nima-memory/
+cp openclaw_hooks/nima-memory/backfill.py ~/.openclaw/extensions/nima-memory/
+
+# Create plugin manifest
+cat > ~/.openclaw/extensions/nima-memory/openclaw.plugin.json << 'EOF'
+{
+  "name": "nima-memory",
+  "version": "1.0.0",
+  "description": "NIMA Unified Memory — Three-layer experiential capture and graph-augmented recall",
+  "main": "index.js",
+  "type": "module"
+}
+EOF
+
+# Create package.json
+echo '{"name":"nima-memory","version":"1.0.0","type":"module","main":"index.js"}' \
+  > ~/.openclaw/extensions/nima-memory/package.json
+```
+
+### 2. Install nima-recall hook
+
+```bash
+mkdir -p ~/.openclaw/hooks/nima-recall
+
+# Copy handler (TypeScript — OpenClaw compiles it automatically)
+cp openclaw_hooks/nima-memory/recall.js ~/.openclaw/hooks/nima-recall/
+# OR use the dedicated handler.ts if available in your install
+```
+
+### 3. Register in OpenClaw config
+
+Add to `~/.openclaw/openclaw.json`:
 
 ```json
 {
+  "plugins": {
+    "allow": ["nima-memory"],
+    "entries": {
+      "nima-memory": {
+        "enabled": true
+      }
+    }
+  },
   "hooks": {
     "internal": {
-      "enabled": true,
       "entries": {
-        "nima-capture": { "enabled": true },
-        "nima-recall": { "enabled": true },
-        "nima-bootstrap": { "enabled": true }
+        "nima-recall": {
+          "enabled": true
+        }
       }
     }
   }
 }
 ```
 
-## Hooks
+### 4. Backfill existing conversations (optional)
 
-### nima-capture
-
-Captures incoming messages to NIMA memory.
-
-- Listens to `message_received` events
-- Extracts sender and content
-- Calculates importance score
-- Stores in memory for later recall
-
-### nima-recall
-
-Recalls relevant memories at session start.
-
-- Queries NIMA memory based on conversation context
-- Injects relevant memories into agent context
-- Lightweight, no model loading
-
-### nima-bootstrap
-
-Shows NIMA memory status at session start.
-
-- Displays memory count
-- Shows V2 cognitive stack status
-- Provides quick reference for memory commands
-
-## Configuration
-
-The hooks look for memory scripts in these locations (in order):
-
-**nima-capture:**
-1. `{workspace}/lilu_core/cli/capture.py`
-2. `{workspace}/nima-core/cli/capture.py`
-
-**nima-recall:**
-1. `{workspace}/lilu_core/cli/quick_recall.py`
-2. `{workspace}/lilu_core/cli/recall.py`
-
-To use with your own memory system, either:
-1. Place your scripts at the paths above, OR
-2. Modify the `findCaptureScript()` / `findRecallScript()` functions in the handlers
-
-### Custom Memory Backend
-
-If you have a different memory system, create scripts with this interface:
-
-**capture.py:**
 ```bash
-python3 capture.py <who> <what> --importance <0-1> --type <type>
+python3 ~/.openclaw/extensions/nima-memory/backfill.py
 ```
 
-**recall.py:**
+### 5. Restart gateway
+
 ```bash
-python3 recall.py <query> --top <n> --compact
+openclaw gateway restart
 ```
 
-## Requirements
+---
 
-- Python 3 with memory system CLI (lilu_core or custom)
-- OpenClaw with internal hooks support
+## Upgrading from Legacy Hooks
 
-## License
+If you previously installed `nima-capture`, `nima-bootstrap`, `nima-recall` as separate hooks, or the old `openclaw_plugin/` directory, follow these steps:
 
-MIT
+### What to REMOVE
+
+These are all replaced by the unified `nima-memory` plugin:
+
+```bash
+# Old capture hook (replaced by nima-memory plugin)
+rm -rf ~/.openclaw/hooks/nima-capture
+
+# Old bootstrap hook (merged into nima-recall)
+rm -rf ~/.openclaw/hooks/nima-bootstrap
+
+# Old plugin directory (pre-extensions system)
+rm -rf /path/to/nima-core/openclaw_plugin
+```
+
+Remove from `openclaw.json` hooks config:
+```json
+// DELETE these entries if they exist:
+"nima-capture": { "enabled": true }
+"nima-bootstrap": { "enabled": true }
+```
+
+### What to KEEP
+
+```
+~/.openclaw/hooks/nima-recall/         — UPDATE to new handler.ts
+~/.openclaw/extensions/nima-affect/    — No changes needed
+~/.nima/memory/graph.sqlite            — Your data. Never delete.
+~/.nima/affect/                        — Affect state. Keep.
+```
+
+### What to ADD
+
+```
+~/.openclaw/extensions/nima-memory/    — NEW unified plugin (see Fresh Install above)
+```
+
+### Config changes
+
+**Before** (legacy):
+```json
+{
+  "hooks": {
+    "internal": {
+      "entries": {
+        "nima-capture": { "enabled": true },
+        "nima-bootstrap": { "enabled": true },
+        "nima-recall": { "enabled": true }
+      }
+    }
+  }
+}
+```
+
+**After** (unified):
+```json
+{
+  "plugins": {
+    "allow": ["nima-memory"],
+    "entries": {
+      "nima-memory": { "enabled": true }
+    }
+  },
+  "hooks": {
+    "internal": {
+      "entries": {
+        "nima-recall": { "enabled": true }
+      }
+    }
+  }
+}
+```
+
+### Migration checklist
+
+- [ ] Install `nima-memory` plugin (see Fresh Install)
+- [ ] Update `nima-recall` hook handler
+- [ ] Remove `nima-capture` hook directory
+- [ ] Remove `nima-bootstrap` hook directory (if exists)
+- [ ] Remove `openclaw_plugin/` directory (if exists)
+- [ ] Update `openclaw.json` (remove old entries, add plugin)
+- [ ] Run `openclaw doctor --non-interactive`
+- [ ] Restart gateway: `openclaw gateway restart`
+- [ ] Verify: Send a test message, check `~/.nima/memory/graph.sqlite` for new entries
+
+### Verify cleanup
+
+```bash
+# Should NOT exist:
+ls ~/.openclaw/hooks/nima-capture      # Should fail
+ls ~/.openclaw/hooks/nima-bootstrap    # Should fail
+
+# SHOULD exist:
+ls ~/.openclaw/extensions/nima-memory/index.js       # Capture plugin
+ls ~/.openclaw/extensions/nima-memory/recall.js       # Recall engine
+ls ~/.openclaw/extensions/nima-affect/index.js        # Affect plugin
+ls ~/.openclaw/hooks/nima-recall/handler.ts           # Bootstrap hook
+ls ~/.nima/memory/graph.sqlite                         # Memory database
+```
+
+---
+
+## CLI Usage
+
+### Query memories
+```bash
+python3 ~/.openclaw/extensions/nima-memory/cli_recall.py "search terms"
+python3 ~/.openclaw/extensions/nima-memory/cli_recall.py "topic" --top 5 --full
+python3 ~/.openclaw/extensions/nima-memory/cli_recall.py "David" --who David --layer input
+```
+
+### Backfill sessions
+```bash
+python3 ~/.openclaw/extensions/nima-memory/backfill.py
+```
+
+### Check database stats
+```bash
+python3 -c "
+import sqlite3, os
+db = sqlite3.connect(os.path.expanduser('~/.nima/memory/graph.sqlite'))
+print(f'Nodes: {db.execute(\"SELECT COUNT(*) FROM memory_nodes\").fetchone()[0]}')
+print(f'Turns: {db.execute(\"SELECT COUNT(*) FROM memory_turns\").fetchone()[0]}')
+print(f'Edges: {db.execute(\"SELECT COUNT(*) FROM memory_edges\").fetchone()[0]}')
+print(f'FTS5:  {db.execute(\"SELECT COUNT(*) FROM memory_fts\").fetchone()[0]}')
+db.close()
+"
+```
