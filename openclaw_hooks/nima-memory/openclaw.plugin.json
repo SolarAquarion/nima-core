@@ -1,0 +1,27 @@
+{
+  "id": "nima-memory",
+  "name": "nima-memory",
+  "version": "1.0.0",
+  "kind": "memory",
+  "description": "NIMA Unified Memory - Three-layer experiential capture and graph-augmented recall",
+  "main": "index.js",
+  "type": "module",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "identity_name": {
+        "type": "string"
+      },
+      "skip_subagents": {
+        "type": "boolean"
+      },
+      "skip_heartbeats": {
+        "type": "boolean"
+      },
+      "enabled": {
+        "type": "boolean"
+      }
+    }
+  }
+}
