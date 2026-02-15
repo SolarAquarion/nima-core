@@ -2,9 +2,9 @@
  * NIMA Unified Memory Hook
  * ========================
  * Captures ALL three memory layers from a single agent_end hook:
- *   1. INPUT  — what was said to the agent (user message)
- *   2. CONTEMPLATION — the agent's thinking/reasoning (strange loop)
- *   3. OUTPUT — what the agent responded
+ *   1. INPUT  - what was said to the agent (user message)
+ *   2. CONTEMPLATION - the agent's thinking/reasoning (strange loop)
+ *   3. OUTPUT - what the agent responded
  *
  * Each layer is bound to the current affect state at time of capture.
  * Memories are stored to a SQLite graph for relationship-aware recall.
@@ -58,6 +58,69 @@ function truncateText(text, maxLen) {
 }
 
 /**
+ * Calculate Free Energy (FE) score for a memory.
+ * FE = prediction_error = how surprising/novel an experience is.
+ * 
+ * Factors:
+ *   - Affect variance (emotional dynamism)
+ *   - Text length (very short = likely monotonous)
+ *   - Repetition detection (similar to recent memories)
+ * 
+ * Returns: 0.0 (monotonous) to 1.0 (highly novel)
+ */
+function calculateFEScore(input, contemplation, output, affect) {
+  let fe = 0.5; // Default: moderately novel
+  
+  // Factor 1: Affect variance (emotional dynamism)
+  if (affect && Object.keys(affect).length > 0) {
+    const values = Object.values(affect);
+    const max = Math.max(...values);
+    const min = Math.min(...values);
+    const variance = max - min;
+    // High variance = more novel experience
+    fe += variance * 0.3;
+  }
+  
+  // Factor 2: Content richness
+  const inputLen = (input?.text || "").length;
+  const thinkLen = (contemplation?.text || "").length;
+  const outLen = (output?.text || "").length;
+  
+  // Very short exchanges are likely routine
+  if (inputLen < 20 && outLen < 50) {
+    fe -= 0.2; // Likely short acknowledgment
+  }
+  if (thinkLen > 100) {
+    fe += 0.1; // Agent did real thinking
+  }
+  
+  // Factor 3: Check for monotonous patterns
+  const inputSummary = (input?.summary || "").toLowerCase().trim();
+  const monotonousPatterns = [
+    /^heartbeat_ok$/i,
+    /^heartbeat check$/i,
+    /^hygiene check$/i,
+    /^ok$/i,
+    /^yes$/i,
+    /^no$/i,
+    /^sure$/i,
+    /^got it$/i,
+    /^thanks$/i,
+    /^thank you$/i,
+    /gateway.?restart/i,
+  ];
+  for (const pattern of monotonousPatterns) {
+    if (pattern.test(inputSummary)) {
+      fe -= 0.4;
+      break;
+    }
+  }
+  
+  // Clamp to [0, 1]
+  return Math.max(0, Math.min(1, fe));
+}
+
+/**
  * A single memory record with all three layers + affect binding.
  */
 function createMemoryRecord(input, contemplation, output, affect, metadata) {
@@ -84,13 +147,14 @@ function createMemoryRecord(input, contemplation, output, affect, metadata) {
       conversationId: truncateText(metadata.conversationId || "", 200),
       agentId: truncateText(metadata.agentId || "", 100),
       durationMs: metadata.durationMs || 0,
+      feScore: metadata.feScore || 0.5,
     },
   };
 }
 
 /**
  * Compress text to a short summary (Layer 2).
- * Simple truncation with ellipsis — can be replaced with LLM summarization later.
+ * Simple truncation with ellipsis - can be replaced with LLM summarization later.
  * Enforces MAX_SUMMARY_LENGTH limit.
  */
 function summarize(text, maxLen) {
@@ -127,6 +191,129 @@ function readAffectState(conversationId, identityName) {
     console.error(`[nima-memory] Failed to read affect state: ${err.message}`);
   }
   return null;
+}
+
+// =============================================================================
+// INPUT TEXT CLEANING
+// =============================================================================
+
+/**
+ * Strip injected context blocks from input text.
+ * Removes:
+ *   - [NIMA RECALL - ...] blocks (injected by recall hooks)
+ *   - 🎭 AFFECT STATE blocks (injected by affect plugin)
+ *   - [message_id: ...] trailers
+ *   - Heartbeat instruction text (system mechanics, not user message)
+ *
+ * This prevents feedback loops where recall output gets stored as memory input.
+ */
+function cleanInputText(text) {
+  if (!text || typeof text !== "string") return "";
+
+  let cleaned = text;
+
+  // Remove NIMA RECALL blocks (multiline, non-greedy)
+  cleaned = cleaned.replace(/\[NIMA RECALL[^\]]*\][\s\S]*?\[End recall[^\]]*\]\s*/gi, "");
+
+  // Remove 🎭 AFFECT STATE blocks (usually single-line or short multi-line)
+  cleaned = cleaned.replace(/🎭\s*AFFECT STATE[^\n]*(\n[^\n]*){0,3}\n*/g, "");
+
+  // Remove [Dynamic affect... line
+  cleaned = cleaned.replace(/\[Dynamic affect[^\]]*\]\s*/gi, "");
+
+  // Remove [message_id: ...] trailers
+  cleaned = cleaned.replace(/\[message_id:\s*[^\]]+\]\s*/gi, "");
+
+  // Remove heartbeat instruction text (system mechanics)
+  cleaned = cleaned.replace(/Read HEARTBEAT\.md if it exists[^\n]*\n*/gi, "");
+
+  // Remove multiple consecutive blank lines
+  cleaned = cleaned.replace(/\n{3,}/g, "\n\n");
+
+  return cleaned.trim();
+}
+
+/**
+ * Check if a contemplation is just heartbeat mechanics (noise).
+ * These repeated internal thoughts aren't meaningful experiences.
+ */
+function isHeartbeatNoise(text) {
+  if (!text || typeof text !== "string") return false;
+
+  const noisePatterns = [
+    /heartbeat (check|poll|cycle)/i,
+    /hygiene check/i,
+    /HEARTBEAT_OK/i,
+    /run.*hygiene/i,
+    /another heartbeat/i,
+    /sending another heartbeat/i,
+  ];
+
+  return noisePatterns.some(p => p.test(text));
+}
+
+/**
+ * Check if content is system noise that shouldn't be stored as memory.
+ * Filters out gateway restarts, doctor hints, session metadata, etc.
+ */
+function isSystemNoise(text) {
+  if (!text || typeof text !== "string") return false;
+
+  const noisePatterns = [
+    // Gateway/system messages
+    /^GatewayRestart:/i,
+    /"kind":\s*"restart"/i,
+    /"status":\s*"ok"/i,
+    /doctorHint/i,
+    /Run: openclaw doctor/i,
+    
+    // Session/channel metadata
+    /"sessionKey":/i,
+    /"deliveryContext":/i,
+    /"accountId":/i,
+    /"channel":/i,
+    
+    // Queue/compaction markers (the prefix, not user content after)
+    /^\[Queued messages while agent was busy\]/i,
+    /^---\s*Queue/i,
+    /^Queued #\d+$/i,
+    
+    // Raw JSON that looks like system output
+    /^\{[\s\S]*"kind":/i,
+    /^\{[\s\S]*"stats":/i,
+    
+    // Compaction messages
+    /Pre-compaction memory flush/i,
+    /HEARTBEAT_OK/i,
+    /NO_REPLY/i,
+    
+    // Empty or too short after cleaning
+    /^\.+$/,  // Just dots
+  ];
+
+  return noisePatterns.some(p => p.test(text));
+}
+
+/**
+ * Check if a memory would be low quality (not worth storing).
+ * Uses FE score heuristic and content quality checks.
+ */
+function isLowQualityMemory(input, output, contemplation) {
+  // Skip if input is system noise
+  if (isSystemNoise(input)) return true;
+  
+  // Skip if output is system noise (gateway restarts, etc.)
+  if (isSystemNoise(output)) return true;
+  
+  // Skip if both input and output are empty
+  if (!input && !output) return true;
+  
+  // Skip very short exchanges (likely noise)
+  const inputLen = (input || "").trim().length;
+  const outputLen = (output || "").trim().length;
+  if (inputLen < 5 && outputLen < 20) return true;
+  
+  return false;
 }
 
 // =============================================================================
@@ -176,13 +363,16 @@ function extractLayers(messages) {
     // Try to extract sender from message format (expanded channel support)
     const senderMatch = inputText.match(/\[(?:Telegram|Discord|Signal|SMS|Slack|Matrix|WhatsApp|iMessage|Email)\s+(.+?)\s+(?:id|ID|Id):/);
     if (senderMatch) inputWho = senderMatch[1];
+
+    // Clean injected context blocks (NIMA RECALL, AFFECT STATE) to prevent feedback loops
+    inputText = cleanInputText(inputText);
   }
 
   // Extract thinking (CONTEMPLATION) and response (OUTPUT)
   let thinkingText = "";
   let outputText = "";
   const content = lastAssistantMsg.content;
-
+  
   if (typeof content === "string") {
     outputText = content;
   } else if (Array.isArray(content)) {
@@ -193,6 +383,12 @@ function extractLayers(messages) {
         outputText += block.text + "\n";
       }
     }
+  }
+
+  // Filter out heartbeat noise from contemplation
+  // These are repetitive system mechanics, not meaningful experiences
+  if (isHeartbeatNoise(thinkingText)) {
+    thinkingText = "";  // Don't store heartbeat mechanics as contemplation
   }
 
   return {
@@ -209,7 +405,7 @@ function extractLayers(messages) {
 /**
  * Initialize SQLite database for graph storage.
  * Creates tables if they don't exist.
- * 
+ *
  * SECURITY FIX: Database path passed as argument, not embedded in code.
  * CORRECTNESS FIX: Table existence checked in Python (no race condition).
  * FEATURE: FTS5 virtual table and triggers for full-text search.
@@ -237,7 +433,7 @@ try:
     CREATE TABLE IF NOT EXISTS memory_nodes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp INTEGER NOT NULL,
-        layer TEXT NOT NULL CHECK(layer IN ('input', 'contemplation', 'output')),
+        layer TEXT NOT NULL CHECK(layer IN ('input', 'contemplation', 'output', 'legacy_vsa')),
         text TEXT NOT NULL,
         summary TEXT NOT NULL,
         who TEXT DEFAULT '',
@@ -245,6 +441,7 @@ try:
         session_key TEXT DEFAULT '',
         conversation_id TEXT DEFAULT '',
         turn_id TEXT DEFAULT '',
+        fe_score REAL DEFAULT 0.5,
         created_at TEXT DEFAULT (datetime('now'))
     )""")
 
@@ -312,6 +509,12 @@ try:
     db.execute("CREATE INDEX IF NOT EXISTS idx_edges_source ON memory_edges(source_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_edges_target ON memory_edges(target_id)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_turns_timestamp ON memory_turns(timestamp)")
+    
+    # Add fe_score column if it doesn't exist (migration)
+    try:
+        db.execute("ALTER TABLE memory_nodes ADD COLUMN fe_score REAL DEFAULT 0.5")
+    except sqlite3.OperationalError:
+        pass  # Column already exists
 
     db.commit()
     db.close()
@@ -339,13 +542,13 @@ except Exception as e:
 
 /**
  * Store a memory record to the SQLite graph.
- * 
+ *
  * SECURITY FIX: Data passed via JSON temp file, not embedded in Python code.
  * CORRECTNESS FIX: All inserts wrapped in transaction (atomicity).
  */
 function storeMemory(record) {
   const turnId = `turn_${record.timestamp}`;
-  
+
   // Prepare data structure to pass to Python
   const data = {
     db_path: GRAPH_DB,
@@ -354,6 +557,7 @@ function storeMemory(record) {
     affect_json: JSON.stringify(record.affect || {}),
     session_key: record.metadata.sessionKey,
     conversation_id: record.metadata.conversationId,
+    fe_score: record.metadata.feScore || 0.5,
     input: {
       text: record.layers.input.text,
       summary: record.layers.input.summary,
@@ -398,25 +602,25 @@ try:
 
     # Insert input node
     cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id) VALUES (?, 'input', ?, ?, ?, ?, ?, ?, ?)",
-        (data['timestamp'], data['input']['text'], data['input']['summary'], data['input']['who'], 
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'])
+        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'input', ?, ?, ?, ?, ?, ?, ?, ?)",
+        (data['timestamp'], data['input']['text'], data['input']['summary'], data['input']['who'],
+         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
     )
     input_id = cur.lastrowid
 
     # Insert contemplation node
     cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id) VALUES (?, 'contemplation', ?, ?, 'self', ?, ?, ?, ?)",
+        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'contemplation', ?, ?, 'self', ?, ?, ?, ?, ?)",
         (data['timestamp'], data['contemplation']['text'], data['contemplation']['summary'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'])
+         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
     )
     contemp_id = cur.lastrowid
 
     # Insert output node
     cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id) VALUES (?, 'output', ?, ?, 'self', ?, ?, ?, ?)",
+        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'output', ?, ?, 'self', ?, ?, ?, ?, ?)",
         (data['timestamp'], data['output']['text'], data['output']['summary'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'])
+         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
     )
     output_id = cur.lastrowid
 
@@ -445,10 +649,10 @@ except Exception as e:
       timeout: 10000,
       encoding: "utf-8",
     });
-    
+
     success = result.trim().startsWith("stored:");
     return success;
-    
+
   } catch (err) {
     console.error(`[nima-memory] Store failed: ${err.message}`);
     if (err.stderr) {
@@ -493,6 +697,9 @@ function escapeLikePattern(pattern) {
 // PLUGIN EXPORT
 // =============================================================================
 
+// Import live recall hook
+import nimaRecallLivePlugin from "./recall-hook.js";
+
 export default function nimaMemoryPlugin(api, config) {
   const identityName = config?.identity_name || "agent";
   const skipSubagents = config?.skip_subagents !== false;
@@ -533,10 +740,28 @@ export default function nimaMemoryPlugin(api, config) {
       // Skip if no meaningful content (heartbeat acks, etc.)
       if (!layers.input.text && !layers.output.text) return;
       if (layers.output.text === "HEARTBEAT_OK" || layers.output.text === "NO_REPLY") return;
+      
+      // Skip if input was purely heartbeat instruction (already filtered by cleanInputText)
+      if (!layers.input.text && !layers.contemplation.text) return;
+
+      // Skip system noise (gateway restarts, doctor hints, JSON system messages)
+      if (isLowQualityMemory(layers.input.text, layers.output.text, layers.contemplation.text)) {
+        log.debug?.(`[nima-memory] Skipping system noise memory`);
+        return;
+      }
 
       // Get current affect state
       const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
       const affect = readAffectState(conversationId, identityName);
+      
+      // Calculate FE (Free Energy) score for novelty filtering
+      const feScore = calculateFEScore(layers.input, layers.contemplation, layers.output, affect);
+      
+      // Skip monotonous memories (very low FE = repetitive/routine)
+      if (feScore < 0.2) {
+        log.info?.(`[nima-memory] Skipping low-FE memory (fe=${feScore.toFixed(2)}, likely routine)`);
+        return;
+      }
 
       // Create memory record
       const record = createMemoryRecord(
@@ -549,6 +774,7 @@ export default function nimaMemoryPlugin(api, config) {
           conversationId: conversationId || "",
           agentId: ctx.agentId || "",
           durationMs: event.durationMs || 0,
+          feScore: feScore,
         }
       );
 
@@ -565,4 +791,7 @@ export default function nimaMemoryPlugin(api, config) {
       console.error(err.stack);
     }
   });
+
+  // Register live recall hook (queries memory on every message)
+  nimaRecallLivePlugin(api, config);
 }
