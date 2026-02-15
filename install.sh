@@ -39,6 +39,27 @@ if ! command -v node &> /dev/null; then
     exit 1
 fi
 
+# Check Python version for LadybugDB compatibility
+PYTHON_VERSION=$(python3 -c "import sys; print(sys.version_info.major * 100 + sys.version_info.minor)")
+LADYBUG_MIN_VERSION=310  # Python 3.10
+LADYBUG_MAX_VERSION=313  # Python 3.13 (no 3.14 wheel yet)
+
+if [ "$INSTALL_LADYBUG" = true ]; then
+    if [ "$PYTHON_VERSION" -lt "$LADYBUG_MIN_VERSION" ] || [ "$PYTHON_VERSION" -gt "$LADYBUG_MAX_VERSION" ]; then
+        PYTHON_DISPLAY=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+        echo ""
+        echo "⚠️  LadybugDB requires Python 3.10-3.13"
+        echo "   Detected: Python $PYTHON_DISPLAY"
+        echo ""
+        echo "   Options:"
+        echo "   1. Install Python 3.13: brew install python@3.13"
+        echo "   2. Run without LadybugDB: ./install.sh (SQLite fallback)"
+        echo "   3. Use pyenv/venv with Python 3.13"
+        echo ""
+        exit 1
+    fi
+fi
+
 echo "✅ Prerequisites OK"
 
 # Create directories
