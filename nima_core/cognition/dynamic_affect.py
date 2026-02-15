@@ -213,7 +213,7 @@ class DynamicAffectSystem:
         elif isinstance(baseline, (list, tuple)):
             baseline_vec = np.array(baseline, dtype=np.float32)
         elif isinstance(baseline, np.ndarray):
-            baseline_vec = baseline
+            baseline_vec = baseline.copy()  # Defensive copy to prevent external mutation
 
         # Identity baseline (immutable after initialization)
         final_baseline = baseline_vec if baseline_vec is not None else DEFAULT_BASELINE.copy()
@@ -356,7 +356,7 @@ class DynamicAffectSystem:
             if name_upper not in AFFECT_INDEX:
                 raise InvalidAffectNameError(name_upper, AFFECTS)
             if not isinstance(value, (int, float)):
-                raise AffectValueError(name_upper, float(value) if isinstance(value, (int, float)) else 0)
+                raise TypeError(f"Affect '{name_upper}' value must be numeric, got {type(value).__name__}")
             if not 0 <= value <= 1:
                 raise AffectValueError(name_upper, value)
     
@@ -617,8 +617,9 @@ if __name__ == "__main__":
                 print(f"  {name:8} {val:.2f} {bar:20} ({delta_str})")
     
     elif args.action == "reset":
-        system._current = AffectVector(system.baseline.values.copy(), source="reset")
-        system._save_state()
+        with system._lock:
+            system._current = AffectVector(system.baseline.values.copy(), source="reset")
+            system._save_state()
         print("✅ Affect state reset to baseline")
     
     elif args.action == "decay":

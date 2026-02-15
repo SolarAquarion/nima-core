@@ -69,7 +69,7 @@ openclaw restart
 
 ## Architecture
 
-```
+```text
 OPENCLAW HOOKS
 ├── nima-memory      — Three-layer capture (input/contemplation/output)
 ├── nima-recall-live — Lazy recall injection (before_agent_start)
@@ -183,6 +183,7 @@ Embeddings are sent to external APIs:
 - **Local** — No external calls when using sentence-transformers
 
 ### Required Environment Variables
+
 | Variable | Purpose | Required |
 |----------|---------|----------|
 | `NIMA_EMBEDDER` | `voyage`, `openai`, or `local` | No (default: voyage) |
