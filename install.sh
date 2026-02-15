@@ -156,6 +156,22 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
     content_rowid=id
 );
 
+-- FTS5 sync triggers to keep search index in sync with memory_nodes
+CREATE TRIGGER IF NOT EXISTS memory_fts_insert AFTER INSERT ON memory_nodes BEGIN
+    INSERT INTO memory_fts(rowid, text, summary, who, layer)
+    VALUES (NEW.id, NEW.text, NEW.summary, NEW.who, NEW.layer);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_fts_update AFTER UPDATE ON memory_nodes BEGIN
+    UPDATE memory_fts SET text=NEW.text, summary=NEW.summary, who=NEW.who, layer=NEW.layer
+    WHERE rowid=NEW.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_fts_delete AFTER DELETE ON memory_nodes BEGIN
+    INSERT INTO memory_fts(memory_fts, rowid, text, summary, who, layer)
+    VALUES ('delete', OLD.id, OLD.text, OLD.summary, OLD.who, OLD.layer);
+END;
+
 CREATE INDEX IF NOT EXISTS idx_nodes_timestamp ON memory_nodes(timestamp);
 CREATE INDEX IF NOT EXISTS idx_nodes_layer ON memory_nodes(layer);
 CREATE INDEX IF NOT EXISTS idx_nodes_who ON memory_nodes(who);
