@@ -56,10 +56,10 @@ pip install real-ladybug
 uv pip install real-ladybug
 
 # Migrate from SQLite
-python lilu_core/cli/ladybug_parallel.py --migrate
+python scripts/ladybug_parallel.py --migrate
 
 # Run benchmarks
-python lilu_core/cli/ladybug_parallel.py --benchmark
+python scripts/ladybug_parallel.py --benchmark
 ```
 
 ### Migration from SQLite
@@ -73,12 +73,12 @@ python lilu_core/cli/ladybug_parallel.py --benchmark
    ```bash
    cd ~/.openclaw/workspace
    source .venv/bin/activate
-   python lilu_core/cli/ladybug_parallel.py --migrate
+   python scripts/ladybug_parallel.py --migrate
    ```
 
 3. **Verify migration:**
    ```bash
-   python lilu_core/cli/ladybug_parallel.py --benchmark
+   python scripts/ladybug_parallel.py --benchmark
    ```
 
 4. **Switch to LadybugDB:**
@@ -113,7 +113,7 @@ SQLite requires a separate embedding index:
 
 ```bash
 # Build embedding index (required for semantic search)
-python lilu_core/cli/build_embedding_index.py
+python openclaw_hooks/nima-recall-live/build_embedding_index.py
 ```
 
 The index is stored at:
@@ -144,7 +144,7 @@ RETURN node, distance;
 Run your own benchmarks:
 
 ```bash
-python lilu_core/cli/ladybug_parallel.py --benchmark
+python scripts/ladybug_parallel.py --benchmark
 ```
 
 Expected results (your mileage may vary):

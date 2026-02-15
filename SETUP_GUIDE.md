@@ -55,10 +55,10 @@ pip install sentence-transformers  # Optional, for local embeddings
 **Option B: LadybugDB (Recommended for production)**
 ```bash
 pip install real-ladybug
-python lilu_core/cli/ladybug_parallel.py --migrate
+python scripts/ladybug_parallel.py --migrate
 ```
 
-See [DATABASE_OPTIONS.md](./DATABASE_OPTIONS.md) for details.
+See [DATABASE_OPTIONS.md](./docs/DATABASE_OPTIONS.md) for details.
 
 ### Step 3: Choose Embedding Provider
 
@@ -80,7 +80,7 @@ export NIMA_EMBEDDER=local
 pip install sentence-transformers
 ```
 
-See [EMBEDDING_PROVIDERS.md](./EMBEDDING_PROVIDERS.md) for details.
+See [EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) for details.
 
 ### Step 4: Install Hooks
 
@@ -98,7 +98,7 @@ cp -r openclaw_hooks/nima-affect ~/.openclaw/extensions/
 
 **Or use the install script:**
 ```bash
-./install-hooks.sh
+./install.sh
 ```
 
 ### Step 5: Configure OpenClaw
@@ -134,7 +134,7 @@ init_db()
 "
 
 # Build embedding index (for SQLite)
-python lilu_core/cli/build_embedding_index.py
+python openclaw_hooks/nima-recall-live/build_embedding_index.py
 ```
 
 ### Step 7: Verify Installation
@@ -147,10 +147,10 @@ print(get_stats())
 "
 
 # Test recall
-python lilu_core/cli/quick_recall.py 'test query' --top 3
+python scripts/quick_recall.py 'test query' --top 3
 
 # Run benchmarks
-python lilu_core/cli/ladybug_parallel.py --benchmark
+python scripts/ladybug_parallel.py --benchmark
 ```
 
 ### Step 8: Restart OpenClaw
@@ -261,7 +261,7 @@ Tracks emotional state across conversations.
 
 Build the index:
 ```bash
-python lilu_core/cli/build_embedding_index.py
+python openclaw_hooks/nima-recall-live/build_embedding_index.py
 ```
 
 ### "Recall not working"
@@ -285,7 +285,7 @@ python lilu_core/cli/build_embedding_index.py
 
 2. Check migration:
    ```bash
-   python lilu_core/cli/ladybug_parallel.py --benchmark
+   python scripts/ladybug_parallel.py --benchmark
    ```
 
 3. Enable in config:

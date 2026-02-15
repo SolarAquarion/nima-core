@@ -82,7 +82,7 @@ python -m nima_core backfill --session recent
 python -m nima_core benchmark
 
 # Migrate to LadybugDB
-python lilu_core/cli/ladybug_parallel.py --migrate
+python scripts/ladybug_parallel.py --migrate
 ```
 
 ## 🎭 Dynamic Affect System
@@ -183,7 +183,7 @@ cp -r openclaw_hooks/* ~/.openclaw/extensions/
 
 # (Optional) Migrate to LadybugDB
 pip install real-ladybug
-python lilu_core/cli/ladybug_parallel.py --migrate
+python scripts/ladybug_parallel.py --migrate
 
 # Restart
 openclaw restart

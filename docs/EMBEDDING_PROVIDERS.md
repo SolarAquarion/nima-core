@@ -110,14 +110,17 @@ When switching embedding providers, you should rebuild the embedding index:
 
 ```bash
 # Rebuild embedding index
-python lilu_core/cli/build_embedding_index.py --rebuild
+python openclaw_hooks/nima-recall-live/build_embedding_index.py --rebuild
 ```
 
 ### For LadybugDB:
 
+LadybugDB stores embeddings inline with nodes — no separate migration needed.
+Just set your provider and run:
+
 ```bash
-# Migrate embeddings
-python lilu_core/cli/migrate_embeddings.py --provider voyage
+export VOYAGE_API_KEY=your-key
+python scripts/ladybug_parallel.py --rebuild-embeddings
 ```
 
 ## Cost Estimation

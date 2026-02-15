@@ -237,8 +237,12 @@ def cosine_sim(a, b):
 
 # Voyage embedding
 def get_embedding(text):
+    import os
+    api_key = os.environ.get("VOYAGE_API_KEY")
+    if not api_key:
+        raise ValueError("VOYAGE_API_KEY environment variable not set")
     import voyageai
-    client = voyageai.Client(api_key="$VOYAGE_API_KEY")
+    client = voyageai.Client(api_key=api_key)
     result = client.embed([text], model="voyage-3-lite")
     return result.embeddings[0]
 

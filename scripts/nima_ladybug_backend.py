@@ -12,6 +12,28 @@ import time
 # Activate venv
 sys.path.insert(0, str(Path.home() / ".openclaw/workspace/.venv/lib/python3.11/site-packages"))
 import real_ladybug as lb
+import re
+
+
+def escape_cypher_string(s: str) -> str:
+    """Safely escape a string for Cypher-like queries.
+    
+    Handles:
+    - Backslashes (must be escaped first)
+    - Single quotes
+    - Null bytes
+    - Control characters
+    
+    Note: Prefer parameterized queries when available.
+    """
+    if not s:
+        return ""
+    # Escape backslashes first, then quotes
+    s = s.replace("\\", "\\\\")
+    s = s.replace("'", "\\'")
+    # Remove null bytes and control characters
+    s = re.sub(r'[\x00-\x1f]', '', s)
+    return s
 
 
 @dataclass
@@ -66,8 +88,8 @@ class NIMALadybugBackend:
         self.connect()
         
         start = time.time()
-        # Escape single quotes
-        safe_query = query.replace("'", "\\'")
+        # Safely escape query for Cypher-like syntax
+        safe_query = escape_cypher_string(query)
         
         result = self.conn.execute(f"""
             MATCH (n:MemoryNode)
@@ -137,7 +159,8 @@ class NIMALadybugBackend:
         self.connect()
         
         start = time.time()
-        safe_who = who.replace("'", "\\'")
+        # Safely escape for Cypher-like syntax
+        safe_who = escape_cypher_string(who)
         
         result = self.conn.execute(f"""
             MATCH (n:MemoryNode {{who: '{safe_who}'}})

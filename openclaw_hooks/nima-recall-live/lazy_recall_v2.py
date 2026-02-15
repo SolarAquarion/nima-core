@@ -31,7 +31,9 @@ DEFAULT_DB = os.path.expanduser("~/.nima/memory/graph.sqlite")
 MAX_RESULTS = 3
 TIME_WINDOW_DAYS = 90
 EMBEDDING_THRESHOLD = 0.35
-VOYAGE_API_KEY = "$VOYAGE_API_KEY"
+VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY")
+if not VOYAGE_API_KEY:
+    print("ERROR: VOYAGE_API_KEY environment variable not set", file=sys.stderr)
 RECALL_TIMEOUT = 8.0  # Max seconds for entire recall
 SKIP_EMBEDDING_MIN_LENGTH = 10  # Skip embedding for queries shorter than this
 FTS_CONFIDENCE_THRESHOLD = 15.0  # If best FTS score < this, skip embedding search

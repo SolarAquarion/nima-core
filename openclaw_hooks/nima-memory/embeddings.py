@@ -27,7 +27,9 @@ import os
 import time
 
 GRAPH_DB = os.path.join(os.path.expanduser("~"), ".nima", "memory", "graph.sqlite")
-VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY", "$VOYAGE_API_KEY")
+VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY")
+if not VOYAGE_API_KEY:
+    print("ERROR: VOYAGE_API_KEY environment variable not set", file=sys.stderr)
 MODEL = "voyage-3-lite"
 EMBEDDING_DIM = 512
 BATCH_SIZE = 64  # Voyage max is 128, stay safe

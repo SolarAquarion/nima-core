@@ -127,13 +127,15 @@ def cache_result(query: str, result: Dict):
 # VOYAGE API (fallback if no pre-computed index)
 # =============================================================================
 
-VOYAGE_API_KEY = "$VOYAGE_API_KEY"
-
 def get_embedding_voyage(text: str) -> Optional[np.ndarray]:
     """Get embedding from Voyage API."""
+    api_key = os.environ.get("VOYAGE_API_KEY")
+    if not api_key:
+        print("ERROR: VOYAGE_API_KEY environment variable not set", file=sys.stderr)
+        return None
     try:
         import voyageai
-        client = voyageai.Client(api_key=VOYAGE_API_KEY)
+        client = voyageai.Client(api_key=api_key)
         result = client.embed([text[:500]], model="voyage-3-lite")
         return np.array(result.embeddings[0], dtype=np.float32)
     except Exception as e:

@@ -29,7 +29,9 @@ DEFAULT_DB = os.path.expanduser("~/.nima/memory/graph.sqlite")
 MAX_RESULTS = 3
 TIME_WINDOW_DAYS = 90  # Only search recent memories
 EMBEDDING_THRESHOLD = 0.35
-VOYAGE_API_KEY = "$VOYAGE_API_KEY"
+VOYAGE_API_KEY = os.environ.get("VOYAGE_API_KEY")
+if not VOYAGE_API_KEY:
+    print("ERROR: VOYAGE_API_KEY environment variable not set", file=sys.stderr)
 
 
 def decode_vector(blob):

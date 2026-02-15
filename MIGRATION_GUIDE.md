@@ -52,7 +52,7 @@ export VOYAGE_API_KEY=pa-xxx
 pip install real-ladybug
 
 # Run migration
-python lilu_core/cli/ladybug_parallel.py --migrate
+python scripts/ladybug_parallel.py --migrate
 
 # Enable in hook
 # Edit ~/.openclaw/extensions/nima-recall-live/index.js
@@ -63,7 +63,7 @@ python lilu_core/cli/ladybug_parallel.py --migrate
 
 ```bash
 # For SQLite
-python lilu_core/cli/build_embedding_index.py --rebuild
+python openclaw_hooks/nima-recall-live/build_embedding_index.py --rebuild
 
 # For LadybugDB (automatic during migration)
 ```
@@ -79,7 +79,7 @@ print('SQLite nodes:', conn.execute('SELECT COUNT(*) FROM memory_nodes').fetchon
 "
 
 # Check recall works
-python lilu_core/cli/quick_recall.py 'hello' --top 3
+python scripts/quick_recall.py 'hello' --top 3
 
 # Restart gateway
 openclaw restart
