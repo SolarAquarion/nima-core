@@ -1,7 +1,7 @@
 ---
 name: nima-core
 description: Neural Integrated Memory Architecture — Graph-based memory with LadybugDB, semantic search, dynamic affect, lazy recall. Production-ready for AI agents.
-version: 2.0.1
+version: 2.0.3
 metadata:
   {
     "openclaw":
