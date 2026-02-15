@@ -344,7 +344,10 @@ db.close()
     return null;
   } finally {
     try { unlinkSync(queryFile); } catch {}
-    try { require("fs").rmdirSync(tmpDir); } catch {}
+    try { 
+      // Use recursive removal to clean up any leftover files
+      require("fs").rmSync(tmpDir, { recursive: true, force: true }); 
+    } catch {}
   }
 }
 
@@ -582,14 +585,20 @@ export default function nimaRecallLivePlugin(api, config) {
   
   // Register before_compaction handler for memory flush
   api.on("before_compaction", async (event, ctx) => {
-    console.error(`[nima-recall-live] 🔄 PRE-COMPACTION HOOK FIRED`);
-    console.error(`[nima-recall-live] event: ${JSON.stringify(event || {})}`);
-    
-    // Signal that the hook fired successfully
-    // The actual memory flush is handled by the HEARTBEAT.md workflow
-    // This hook ensures we have a chance to preserve context before compaction
-    return { 
-      message: "Pre-compaction memory flush. Store durable memories now (use memory/YYYY-MM-DD.md; create memory/ if needed). If nothing to store, reply with NO_REPLY."
-    };
+    try {
+      console.error(`[nima-recall-live] 🔄 PRE-COMPACTION HOOK FIRED`);
+      console.error(`[nima-recall-live] event: ${JSON.stringify(event || {})}`);
+      
+      // Signal that the hook fired successfully
+      // The actual memory flush is handled by the HEARTBEAT.md workflow
+      // This hook ensures we have a chance to preserve context before compaction
+      return { 
+        message: "Pre-compaction memory flush. Store durable memories now (use memory/YYYY-MM-DD.md; create memory/ if needed). If nothing to store, reply with NO_REPLY."
+      };
+    } catch (err) {
+      console.error(`[nima-recall-live] before_compaction error: ${err.message}`);
+      // Return undefined to allow compaction to proceed even if hook fails
+      return undefined;
+    }
   }, { priority: 10 });
 }

@@ -13,6 +13,7 @@ import sys
 import os
 import time
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 
@@ -26,6 +27,23 @@ LADYBUG_DB = os.path.expanduser("~/.nima/memory/ladybug.lbug")
 MAX_RESULTS = 7
 TIME_WINDOW_DAYS = 90
 EMBEDDING_THRESHOLD = 0.35
+
+
+def sanitize_query(text: str) -> str:
+    """Sanitize query string for LadybugDB CONTAINS search.
+    
+    Removes characters that could be used for injection in graph queries.
+    Only allows alphanumeric, spaces, and basic punctuation.
+    """
+    if not text:
+        return ""
+    # Remove any characters that could break out of the query
+    # Allow only alphanumeric, spaces, and safe punctuation
+    sanitized = re.sub(r"[^a-zA-Z0-9\s\-\.,!?']", "", text)
+    # Collapse multiple spaces
+    sanitized = re.sub(r"\s+", " ", sanitized).strip()
+    # Limit length
+    return sanitized[:500]
 
 # =============================================================================
 # CONNECTION MANAGEMENT
@@ -64,7 +82,10 @@ def text_search(query: str, limit: int = MAX_RESULTS) -> List[Dict]:
     conn = connect()
     
     start = time.time()
-    safe_query = query.replace("'", "\\'")
+    safe_query = sanitize_query(query)
+    
+    if not safe_query:
+        return [], 0
     
     min_timestamp = int((datetime.now() - timedelta(days=TIME_WINDOW_DAYS)).timestamp() * 1000)
     
