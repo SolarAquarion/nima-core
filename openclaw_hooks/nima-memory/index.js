@@ -121,6 +121,62 @@ function calculateFEScore(input, contemplation, output, affect) {
 }
 
 /**
+ * Calculate FE score with configurable weights.
+ * Uses config values for tuning without code changes.
+ */
+function calculateFEScoreWithConfig(input, contemplation, output, affect, config) {
+  let fe = 0.5; // Default: moderately novel
+  
+  // Factor 1: Affect variance (emotional dynamism)
+  if (affect && Object.keys(affect).length > 0) {
+    const values = Object.values(affect);
+    const max = Math.max(...values);
+    const min = Math.min(...values);
+    const variance = max - min;
+    // High variance = more novel experience
+    fe += variance * config.affectVarianceWeight;
+  }
+  
+  // Factor 2: Content richness
+  const inputLen = (input?.text || "").length;
+  const thinkLen = (contemplation?.text || "").length;
+  const outLen = (output?.text || "").length;
+  
+  // Very short exchanges are likely routine
+  if (inputLen < 20 && outLen < 50) {
+    fe -= config.routinePenalty;
+  }
+  if (thinkLen > 100) {
+    fe += config.thinkingBoost;
+  }
+  
+  // Factor 3: Check for monotonous patterns
+  const inputSummary = (input?.summary || "").toLowerCase().trim();
+  const monotonousPatterns = [
+    /^heartbeat_ok$/i,
+    /^heartbeat check$/i,
+    /^hygiene check$/i,
+    /^ok$/i,
+    /^yes$/i,
+    /^no$/i,
+    /^sure$/i,
+    /^got it$/i,
+    /^thanks$/i,
+    /^thank you$/i,
+    /gateway.?restart/i,
+  ];
+  for (const pattern of monotonousPatterns) {
+    if (pattern.test(inputSummary)) {
+      fe -= config.monotonousPenalty;
+      break;
+    }
+  }
+  
+  // Clamp to [0, 1]
+  return Math.max(0, Math.min(1, fe));
+}
+
+/**
  * A single memory record with all three layers + affect binding.
  */
 function createMemoryRecord(input, contemplation, output, affect, metadata) {
@@ -541,6 +597,90 @@ except Exception as e:
 }
 
 /**
+ * Health check: Verify database connectivity and return stats.
+ * 
+ * Returns:
+ *   { ok: true, stats: { nodes, turns, layers, ... } }
+ *   { ok: false, error: "..." }
+ */
+function healthCheck() {
+  if (!existsSync(GRAPH_DB)) {
+    return { ok: false, error: "Database file not found", path: GRAPH_DB };
+  }
+
+  const healthSQL = `
+import sqlite3, sys, json
+
+db_path = sys.argv[1] if len(sys.argv) > 1 else None
+if not db_path:
+    print(json.dumps({"ok": False, "error": "no_db_path"}))
+    sys.exit(1)
+
+try:
+    db = sqlite3.connect(db_path, timeout=2.0)
+    
+    # Check table exists
+    tables = db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    table_names = [t[0] for t in tables]
+    
+    if 'memory_nodes' not in table_names:
+        print(json.dumps({"ok": False, "error": "memory_nodes table missing"}))
+        sys.exit(1)
+    
+    # Get stats
+    node_count = db.execute("SELECT COUNT(*) FROM memory_nodes").fetchone()[0]
+    turn_count = db.execute("SELECT COUNT(*) FROM memory_turns").fetchone()[0]
+    
+    # Layer distribution
+    layers = db.execute("SELECT layer, COUNT(*) FROM memory_nodes GROUP BY layer").fetchall()
+    layer_dist = {layer: count for layer, count in layers}
+    
+    # Recent activity (last 24h)
+    now_ts = int(__import__('time').time() * 1000)
+    day_ago = now_ts - (24 * 60 * 60 * 1000)
+    recent_count = db.execute("SELECT COUNT(*) FROM memory_nodes WHERE timestamp > ?", (day_ago,)).fetchone()[0]
+    
+    # Database file size
+    import os
+    db_size = os.path.getsize(db_path)
+    
+    result = {
+        "ok": True,
+        "stats": {
+            "nodes": node_count,
+            "turns": turn_count,
+            "layers": layer_dist,
+            "recent_24h": recent_count,
+            "db_size_bytes": db_size,
+            "db_size_mb": round(db_size / (1024 * 1024), 2),
+            "tables": table_names
+        }
+    }
+    
+    db.close()
+    print(json.dumps(result))
+
+except Exception as e:
+    print(json.dumps({"ok": False, "error": str(e)}))
+    sys.exit(1)
+`;
+
+  try {
+    const result = execFileSync("python3", ["-c", healthSQL, GRAPH_DB], {
+      timeout: 3000,
+      encoding: "utf-8",
+    });
+    return JSON.parse(result);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err.message,
+      stderr: err.stderr?.substring(0, 200),
+    };
+  }
+}
+
+/**
  * Store a memory record to the SQLite graph.
  *
  * SECURITY FIX: Data passed via JSON temp file, not embedded in Python code.
@@ -701,14 +841,89 @@ function escapeLikePattern(pattern) {
 import nimaRecallLivePlugin from "./recall-hook.js";
 
 export default function nimaMemoryPlugin(api, config) {
+  // ─── Config with defaults ───
   const identityName = config?.identity_name || "agent";
   const skipSubagents = config?.skip_subagents !== false;
   const skipHeartbeats = config?.skip_heartbeats !== false;
+
+  // Content limits
+  const contentLimits = {
+    maxTextLength: config?.content_limits?.max_text_length || 3000,
+    maxSummaryLength: config?.content_limits?.max_summary_length || 300,
+    maxSummaryInput: config?.content_limits?.max_summary_input || 80,
+    maxThinkingSummary: config?.content_limits?.max_thinking_summary || 120,
+    maxOutputSummary: config?.content_limits?.max_output_summary || 100,
+  };
+
+  // Free Energy config
+  const feConfig = {
+    minThreshold: config?.free_energy?.min_threshold ?? 0.2,
+    affectVarianceWeight: config?.free_energy?.affect_variance_weight ?? 0.3,
+    thinkingBoost: config?.free_energy?.thinking_boost ?? 0.1,
+    routinePenalty: config?.free_energy?.routine_penalty ?? 0.2,
+    monotonousPenalty: config?.free_energy?.monotonous_penalty ?? 0.4,
+  };
+
+  // Noise filtering config
+  const noiseConfig = {
+    filterHeartbeatMechanics: config?.noise_filtering?.filter_heartbeat_mechanics !== false,
+    filterSystemNoise: config?.noise_filtering?.filter_system_noise !== false,
+    filterEmptyExchanges: config?.noise_filtering?.filter_empty_exchanges !== false,
+    minExchangeLength: config?.noise_filtering?.min_exchange_length || 5,
+  };
 
   const log = api.log || console;
 
   // Initialize database on first hook (no global state race)
   let initAttempted = false;
+
+  // ─── Health Check on Gateway Start ───
+  if (config?.database?.health_check_on_startup !== false) {
+    // Run health check after a short delay (let gateway fully start)
+    setTimeout(() => {
+      const health = healthCheck();
+      if (health.ok) {
+        log.info?.(`[nima-memory] ✅ Health check passed`);
+        log.info?.(`[nima-memory] Database: ${health.stats.nodes} nodes, ${health.stats.turns} turns, ${health.stats.db_size_mb}MB`);
+        if (health.stats.recent_24h > 0) {
+          log.info?.(`[nima-memory] Recent activity: ${health.stats.recent_24h} memories in last 24h`);
+        }
+      } else {
+        log.warn?.(`[nima-memory] ⚠️ Health check failed: ${health.error}`);
+        if (health.path) {
+          log.warn?.(`[nima-memory] Database path: ${health.path}`);
+        }
+      }
+    }, 1000);
+  }
+
+  // ─── Auto-Migration to LadybugDB (if enabled) ───
+  if (config?.database?.auto_migrate === true && config?.database?.backend === "ladybugdb") {
+    setTimeout(() => {
+      const batchSize = config?.database?.migration_batch_size || 500;
+      log.info?.(`[nima-memory] Starting auto-migration to LadybugDB (batch size: ${batchSize})...`);
+      
+      const migrationScript = join(os.homedir(), ".openclaw", "extensions", "nima-memory", "migrate_to_ladybug.py");
+      
+      try {
+        const result = execFileSync("python3", [
+          migrationScript,
+          "--batch-size", String(batchSize),
+          "--auto"
+        ], {
+          timeout: 600000, // 10 minutes max
+          encoding: "utf-8"
+        });
+        
+        log.info?.(`[nima-memory] ✅ Migration completed`);
+        log.info?.(`[nima-memory] Check ${MEMORY_DIR}/migration.log for details`);
+      } catch (err) {
+        log.error?.(`[nima-memory] ❌ Migration failed: ${err.message}`);
+        log.error?.(`[nima-memory] See ${MEMORY_DIR}/migration.log for details`);
+        log.warn?.(`[nima-memory] Falling back to SQLite...`);
+      }
+    }, 2000);
+  }
 
   // ─── Single Hook: agent_end ───
   api.on("agent_end", (event, ctx) => {
@@ -755,11 +970,17 @@ export default function nimaMemoryPlugin(api, config) {
       const affect = readAffectState(conversationId, identityName);
       
       // Calculate FE (Free Energy) score for novelty filtering
-      const feScore = calculateFEScore(layers.input, layers.contemplation, layers.output, affect);
+      const feScore = calculateFEScoreWithConfig(
+        layers.input,
+        layers.contemplation,
+        layers.output,
+        affect,
+        feConfig
+      );
       
       // Skip monotonous memories (very low FE = repetitive/routine)
-      if (feScore < 0.2) {
-        log.info?.(`[nima-memory] Skipping low-FE memory (fe=${feScore.toFixed(2)}, likely routine)`);
+      if (feScore < feConfig.minThreshold) {
+        log.info?.(`[nima-memory] Skipping low-FE memory (fe=${feScore.toFixed(2)}, threshold=${feConfig.minThreshold})`);
         return;
       }
 
@@ -791,6 +1012,41 @@ export default function nimaMemoryPlugin(api, config) {
       console.error(err.stack);
     }
   });
+
+  // ─── Compaction Hooks ───
+  // before_compaction: Flush recent memories before context window compaction
+  api.on("before_compaction", (event, ctx) => {
+    try {
+      log.info?.(`[nima-memory] Pre-compaction flush (${event.messageCount} messages, ${event.tokenCount || '?'} tokens)`);
+      // No special action needed - agent_end already captures memories
+      // This hook is here to prevent the "Summarization failed" error
+    } catch (err) {
+      console.error(`[nima-memory] before_compaction error: ${err.message}`);
+    }
+  });
+
+  // after_compaction: Log compaction stats
+  api.on("after_compaction", (event, ctx) => {
+    try {
+      log.info?.(`[nima-memory] Compaction complete (compacted ${event.compactedCount} messages, ${event.messageCount} remain)`);
+    } catch (err) {
+      console.error(`[nima-memory] after_compaction error: ${err.message}`);
+    }
+  });
+
+  // ─── Gateway Hooks ───
+  api.on("gateway_start", () => {
+    // Health check already runs via setTimeout above
+    log.info?.(`[nima-memory] Plugin loaded - three-layer capture active`);
+  });
+
+  // ─── Expose Health Check API ───
+  // Other plugins or tools can call this
+  if (api.registerMethod) {
+    api.registerMethod("nima-memory.healthCheck", () => {
+      return healthCheck();
+    });
+  }
 
   // Register live recall hook (queries memory on every message)
   nimaRecallLivePlugin(api, config);

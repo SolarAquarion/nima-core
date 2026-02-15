@@ -2,7 +2,7 @@
   "id": "nima-recall-live",
   "name": "NIMA Live Recall",
   "description": "Queries experiential memory on every message via before_agent_start",
-  "version": "1.0.0",
+  "version": "2.0.2",
   "kind": "hook",
   "events": ["before_agent_start", "before_compaction"],
   "configSchema": {
