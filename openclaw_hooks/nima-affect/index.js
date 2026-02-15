@@ -202,11 +202,6 @@ function getStatePath(identityName, conversationId = null) {
   const nimaHome = process.env.NIMA_HOME || join(os.homedir(), ".nima");
   const affectDir = join(nimaHome, "affect");
   
-  // Sanitize identityName to prevent path traversal
-  const safeIdentityName = (identityName || "default")
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .slice(0, 64);
-  
   // Conversation isolation: separate state file per conversation
   if (conversationId) {
     // Create conversations subdirectory
@@ -215,11 +210,11 @@ function getStatePath(identityName, conversationId = null) {
       mkdirSync(convDir, { recursive: true });
     }
     // Use sanitized conversation ID in filename
-    const safeId = (conversationId || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-    return join(convDir, `${safeIdentityName}_${safeId}.json`);
+    const safeId = conversationId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+    return join(convDir, `${identityName}_${safeId}.json`);
   }
   
-  return join(affectDir, `affect_state_${safeIdentityName}.json`);
+  return join(affectDir, `affect_state_${identityName}.json`);
 }
 
 function loadState(statePath, baseline) {
