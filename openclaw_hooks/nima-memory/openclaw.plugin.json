@@ -1,7 +1,7 @@
 {
   "id": "nima-memory",
-  "name": "NIMA Memory",
-  "version": "2.0.0",
+  "name": "nima-memory",
+  "version": "1.0.0",
   "kind": "memory",
   "description": "NIMA Unified Memory - Three-layer experiential capture and graph-augmented recall",
   "main": "index.js",
