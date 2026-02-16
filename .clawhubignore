@@ -16,9 +16,8 @@ build/
 .serena/
 .env.example
 
-# Exclude tests and docs (keep SKILL.md, README.md)
+# Exclude tests (keep docs - users need them!)
 tests/
-docs/
 assets/
 
 # Exclude scripts (users can clone repo for dev tools)
