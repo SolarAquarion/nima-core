@@ -1,0 +1,31 @@
+# Exclude from ClawHub package
+.git/
+.github/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.DS_Store
+.pytest_cache/
+.serena/
+.env.example
+
+# Exclude tests and docs (keep SKILL.md, README.md)
+tests/
+docs/
+assets/banner.png
+
+# Exclude dev files
+.gitignore
+.clawhubignore
+affect_history_fixes.py
+MIGRATION_GUIDE.md
+SETUP_GUIDE.md
+QUICK_REFERENCE.md
+DYNAMIC_AFFECT.md
