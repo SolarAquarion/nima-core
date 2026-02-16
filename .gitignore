@@ -39,3 +39,17 @@ PRIVACY_AUDIT.md
 
 # Test cache
 .pytest_cache/
+
+# Migration logs (runtime generated)
+*.log
+migration_*.log
+
+# Runtime artifacts
+*.jsonl
+truncation_*.json
+backup_*.json
+*.tmp
+
+# Test summaries (may contain absolute paths)
+TEST_SUMMARY.md
+TEST_COVERAGE_SUMMARY.md

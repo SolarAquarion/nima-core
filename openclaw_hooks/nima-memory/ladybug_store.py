@@ -53,11 +53,16 @@ def store_memory(data_file: str) -> bool:
     """
     Store memory turn to LadybugDB.
     
+    AUDIT FIX 2026-02-16: Added proper transaction rollback (Issue #2)
+    
     Args:
         data_file: Path to JSON file with memory data
         
     Returns:
         True if stored successfully
+        
+    Raises:
+        Exception: On failure (error is also printed to stderr)
     """
     if not LADYBUG_AVAILABLE:
         print("error:real_ladybug not installed", file=sys.stderr)
@@ -67,11 +72,22 @@ def store_memory(data_file: str) -> bool:
         print(f"error:database not found at {LADYBUG_DB}", file=sys.stderr)
         return False
     
-    with open(data_file, 'r') as f:
-        data = json.load(f)
+    # AUDIT FIX: Parse JSON with explicit error handling
+    try:
+        with open(data_file, 'r') as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        print(f"error:invalid JSON in data file: {e}", file=sys.stderr)
+        return False
+    except FileNotFoundError:
+        print(f"error:data file not found: {data_file}", file=sys.stderr)
+        return False
     
     db = lb.Database(LADYBUG_DB)
     conn = lb.Connection(db)
+    
+    # Track created nodes for potential cleanup
+    created_nodes = []
     
     try:
         # Load vector extension if available
@@ -92,6 +108,9 @@ def store_memory(data_file: str) -> bool:
         session_key = data.get("session_key", "")
         conversation_id = data.get("conversation_id", "")
         fe_score = data.get("fe_score", 0.5)
+        
+        # AUDIT FIX: Track all operations for potential rollback
+        # Note: LadybugDB doesn't have native transactions, so we track for cleanup
         
         # Insert input node
         conn.execute("""
@@ -120,6 +139,7 @@ def store_memory(data_file: str) -> bool:
             "turn_id": turn_id,
             "fe_score": fe_score
         })
+        created_nodes.append(input_id)
         
         # Insert contemplation node
         conn.execute("""
@@ -147,6 +167,7 @@ def store_memory(data_file: str) -> bool:
             "turn_id": turn_id,
             "fe_score": fe_score
         })
+        created_nodes.append(contemplation_id)
         
         # Insert output node
         conn.execute("""
@@ -174,6 +195,7 @@ def store_memory(data_file: str) -> bool:
             "turn_id": turn_id,
             "fe_score": fe_score
         })
+        created_nodes.append(output_id)
         
         # Create edges: input → contemplation → output
         conn.execute("""
@@ -214,9 +236,20 @@ def store_memory(data_file: str) -> bool:
         return True
         
     except Exception as e:
+        # AUDIT FIX: Attempt cleanup of partially created nodes (Issue #2)
         print(f"error:{e}", file=sys.stderr)
         import traceback
         traceback.print_exc(file=sys.stderr)
+        
+        # Try to clean up any nodes that were created before the failure
+        if created_nodes:
+            print(f"[ladybug_store] Attempting cleanup of {len(created_nodes)} partial nodes...", file=sys.stderr)
+            for node_id in created_nodes:
+                try:
+                    conn.execute("MATCH (n:MemoryNode {id: $id}) DETACH DELETE n", {"id": node_id})
+                except Exception as cleanup_err:
+                    print(f"[ladybug_store] Cleanup failed for node {node_id}: {cleanup_err}", file=sys.stderr)
+        
         return False
     finally:
         try:

@@ -23,7 +23,7 @@ By default, NIMA Memory runs a health check 1 second after gateway startup. This
 **If health check fails:**
 ```
 [nima-memory] ⚠️ Health check failed: Database file not found
-[nima-memory] Database path: /Users/lilu/.nima/memory/graph.sqlite
+[nima-memory] Database path: ~/.nima/memory/graph.sqlite
 ```
 
 ### Disable Automatic Health Check
@@ -59,7 +59,7 @@ python3 /path/to/nima-core/openclaw_hooks/nima-memory/health_check.py
 ✅ NIMA Memory Health Check: PASSED
 
 📊 Database Stats:
-  Location: /Users/lilu/.nima/memory/graph.sqlite
+  Location: ~/.nima/memory/graph.sqlite
   Size: 91 MB
   Nodes: 9,770
   Turns: 5,802
@@ -196,7 +196,7 @@ else:
 ```
 ❌ NIMA Memory Health Check: FAILED
 Error: Database file not found
-Path: /Users/lilu/.nima/memory/graph.sqlite
+Path: ~/.nima/memory/graph.sqlite
 ```
 
 **Solution:**
