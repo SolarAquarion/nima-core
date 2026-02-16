@@ -40,7 +40,19 @@ from typing import Dict, List, Optional, Tuple, Any, Union
 from dataclasses import dataclass, field
 
 # Security: Path sanitization to prevent traversal attacks
-from nima_core.security import sanitize_path_component
+# Path sanitization for filename safety (prevents traversal attacks)
+import re
+def sanitize_path_component(name: str, max_length: int = 100, default: str = "default") -> str:
+    """Sanitize string for safe use in file/directory names."""
+    if not isinstance(name, str):
+        name = str(name) if name is not None else ""
+    name = name.replace('/', '_').replace('\\', '_').replace('..', '')
+    name = re.sub(r'[^a-zA-Z0-9_-]', '_', name)
+    name = re.sub(r'_+', '_', name).strip('_')
+    if not name:
+        name = default
+    return name[:max_length].rstrip('_') if len(name) > max_length else name
+
 from datetime import datetime
 
 # Set up logging
