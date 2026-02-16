@@ -1,7 +1,7 @@
 # Exclude from ClawHub package
 .git/
 .github/
-__pycache__/
+**/__pycache__/
 *.pyc
 *.pyo
 *.pyd
@@ -19,9 +19,12 @@ build/
 # Exclude tests and docs (keep SKILL.md, README.md)
 tests/
 docs/
-assets/banner.png
+assets/
 
-# Exclude dev files
+# Exclude scripts (users can clone repo for dev tools)
+scripts/
+
+# Exclude dev/docs files
 .gitignore
 .clawhubignore
 affect_history_fixes.py
@@ -29,3 +32,13 @@ MIGRATION_GUIDE.md
 SETUP_GUIDE.md
 QUICK_REFERENCE.md
 DYNAMIC_AFFECT.md
+openclaw_hooks/nima-memory/CONCURRENCY.md
+openclaw_hooks/nima-memory/HEALTH_CHECK.md
+openclaw_hooks/nima-memory/MIGRATION.md
+openclaw_hooks/nima-memory/CONFIG.md
+
+# Exclude dev/migration tools (not needed for runtime)
+openclaw_hooks/nima-memory/migrate_to_ladybug.py
+openclaw_hooks/nima-memory/benchmark.py
+openclaw_hooks/nima-memory/backfill.py
+openclaw_hooks/nima-recall-live/build_embedding_index.py

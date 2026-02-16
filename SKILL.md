@@ -1,7 +1,7 @@
 ---
 name: nima-core
 description: Neural Integrated Memory Architecture — Graph-based memory with LadybugDB, semantic search, dynamic affect, lazy recall. Production-ready for AI agents.
-version: 2.0.5
+version: 2.0.7
 metadata: {"clawdbot":{"emoji":"🧠","requires":{"bins":["python3","node"],"env":["NIMA_EMBEDDER","VOYAGE_API_KEY","NIMA_DATA_DIR"]}}}
 ---
 
