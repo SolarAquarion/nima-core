@@ -242,14 +242,11 @@ def transaction(conn):
     Commits on success, rolls back on exception.
     """
     try:
-        conn.execute("BEGIN")
+        # LadybugDB (Kuzu) handles transactions automatically per statement
+        # No need for explicit BEGIN/COMMIT/ROLLBACK
         yield conn
-        conn.execute("COMMIT")
     except Exception:
-        try:
-            conn.execute("ROLLBACK")
-        except Exception:
-            pass  # Rollback may fail if connection is broken
+        # LadybugDB auto-rollbacks on exception
         raise
 
 
@@ -273,15 +270,19 @@ def create_schema(target_db: Any) -> None:
         "CREATE CONSTRAINT IF NOT EXISTS unique_memory_node_id ON :MemoryNode ASSERT id IS UNIQUE",
     ]
     
-    with transaction(target_db):
-        for query in schema_queries:
-            try:
-                target_db.execute(query)
-            except Exception as e:
-                # Some LadybugDB versions may not support all syntax
-                log_migration(f"Schema query skipped (may already exist): {e}", "DEBUG")
+    try:
+        with transaction(target_db):
+            for query in schema_queries:
+                try:
+                    target_db.execute(query)
+                except Exception as e:
+                    # Some LadybugDB versions may not support all syntax
+                    log_migration(f"Schema creation warning (may already exist): {e}", "WARN")
+    except Exception as e:
+        # Schema creation is optional - continue with migration if it fails
+        log_migration(f"Schema creation skipped: {e}", "WARN")
     
-    log_migration("Schema initialization complete", "INFO")
+    log_migration("Schema initialization complete (or skipped)", "INFO")
 
 
 def prepare_batch_data(nodes: List[tuple], stats: MigrationStats) -> List[Dict[str, Any]]:
@@ -387,8 +388,7 @@ def migrate_nodes_batch(
         n.session_key = row.session_key,
         n.conversation_id = row.conversation_id,
         n.turn_id = row.turn_id,
-        n.fe_score = row.fe_score,
-        n.migrated_at = timestamp()
+        n.fe_score = row.fe_score
     ON MATCH SET
         n.timestamp = row.timestamp,
         n.layer = row.layer,
@@ -399,8 +399,7 @@ def migrate_nodes_batch(
         n.session_key = row.session_key,
         n.conversation_id = row.conversation_id,
         n.turn_id = row.turn_id,
-        n.fe_score = row.fe_score,
-        n.updated_at = timestamp()
+        n.fe_score = row.fe_score
     """
     
     # Execute with explicit transaction and parameterized query
@@ -451,19 +450,16 @@ def migrate_edges_batch(
             "weight": float(weight) if weight is not None else 1.0
         })
     
-    # SECURE Cypher for edges - MERGE relationship
+    # SECURE Cypher for edges - CREATE relationship
+    # Using relates_to relationship table (matches original schema)
     query = """
     UNWIND $batch AS row
     MATCH (source:MemoryNode {id: row.source_id})
     MATCH (target:MemoryNode {id: row.target_id})
-    MERGE (source)-[r:RELATES {type: row.relation}]->(target)
-    ON CREATE SET
-        r.weight = row.weight,
-        r.edge_id = row.edge_id,
-        r.migrated_at = timestamp()
-    ON MATCH SET
-        r.weight = row.weight,
-        r.updated_at = timestamp()
+    CREATE (source)-[r:relates_to {
+        relation: row.relation,
+        weight: row.weight
+    }]->(target)
     """
     
     with transaction(target_db):
@@ -523,41 +519,48 @@ def migrate_turns_batch(
     ON CREATE SET
         t.turn_id = row.turn_id,
         t.timestamp = row.timestamp,
-        t.affect_json = row.affect_json,
-        t.migrated_at = timestamp()
+        t.affect_json = row.affect_json
     ON MATCH SET
         t.turn_id = row.turn_id,
         t.timestamp = row.timestamp,
-        t.affect_json = row.affect_json,
-        t.updated_at = timestamp()
+        t.affect_json = row.affect_json
     """
     
     with transaction(target_db):
         target_db.execute(query, {"batch": batch_data})
     
-    # Now create relationships from turn to nodes (separate query for clarity)
-    link_query = """
-    UNWIND $batch AS row
-    MATCH (t:Turn {id: row.id})
-    WITH t, row
-    OPTIONAL MATCH (input:MemoryNode {id: row.input_node_id})
-    FOREACH (_ IN CASE WHEN input IS NOT NULL THEN [1] ELSE [] END |
-        MERGE (t)-[:HAS_INPUT]->(input)
-    )
-    WITH t, row
-    OPTIONAL MATCH (cont:MemoryNode {id: row.contemplation_node_id})
-    FOREACH (_ IN CASE WHEN cont IS NOT NULL THEN [1] ELSE [] END |
-        MERGE (t)-[:HAS_CONTEMPLATION]->(cont)
-    )
-    WITH t, row
-    OPTIONAL MATCH (output:MemoryNode {id: row.output_node_id})
-    FOREACH (_ IN CASE WHEN output IS NOT NULL THEN [1] ELSE [] END |
-        MERGE (t)-[:HAS_OUTPUT]->(output)
-    )
-    """
-    
+    # Create turn→node relationships (Kuzu doesn't support FOREACH conditionals)
+    # Split into separate queries for each relationship type
     with transaction(target_db):
-        target_db.execute(link_query, {"batch": batch_data})
+        # Input links
+        input_links = [r for r in batch_data if r.get('input_node_id') is not None]
+        if input_links:
+            target_db.execute("""
+                UNWIND $batch AS row
+                MATCH (t:Turn {id: row.id})
+                MATCH (n:MemoryNode {id: row.input_node_id})
+                CREATE (t)-[:has_input]->(n)
+            """, {"batch": input_links})
+        
+        # Contemplation links  
+        cont_links = [r for r in batch_data if r.get('contemplation_node_id') is not None]
+        if cont_links:
+            target_db.execute("""
+                UNWIND $batch AS row
+                MATCH (t:Turn {id: row.id})
+                MATCH (n:MemoryNode {id: row.contemplation_node_id})
+                CREATE (t)-[:has_contemplation]->(n)
+            """, {"batch": cont_links})
+        
+        # Output links
+        output_links = [r for r in batch_data if r.get('output_node_id') is not None]
+        if output_links:
+            target_db.execute("""
+                UNWIND $batch AS row
+                MATCH (t:Turn {id: row.id})
+                MATCH (n:MemoryNode {id: row.output_node_id})
+                CREATE (t)-[:has_output]->(n)
+            """, {"batch": output_links})
     
     return len(turns)
 
@@ -645,7 +648,7 @@ def verify_migration(
             "SELECT COUNT(*) FROM memory_edges"
         ).fetchone()[0]
         result = target_db.execute(
-            "MATCH ()-[r:RELATES]->() RETURN count(r) as count"
+            "MATCH ()-[r:relates_to]->() RETURN count(r) as count"
         )
         target_edges = _extract_count(result)
     

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.13
 """
 NIMA LadybugDB Backend - Memory retrieval using LadybugDB graph + HNSW vector index
 """
@@ -9,8 +9,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
 import time
 
-# Activate venv
-sys.path.insert(0, str(Path.home() / ".openclaw/workspace/.venv/lib/python3.11/site-packages"))
+# Use system Python 3.13 (has real-ladybug installed)
 import real_ladybug as lb
 import re
 

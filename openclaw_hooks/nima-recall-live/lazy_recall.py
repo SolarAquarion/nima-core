@@ -151,11 +151,32 @@ def get_embedding_voyage(text: str) -> Optional[np.ndarray]:
 # =============================================================================
 
 def sanitize_fts5_query(text: str) -> str:
-    """Escape special FTS5 characters."""
+    """Escape special FTS5 characters and dangerous operators.
+    
+    SECURITY: Blocks FTS5 operators that can be used for injection attacks.
+    Fixed 2026-02-16 - CVE pending assignment.
+    
+    Blocked operators:
+    - NEAR: proximity search can be abused for query manipulation and DoS
+    - NOT: can invert query logic for data exfiltration
+    - AND/OR: while less dangerous, block to prevent query hijacking
+    """
     if not text:
         return ""
     import re
-    cleaned = re.sub(r'[()\{\}\[\]"\'\*\^\-\+:\~\?,\.!]', ' ', text)
+    
+    # SECURITY FIX: Block dangerous FTS5 operators (case-insensitive)
+    # NEAR operator is particularly dangerous - allows query manipulation + DoS
+    cleaned = re.sub(r'\bNEAR\b', '', text, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\bNEAR/\d+\b', '', cleaned, flags=re.IGNORECASE)
+    
+    # Block other boolean operators that could be used for injection
+    cleaned = re.sub(r'\bNOT\b', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\bAND\b', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'\bOR\b', '', cleaned, flags=re.IGNORECASE)
+    
+    # Remove special FTS5 characters
+    cleaned = re.sub(r'[()\{\}\[\]"\'\*\^\-\+:\~\?,\.!]', ' ', cleaned)
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     return cleaned
 

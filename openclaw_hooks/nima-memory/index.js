@@ -22,6 +22,7 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
@@ -33,8 +34,10 @@ import { randomBytes } from "node:crypto";
 const NIMA_HOME = join(os.homedir(), ".nima");
 const MEMORY_DIR = join(NIMA_HOME, "memory");
 const GRAPH_DB = join(MEMORY_DIR, "graph.sqlite");
+const LADYBUG_DB = join(MEMORY_DIR, "ladybug.lbug");
 const AFFECT_DIR = join(NIMA_HOME, "affect", "conversations");
 const EMERGENCY_DIR = join(MEMORY_DIR, "emergency_backups");
+const USE_LADYBUG_WRITE = true; // Dual-write to LadybugDB (default: true)
 
 // Content length limits (security - prevent DoS via oversized content)
 const MAX_TEXT_LENGTH = 3000;
@@ -51,11 +54,16 @@ const MAX_OUTPUT_SUMMARY = 100;
 
 /**
  * Truncate text to max length (security boundary).
+ * 
+ * SECURITY: Applies Unicode normalization to prevent injection bypass.
+ * Fixed 2026-02-16 - CVE pending assignment.
  */
 function truncateText(text, maxLen) {
   if (!text) return "";
-  if (text.length <= maxLen) return text;
-  return text.substring(0, maxLen);
+  // SECURITY FIX: Normalize Unicode before processing
+  const normalized = typeof text === 'string' ? text.normalize('NFKC') : String(text);
+  if (normalized.length <= maxLen) return normalized;
+  return normalized.substring(0, maxLen);
 }
 
 /**
@@ -263,11 +271,18 @@ function readAffectState(conversationId, identityName) {
  *   - Heartbeat instruction text (system mechanics, not user message)
  *
  * This prevents feedback loops where recall output gets stored as memory input.
+ * 
+ * SECURITY: Applies Unicode normalization (NFKC) to prevent bypass attacks
+ * using homoglyphs or fullwidth characters.
+ * Fixed 2026-02-16 - CVE pending assignment.
  */
 function cleanInputText(text) {
   if (!text || typeof text !== "string") return "";
 
-  let cleaned = text;
+  // SECURITY FIX: Unicode normalization prevents bypass via homoglyphs
+  // NFKC: Canonical decomposition + compatibility composition
+  // This normalizes fullwidth chars (e.g., \uff07 → ') and other Unicode tricks
+  let cleaned = text.normalize('NFKC');
 
   // Remove NIMA RECALL blocks (multiline, non-greedy)
   cleaned = cleaned.replace(/\[NIMA RECALL[^\]]*\][\s\S]*?\[End recall[^\]]*\]\s*/gi, "");
@@ -793,6 +808,24 @@ except Exception as e:
     });
 
     success = result.trim().startsWith("stored:");
+    
+    // DUAL-WRITE: Also write to LadybugDB if enabled
+    if (success && USE_LADYBUG_WRITE && existsSync(LADYBUG_DB)) {
+      try {
+        const ladybugStorePath = join(dirname(fileURLToPath(import.meta.url)), "ladybug_store.py");
+        if (existsSync(ladybugStorePath)) {
+          execFileSync("python3", [ladybugStorePath, tempFile], {
+            timeout: 5000,
+            encoding: "utf-8",
+          });
+          log.debug?.(`[nima-memory] ✅ Dual-write to LadybugDB successful`);
+        }
+      } catch (lbErr) {
+        // Non-critical: LadybugDB write failed but SQLite succeeded
+        log.warn?.(`[nima-memory] ⚠️ LadybugDB dual-write failed (non-critical): ${lbErr.message}`);
+      }
+    }
+    
     return success;
 
   } catch (err) {
@@ -1040,10 +1073,26 @@ export default function nimaMemoryPlugin(api, config) {
     }
   });
 
-  // after_compaction: Log compaction stats
+  // after_compaction: Log compaction stats + trigger embedding indexing
   api.on("after_compaction", (event, ctx) => {
     try {
       log.info?.(`[nima-memory] Compaction complete (compacted ${event.compactedCount} messages, ${event.messageCount} remain)`);
+      
+      // Trigger embedding indexing for newly stored memories
+      // This makes recent memories immediately searchable without waiting for 3 AM cron
+      const embeddingScript = join(MEMORY_DIR, "..", "..", "openclaw_hooks", "nima-memory", "embeddings.py");
+      if (existsSync(embeddingScript)) {
+        try {
+          const result = execFileSync("python3", [embeddingScript, "backfill", "--batch-size", "100"], {
+            timeout: 30000,
+            encoding: "utf-8",
+            cwd: dirname(embeddingScript)
+          });
+          log.info?.(`[nima-memory] Embedding index updated: ${result.trim()}`);
+        } catch (embErr) {
+          log.warn?.(`[nima-memory] Embedding indexing failed (non-critical): ${embErr.message}`);
+        }
+      }
     } catch (err) {
       console.error(`[nima-memory] after_compaction error: ${err.message}`);
     }
