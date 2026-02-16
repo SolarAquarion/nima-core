@@ -1,0 +1,27 @@
+[2026-02-15 21:15:20] [INFO] ============================================================
+[2026-02-15 21:15:20] [INFO] NIMA Memory Migration: SQLite → LadybugDB (Security Hardened)
+[2026-02-15 21:15:20] [INFO] ============================================================
+[2026-02-15 21:15:21] [INFO] Source: 9950 nodes, 8253 edges, 5862 turns
+[2026-02-15 21:15:21] [INFO] Layers: {'contemplation': 3424, 'input': 3142, 'legacy_vsa': 1465, 'output': 1919}
+[2026-02-15 21:15:21] [INFO] Creating schema indexes...
+[2026-02-15 21:15:21] [WARN] Schema creation warning (may already exist): Parser exception: Invalid input <BEGIN>: expected rule kU_Transaction (line: 1, offset: 5)
+"BEGIN"
+      
+[2026-02-15 21:15:21] [INFO] 
+--- PHASE 1: Migrating Nodes ---
+[2026-02-15 21:15:21] [INFO] Starting node migration: 20 batches of 500
+[2026-02-15 21:15:21] [INFO] Nodes: Batch 1/20 | Offset 0 | 0.0%
+[2026-02-15 21:15:21] [WARN] Batch failed (Parser exception: Invalid input <BEGIN>: expected rule kU_Transaction (line: 1, offset: 5)
+"BEGIN"
+      ). Retrying in 1s...
+[2026-02-15 21:15:22] [WARN] Batch failed (Parser exception: Invalid input <BEGIN>: expected rule kU_Transaction (line: 1, offset: 5)
+"BEGIN"
+      ). Retrying in 5s...
+[2026-02-15 21:15:27] [ERROR] Batch failed permanently: Parser exception: Invalid input <BEGIN>: expected rule kU_Transaction (line: 1, offset: 5)
+"BEGIN"
+      
+[2026-02-15 21:15:27] [ERROR] Node migration stopped at offset 0
+[2026-02-15 21:15:27] [INFO] 
+============================================================
+[2026-02-15 21:15:27] [INFO] Migrated: 0/9950 nodes, 0/8253 edges, 0/5862 turns | Failed batches: 1 | Truncations: 0 | Rate: 0.0 nodes/sec | Elapsed: 6.3s
+[2026-02-15 21:15:27] [INFO] ============================================================
