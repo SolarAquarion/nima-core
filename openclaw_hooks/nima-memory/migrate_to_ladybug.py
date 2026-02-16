@@ -3,26 +3,29 @@
 NIMA Memory - SQLite to LadybugDB Migration
 ============================================
 
-Secure batch migration with proper parameterization and transaction handling.
-Complete migration including nodes, edges, and turns with schema initialization.
+Secure, COMPLETE migration with proper parameterization and transaction handling.
+Migrates ALL data by default: nodes, edges (relationships), and turns.
 
 Usage:
-  python3 migrate_to_ladybug.py --batch-size 500
-  python3 migrate_to_ladybug.py --reset  # Start from beginning
-  python3 migrate_to_ladybug.py --dry-run  # Preview without changes
-  python3 migrate_to_ladybug.py --verify  # Verify existing migration
-  python3 migrate_to_ladybug.py --full  # Migrate edges and turns too
+  python3 migrate_to_ladybug.py              # Full migration (DEFAULT)
+  python3 migrate_to_ladybug.py --nodes-only # Fast: nodes only
+  python3 migrate_to_ladybug.py --dry-run    # Preview without changes
+  python3 migrate_to_ladybug.py --verify     # Verify existing migration
+  python3 migrate_to_ladybug.py --reset      # Start from beginning
 
-Security Features:
-  - Parameterized Cypher queries (NO f-string interpolation)
-  - Explicit transaction boundaries (BEGIN/COMMIT/ROLLBACK)
-  - Idempotent MERGE operations (safe to re-run)
-  - Checkpoint persistence (resume on failure)
-  - Resource cleanup (try/finally)
-  - Verification step
-  - Data truncation warnings
+Security Features (3-Model Audit Compliant):
+  ✅ Parameterized Cypher queries (NO f-string interpolation)
+  ✅ Explicit transaction boundaries (BEGIN/COMMIT/ROLLBACK)
+  ✅ Idempotent MERGE operations (safe to re-run)
+  ✅ Complete migration (nodes + edges + turns by default)
+  ✅ Schema/index creation before data insertion
+  ✅ Checkpoint persistence with phase tracking (resume on failure)
+  ✅ Resource cleanup (try/finally)
+  ✅ Comprehensive verification (all entity types)
+  ✅ Truncation warnings (logged to file)
+  ✅ Individual batch retry (exponential backoff)
 
-Author: Lilu (Security hardened by subagent)
+Author: Lilu (Security hardened - 3-model audit fixes)
 Date: 2026-02-15
 """
 
@@ -412,6 +415,7 @@ def migrate_edges_batch(
     target_db: Any,
     offset: int,
     batch_size: int,
+    stats: MigrationStats,  # Added for consistency with migrate_nodes_batch
     dry_run: bool = False
 ) -> int:
     """
@@ -473,6 +477,7 @@ def migrate_turns_batch(
     target_db: Any,
     offset: int,
     batch_size: int,
+    stats: MigrationStats,  # Added for consistency with migrate_nodes_batch
     dry_run: bool = False
 ) -> int:
     """
@@ -705,7 +710,7 @@ def run_migration(
     dry_run: bool = False,
     reset: bool = False,
     verify_only: bool = False,
-    full: bool = False
+    full: bool = True  # Default to full migration (nodes + edges + turns)
 ) -> MigrationStats:
     """
     Main migration orchestrator with proper resource management.
@@ -892,11 +897,12 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s --dry-run              # Preview migration
+  %(prog)s                        # Full migration (nodes, edges, turns) - DEFAULT
+  %(prog)s --dry-run              # Preview full migration
+  %(prog)s --nodes-only           # Fast: migrate only nodes (skip edges/turns)
   %(prog)s --batch-size 200       # Smaller batches for constrained systems
   %(prog)s --reset                # Start fresh (ignore checkpoint)
-  %(prog)s --verify               # Verify existing migration
-  %(prog)s --full                 # Full migration (nodes, edges, turns)
+  %(prog)s --verify               # Verify existing migration integrity
         """
     )
     parser.add_argument(
@@ -921,9 +927,9 @@ Examples:
         help="Verify migration integrity only"
     )
     parser.add_argument(
-        "--full", "-f",
+        "--nodes-only",
         action="store_true",
-        help="Full migration including edges and turns (slower)"
+        help="Migrate only nodes (skip edges and turns for faster migration)"
     )
     parser.add_argument(
         "--auto",
@@ -939,7 +945,7 @@ Examples:
             dry_run=args.dry_run,
             reset=args.reset,
             verify_only=args.verify,
-            full=args.full
+            full=not args.nodes_only  # Invert: full by default unless --nodes-only
         )
         
         # Exit code based on success
