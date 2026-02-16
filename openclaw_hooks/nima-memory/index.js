@@ -34,6 +34,7 @@ const NIMA_HOME = join(os.homedir(), ".nima");
 const MEMORY_DIR = join(NIMA_HOME, "memory");
 const GRAPH_DB = join(MEMORY_DIR, "graph.sqlite");
 const AFFECT_DIR = join(NIMA_HOME, "affect", "conversations");
+const EMERGENCY_DIR = join(MEMORY_DIR, "emergency_backups");
 
 // Content length limits (security - prevent DoS via oversized content)
 const MAX_TEXT_LENGTH = 3000;
@@ -468,6 +469,7 @@ function extractLayers(messages) {
  */
 function initDatabase() {
   ensureDir(MEMORY_DIR);
+  ensureDir(EMERGENCY_DIR);  // Emergency backup directory for fallback storage
 
   // Python script with parameterized DB path (no injection)
   const initSQL = `
@@ -794,11 +796,24 @@ except Exception as e:
     return success;
 
   } catch (err) {
-    console.error(`[nima-memory] Store failed: ${err.message}`);
+    console.error(`[nima-memory] ❌ Primary storage failed: ${err.message}`);
     if (err.stderr) {
       console.error(`[nima-memory] Python error: ${err.stderr}`);
     }
-    return false;
+    
+    // FALLBACK: Emergency backup to prevent data loss
+    try {
+      const backupFile = join(EMERGENCY_DIR, `backup_${Date.now()}_${randomBytes(4).toString("hex")}.json`);
+      writeFileSync(backupFile, JSON.stringify(data, null, 2), "utf-8");
+      console.warn(`[nima-memory] ⚠️  EMERGENCY BACKUP saved: ${backupFile}`);
+      console.warn(`[nima-memory] ⚠️  To recover, run: python3 scripts/recover_backups.py`);
+      return false; // Still mark as failed, but data is preserved
+    } catch (backupErr) {
+      console.error(`[nima-memory] ❌ CRITICAL: Emergency backup ALSO failed!`);
+      console.error(`[nima-memory] ❌ Lost memory: ${data.input?.summary || 'unknown'}`);
+      console.error(`[nima-memory] Backup error: ${backupErr.message}`);
+      return false;
+    }
   } finally {
     // Clean up temp file
     try {
