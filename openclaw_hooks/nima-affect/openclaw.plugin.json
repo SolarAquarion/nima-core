@@ -1,20 +1,32 @@
 {
   "id": "nima-affect",
   "name": "NIMA Dynamic Affect System",
-  "description": "Real-time emotion detection and Panksepp affect state management for Lilu",
-  "version": "2.0.8",
+  "description": "Real-time emotion detection and Panksepp affect state management",
+  "version": "2.0.9",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
       "enabled": {
-        "type": "boolean"
+        "type": "boolean",
+        "description": "Enable the affect detection system"
       },
       "identity_name": {
-        "type": "string"
+        "type": "string",
+        "description": "Agent identity name (default: agent)"
       },
       "baseline": {
-        "type": ["string", "null"]
+        "oneOf": [
+          { "type": "string" },
+          { "type": "array", "items": { "type": "number" } },
+          { "type": "object" },
+          { "type": "null" }
+        ],
+        "description": "Baseline affect configuration: archetype name (string), 7D vector (array), or {archetype, modifiers} (object)"
+      },
+      "skipSubagents": {
+        "type": "boolean",
+        "description": "Skip subagent sessions (default: true)"
       }
     }
   }
