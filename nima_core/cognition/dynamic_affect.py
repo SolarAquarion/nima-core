@@ -38,6 +38,9 @@ import numpy as np
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any, Union
 from dataclasses import dataclass, field
+
+# Security: Path sanitization to prevent traversal attacks
+from nima_core.security import sanitize_path_component
 from datetime import datetime
 
 # Set up logging
@@ -174,7 +177,8 @@ class DynamicAffectSystem:
             blend_strength: How much new input influences state (0-1, default 0.25)
             cross_affect: Enable cross-affect interactions (default True)
         """
-        self.identity_name = identity_name
+        # Security: Sanitize identity_name to prevent path traversal attacks
+        self.identity_name = sanitize_path_component(identity_name)
         
         # Thread safety
         self._lock = threading.RLock()
@@ -190,7 +194,7 @@ class DynamicAffectSystem:
                 self.data_dir = Path.home() / ".nima" / "affect"
         
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.state_file = self.data_dir / f"affect_state_{identity_name}.json"
+        self.state_file = self.data_dir / f"affect_state_{self.identity_name}.json"
         
         # Dynamics parameters
         self.momentum = momentum
