@@ -248,23 +248,43 @@ To use with OpenClaw, you can configure the affect system via plugin settings:
     "entries": {
       "nima-affect": {
         "enabled": true,
-        "archetype": "guardian",
-        "profile": "baseline",
-        "momentum": 0.85,
-        "decay_rate": 0.1,
-        "blend_strength": 0.25
+        "identity_name": "agent",
+        "baseline": "guardian",
+        "skipSubagents": true
       }
     }
   }
 }
 ```
 
-Or set via environment variables:
+**With modifiers:**
 
-```bash
-export NIMA_ARCHETYPE=guardian
-export NIMA_PROFILE=baseline
+```json
+{
+  "plugins": {
+    "entries": {
+      "nima-affect": {
+        "enabled": true,
+        "identity_name": "agent",
+        "baseline": {
+          "archetype": "guardian",
+          "modifiers": {
+            "SEEKING": 0.2,
+            "PLAY": 0.1
+          }
+        }
+      }
+    }
+  }
+}
 ```
+
+**Valid configuration keys:**
+- `identity_name` — Agent name (default: "agent")
+- `baseline` — String (archetype name), Array ([7 numbers]), or Object ({archetype, modifiers})
+- `skipSubagents` — Skip subagent sessions (default: true)
+
+**Note:** The `archetype` key must be **inside `baseline`**, not at the top level!
 
 ---
 
