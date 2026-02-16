@@ -15,7 +15,7 @@
  * Hook Events:
  *   agent_end → extract 3 layers from messages snapshot, bind affect, store
  *
- * Author: David Dorta + Lilu
+ * Author: NIMA Core Team
  * Date: 2026-02-13
  * Updated: 2026-02-13 (Security & correctness fixes)
  */
