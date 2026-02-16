@@ -466,10 +466,10 @@ function getBaselineFromConfig(configValue, log) {
 export default function register(api) {
   const log = api.logger;
   
-  // Get configuration
+  // Get configuration (env vars override config for OpenClaw validation bug workaround)
   const pluginConfig = api.config?.plugins?.["nima-affect"] || {};
-  const identityName = pluginConfig.identity_name || "agent";
-  const customBaseline = pluginConfig.baseline || null;
+  const identityName = process.env.NIMA_IDENTITY_NAME || pluginConfig.identity_name || "agent";
+  const customBaseline = process.env.NIMA_BASELINE || pluginConfig.baseline || null;
   const skipSubagents = pluginConfig.skipSubagents !== false; // default true
   
   // Validate custom baseline (IMPORTANT FIX 14)
