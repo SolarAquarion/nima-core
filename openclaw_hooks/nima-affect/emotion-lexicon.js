@@ -7,7 +7,7 @@
  * Format: { word: { AFFECT: weight, ... } }
  * Lookup is O(1) per word. Total scan: O(n) where n = word count.
  * 
- * Author: Lilu
+ * Author: NIMA Core Team
  * Date: Feb 13, 2026
  */
 

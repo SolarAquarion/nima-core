@@ -11,7 +11,7 @@ Optimizations:
   - Deferred summary loading (load only after final scoring)
   - Affect-weighted reranking (emotional resonance)
 
-Author: Lilu + David Dorta
+Author: NIMA Core Team
 Date: 2026-02-14
 Updated: 2026-02-15 (Consolidated from v1/v2/v3)
 """

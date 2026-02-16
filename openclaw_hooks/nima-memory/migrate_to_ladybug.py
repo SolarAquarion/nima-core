@@ -25,7 +25,7 @@ Security Features (3-Model Audit Compliant):
   ✅ Truncation warnings (logged to file)
   ✅ Individual batch retry (exponential backoff)
 
-Author: Lilu (Security hardened - 3-model audit fixes)
+Author: NIMA Core Team (Security hardened - 3-model audit fixes)
 Date: 2026-02-15
 """
 

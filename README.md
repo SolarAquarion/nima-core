@@ -79,6 +79,7 @@ openclaw restart
 | Guide | Description |
 |-------|-------------|
 | [SETUP_GUIDE.md](./SETUP_GUIDE.md) | Step-by-step installation |
+| [AFFECTIVE_CORE_PROFILES_GUIDE.md](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md) | Archetypes & personality profiles |
 | [DATABASE_OPTIONS.md](./docs/DATABASE_OPTIONS.md) | SQLite vs LadybugDB |
 | [EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) | Voyage, OpenAI, Local |
 | [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md) | Migrate from old versions |

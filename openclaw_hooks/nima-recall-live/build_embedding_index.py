@@ -17,7 +17,7 @@ Output: ~/.nima/memory/embedding_index.npy
 Cron (recommended): Run at 3 AM daily
   0 3 * * * python3 ~/.openclaw/extensions/nima-recall-live/build_embedding_index.py --incremental
 
-Author: Lilu
+Author: NIMA Core Team
 Date: 2026-02-14
 """
 

@@ -3,7 +3,7 @@
 LadybugDB storage for NIMA Memory.
 Called from index.js via execFileSync.
 
-Author: Lilu
+Author: NIMA Core Team
 Date: 2026-02-15
 """
 import sys
