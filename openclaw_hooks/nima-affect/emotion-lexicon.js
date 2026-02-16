@@ -488,7 +488,7 @@ export const LEXICON = {
   algorithm: { SEEKING: 0.6 },
 
   // ═══════════════════════════════════════════
-  // DOMAIN-SPECIFIC: Faith/Theology (for David)
+  // DOMAIN-SPECIFIC: Faith/Theology
   // ═══════════════════════════════════════════
   god: { CARE: 0.5, SEEKING: 0.3 },
   christ: { CARE: 0.6, SEEKING: 0.2 },

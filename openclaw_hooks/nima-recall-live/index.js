@@ -101,7 +101,7 @@ function sanitizeFTS5(query) {
 }
 
 /**
- * Strip channel prefix from message (e.g., [Telegram David id:123 ...] → actual message)
+ * Strip channel prefix from message (e.g., [Telegram UserName id:123 ...] → actual message)
  */
 function stripChannelPrefix(text) {
   return text.replace(/^\[(?:Telegram|Discord|Signal|SMS|Slack|Matrix|WhatsApp|iMessage|Email)\s+[^\]]*\]\s*/i, "").trim();
@@ -520,7 +520,7 @@ export default function nimaRecallLivePlugin(api, config) {
   log.info?.("[nima-recall-live] Live recall hook loaded");
   
   api.on("before_agent_start", async (event, ctx) => {
-    // Extract conversation ID from prompt format: [Telegram David Dorta id:5556407150 ...]
+    // Extract conversation ID from prompt format: [Telegram UserName id:1234567890 ...]
     const promptText = typeof event?.prompt === 'string' ? event.prompt : '';
     const channelMatch = promptText.match(/\[(Telegram|Discord|Signal|WhatsApp)\s+[^\]]*id:(\d+)/i);
     let conversationId = ctx?.conversationId || ctx?.channelId || ctx?.chatId || null;

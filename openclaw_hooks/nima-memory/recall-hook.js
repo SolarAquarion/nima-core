@@ -45,7 +45,7 @@ function sanitizeFTS5(query) {
 }
 
 /**
- * Strip channel prefix from message (e.g., [Telegram David id:123 ...] → actual message)
+ * Strip channel prefix from message (e.g., [Telegram UserName id:123 ...] → actual message)
  */
 function stripChannelPrefix(text) {
   return text.replace(/^\[(?:Telegram|Discord|Signal|SMS|Slack|Matrix|WhatsApp|iMessage|Email)\s+[^\]]*\]\s*/i, "").trim();

@@ -491,7 +491,7 @@ class BenchmarkComparison:
             speedup=speedup
         )
     
-    def benchmark_by_who(self, who: str = "David Dorta") -> BenchmarkResult:
+    def benchmark_by_who(self, who: str = "TestUser") -> BenchmarkResult:
         """Compare query by who"""
         
         # SQLite
@@ -543,7 +543,7 @@ class BenchmarkComparison:
         results.append(self.benchmark_text_search("memory"))
         
         print("  2. Query by who...")
-        results.append(self.benchmark_by_who("David Dorta"))
+        results.append(self.benchmark_by_who("TestUser"))
         
         print("  3. Multi-hop queries...")
         results.append(self.benchmark_multi_hop())
