@@ -8,7 +8,7 @@
  *
  * Flow: Query → FTS match → graph traverse → summaries → rank → reconstruct top N
  *
- * Author: David Dorta + Lilu
+ * Author: NIMA Core Team
  * Date: 2026-02-13
  * Security fixes: 2026-02-13
  */

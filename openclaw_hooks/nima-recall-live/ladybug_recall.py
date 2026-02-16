@@ -5,7 +5,7 @@ NIMA Lazy Reconstruction Recall v4 - LadybugDB Backend
 
 Uses LadybugDB with HNSW vector index for memory retrieval.
 
-Author: Lilu + David Dorta
+Author: NIMA Core Team
 Date: 2026-02-14
 """
 
