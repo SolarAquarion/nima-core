@@ -1015,7 +1015,7 @@ except Exception as e:
     // FALLBACK: Emergency backup to prevent data loss
     try {
       const backupFile = join(EMERGENCY_DIR, `backup_${Date.now()}_${randomBytes(4).toString("hex")}.json`);
-      writeFileSync(backupFile, JSON.stringify(data, null, 2), "utf-8");
+      writeFileSync(backupFile, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
       log.warn?.(`[nima-memory] ⚠️  EMERGENCY BACKUP saved: ${backupFile}`);
       log.warn?.(`[nima-memory] ⚠️  To recover, run: python3 scripts/recover_backups.py`);
       
