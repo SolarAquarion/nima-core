@@ -108,14 +108,18 @@ Add to `~/.openclaw/openclaw.json`:
 ```json
 {
   "plugins": {
-    "slots": {
-      "memory": "nima-memory"
-    }
-  },
-  "hooks": {
-    "nima-recall": {
-      "enabled": true,
-      "priority": 15
+    "entries": {
+      "nima-memory": {
+        "enabled": true
+      },
+      "nima-recall-live": {
+        "enabled": true
+      },
+      "nima-affect": {
+        "enabled": true,
+        "identity_name": "agent",
+        "baseline": "guardian"
+      }
     }
   }
 }
