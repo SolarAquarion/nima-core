@@ -40,7 +40,6 @@ from typing import Dict, List, Optional, Tuple, Any, Union
 from dataclasses import dataclass, field
 
 # Security: Path sanitization to prevent traversal attacks
-# Path sanitization for filename safety (prevents traversal attacks)
 import re
 def sanitize_path_component(name: str, max_length: int = 100, default: str = "default") -> str:
     """Sanitize string for safe use in file/directory names."""
