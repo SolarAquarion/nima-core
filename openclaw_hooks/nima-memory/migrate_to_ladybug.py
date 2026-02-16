@@ -1,4 +1,4 @@
-#!/usr/bin/env python3.13
+#!/usr/bin/env python3
 """
 NIMA Memory - SQLite to LadybugDB Migration
 ============================================
@@ -452,6 +452,9 @@ def migrate_edges_batch(
     
     # SECURE Cypher for edges - CREATE relationship
     # Using relates_to relationship table (matches original schema)
+    # NOTE: MATCH pattern silently skips edges where source/target nodes
+    # don't exist in target DB. This is intentional (prevents errors on
+    # partial migrations) but may mask integrity issues.
     query = """
     UNWIND $batch AS row
     MATCH (source:MemoryNode {id: row.source_id})
@@ -462,8 +465,16 @@ def migrate_edges_batch(
     }]->(target)
     """
     
+    expected_count = len(batch_data)
     with transaction(target_db):
         target_db.execute(query, {"batch": batch_data})
+    
+    if expected_count != len(edges):
+        log_migration(
+            f"WARNING: {expected_count - len(edges)} edges may have been skipped "
+            f"(missing source/target nodes in target DB)",
+            "WARN"
+        )
     
     return len(edges)
 
