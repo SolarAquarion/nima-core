@@ -30,7 +30,7 @@ Each affect has a value from 0.0 (absent) to 1.0 (maximum).
 
 ## 📋 10 Built-in Archetypes
 
-**Location:** `lilu_core/cognition/archetypes.py`
+**Location:** `nima_core/cognition/archetypes.py`
 
 Archetypes define **baseline emotional identity** — who the agent fundamentally IS:
 
@@ -118,7 +118,7 @@ baseline: [0.5, 0.1, 0.3, 0.05, 0.5, 0.25, 0.1]
 
 ## 🎨 14 Built-in Personality Profiles
 
-**Location:** `lilu_core/cognition/personality_profiles.py`
+**Location:** `nima_core/cognition/personality_profiles.py`
 
 Profiles control **dynamic emotional responsiveness** — how the agent reacts to input:
 
@@ -153,7 +153,7 @@ Each profile defines:
 ### Option 1: Set Archetype in Code
 
 ```python
-from lilu_core.cognition.dynamic_affect import DynamicAffectSystem
+from nima_core.cognition.dynamic_affect import DynamicAffectSystem
 
 # Create affect system with archetype
 affect = DynamicAffectSystem(
@@ -192,7 +192,7 @@ affect = DynamicAffectSystem(
 ### Option 4: Natural Language Description
 
 ```python
-from lilu_core.cognition.archetypes import baseline_from_description
+from nima_core.cognition.archetypes import baseline_from_description
 
 # Generate baseline from text
 baseline = baseline_from_description("protective and playful with high curiosity")
@@ -211,7 +211,7 @@ detected_emotions = {"CARE": 0.8, "SEEKING": 0.6}
 affect.process_input(detected_emotions, intensity=0.9, profile="guardian")
 
 # Or use personality manager
-from lilu_core.cognition.personality_profiles import PersonalityManager
+from nima_core.cognition.personality_profiles import PersonalityManager
 
 mgr = PersonalityManager()
 mgr.set_profile("mystic")  # Activate mystic profile
@@ -229,11 +229,11 @@ pip install nima-core
 ```
 
 The package includes:
-- ✅ `lilu_core/cognition/dynamic_affect.py` — Core affect system
-- ✅ `lilu_core/cognition/archetypes.py` — 10 baseline archetypes
-- ✅ `lilu_core/cognition/personality_profiles.py` — 14 dynamic profiles
-- ✅ `lilu_core/cognition/emotion_detection.py` — Emotion-to-affect mapping
-- ✅ `lilu_core/cognition/affect_interactions.py` — Cross-affect dynamics
+- ✅ `nima_core/cognition/dynamic_affect.py` — Core affect system
+- ✅ `nima_core/cognition/archetypes.py` — 10 baseline archetypes
+- ✅ `nima_core/cognition/personality_profiles.py` — 14 dynamic profiles
+- ✅ `nima_core/cognition/emotion_detection.py` — Emotion-to-affect mapping
+- ✅ `nima_core/cognition/affect_interactions.py` — Cross-affect dynamics
 
 ---
 
@@ -292,13 +292,13 @@ To use with OpenClaw, you can configure the affect system via plugin settings:
 
 ```bash
 # Test dynamic affect system
-python3 lilu_core/cognition/dynamic_affect.py test
+python3 nima_core/cognition/dynamic_affect.py test
 
 # Check current state
-python3 lilu_core/cognition/dynamic_affect.py status --name lilu --json
+python3 nima_core/cognition/dynamic_affect.py status --name lilu --json
 
 # Test personality profiles
-python3 lilu_core/cognition/personality_profiles.py
+python3 nima_core/cognition/personality_profiles.py
 ```
 
 ---
