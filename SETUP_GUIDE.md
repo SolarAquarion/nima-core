@@ -184,34 +184,46 @@ Captures memories during conversations.
 
 Injects relevant memories before each response.
 
-**Config:**
+**Config (openclaw.json):**
 ```json
 {
-  "recall": {
-    "enabled": true,
-    "max_results": 7,
-    "token_budget": 500,
-    "compressed_format": true,
-    "use_ladybug": true,
-    "cooldown_ms": 10000
+  "plugins": {
+    "entries": {
+      "nima-recall-live": {
+        "enabled": true,
+        "skipSubagents": true
+      }
+    }
   }
 }
 ```
+
+*Note: Advanced options (max_results, token_budget, etc.) are controlled by constants in the plugin code.*
 
 ### nima-affect (Emotional State)
 
 Tracks emotional state across conversations.
 
-**Config:**
+**Config (openclaw.json):**
 ```json
 {
-  "affect": {
-    "enabled": true,
-    "affects": ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"],
-    "decay_rate": 0.05
+  "plugins": {
+    "entries": {
+      "nima-affect": {
+        "enabled": true,
+        "identity_name": "agent",
+        "baseline": "guardian",
+        "skipSubagents": true
+      }
+    }
   }
 }
 ```
+
+**Available baseline formats:**
+- String: `"guardian"` (archetype name)
+- Array: `[0.6, 0.05, 0.2, 0.05, 0.8, 0.15, 0.3]` (7D vector)  
+- Object: `{"archetype": "guardian", "modifiers": {"SEEKING": 0.2}}` (archetype + modifiers)
 
 ## Environment Variables
 
