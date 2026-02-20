@@ -10,6 +10,7 @@ NIMA provides:
 - **Graph-based memory** — SQLite or LadybugDB
 - **Semantic search** — Voyage, OpenAI, or local embeddings
 - **Dynamic affect** — 7-dimensional emotional state (Panksepp)
+- **VADER affect analyzer** — Contextual sentiment analysis with Panksepp mapping
 - **Lazy recall** — Efficient memory injection with dedup
 - **Session optimization** — Token budgeting and compression
 
@@ -151,6 +152,33 @@ current = affect.current
 print(f"Dominant: {current.dominant()}")  # ('CARE', 0.82)
 ```
 
+### VADER Affect Analyzer (v2.1.0+)
+
+NIMA now uses **VADER (Valence Aware Dictionary and sEntiment Reasoner)** for contextual affect analysis, replacing the previous lexicon-based detection:
+
+**Features:**
+- **Contextual Analysis**: Caps boost (1.5x), punctuation emphasis (`!!!`), negation handling, degree modifiers
+- **30+ Idiom Recognition**: Understands phrases like "not bad", "kind of", "sort of"
+- **Panksepp 7-Affect Mapping**: Direct mapping from VADER sentiment to SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY
+- **Guardian Archetype Transformation**: User anger → Agent concern/care response modulation
+
+```python
+from nima_core.cognition.vader_affect import VaderAffectAnalyzer
+
+# Create analyzer
+analyzer = VaderAffectAnalyzer()
+
+# Analyze text with full context
+result = analyzer.analyze("I'm SO excited about this!!!")
+print(result.affects)  # {'PLAY': 0.72, 'SEEKING': 0.65, ...}
+print(result.intensity)  # 0.85
+
+# Apply Guardian transformation
+if result.affects.get('RAGE', 0) > 0.5:
+    # Transform user anger into agent care response
+    response_affect = analyzer.transform_for_guardian(result)
+```
+
 ### Archetype Presets
 
 | Archetype | Baseline |
@@ -160,7 +188,8 @@ print(f"Dominant: {current.dominant()}")  # ('CARE', 0.82)
 | **Trickster** | High PLAY, High SEEKING |
 | **Empath** | High CARE, High PANIC |
 | **Sage** | High SEEKING, Balanced |
-| See [DYNAMIC_AFFECT.md](./DYNAMIC_AFFECT.md) for full list |
+
+See [DYNAMIC_AFFECT.md](./DYNAMIC_AFFECT.md) for full list
 
 ## 🔌 OpenClaw Hooks
 
@@ -168,7 +197,12 @@ NIMA provides three hooks for OpenClaw:
 
 ### nima-memory
 
-Captures memories during conversations.
+Captures memories during conversations with 4-phase noise remediation:
+
+1. **Empty Validation** — Filters out null/empty messages
+2. **Heartbeat Filters** — Excludes system noise (`HEARTBEAT_OK`, polling messages)
+3. **Deduplication** — Removes duplicate content within sessions
+4. **Metrics Collection** — Tracks capture quality and filter effectiveness
 
 ```json
 {
@@ -180,19 +214,24 @@ Captures memories during conversations.
 
 ### nima-recall-live
 
-Injects relevant memories before each response.
+Injects relevant memories before each response with improved token budgeting:
 
 ```javascript
 // Config options
-const MAX_RESULTS = 7;           // Max memories per query
-const SESSION_TOKEN_BUDGET = 500; // Token limit per session
-const USE_LADYBUG = true;         // Use LadybugDB backend
+const MAX_RESULTS = 7;            // Max memories per query
+const SESSION_TOKEN_BUDGET = 3000; // Token limit per session (increased from 500)
+const USE_LADYBUG = true;          // Use LadybugDB backend
 const USE_COMPRESSED_FORMAT = true; // 80% smaller output
 ```
 
+**Connection Pooling Improvements (v2.1.0+):**
+- Persistent connections for LadybugDB backend
+- Reduced connection overhead on recall operations
+- Better resource cleanup on session end
+
 ### nima-affect
 
-Tracks emotional state across conversations.
+Tracks emotional state across conversations using VADER-based analysis:
 
 ```json
 {
@@ -264,7 +303,26 @@ See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md) for details.
 │  │   0.49   │ 0.12 │ 0.08 │ 0.05 │ 0.48 │ 0.03  │ 0.38 │   │
 │  └─────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                 VADER Affect Analyzer                        │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐         │
+│  │   Context   │  │   Idiom     │  │  Guardian   │         │
+│  │   Analysis  │  │   Recognize │  │  Transform  │         │
+│  └─────────────┘  └─────────────┘  └─────────────┘         │
+└─────────────────────────────────────────────────────────────┘
 ```
+
+## What's New in v2.1.0
+
+- **VADER Affect Analyzer**: Contextual sentiment analysis replacing lexicon-based detection
+- **Noise Remediation**: 4-phase filtering (empty validation, heartbeat filters, dedup, metrics)
+- **LadybugDB Circular Import Fix**: Resolved import issues in LadybugDB backend
+- **Increased Token Budget**: Recall budget increased from 500 to 3000 tokens
+- **Connection Pooling**: Improved connection management for LadybugDB
+
+See [CHANGELOG.md](./CHANGELOG.md) for full release history.
 
 ## License
 
