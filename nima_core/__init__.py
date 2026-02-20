@@ -1,6 +1,6 @@
 """NIMA Core — Dynamic Affect System for AI agents."""
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 
 from .cognition.dynamic_affect import DynamicAffectSystem, AffectVector, get_affect_system
 from .cognition.personality_profiles import PersonalityManager, get_profile, list_profiles
@@ -18,6 +18,12 @@ from .cognition.archetypes import (
 from .logging_config import get_logger
 from .metrics import get_metrics, Timer, RECALL_QUERY_MS, RECALL_CACHE_HITS, AFFECT_UPDATE_MS, MEMORY_STORE_MS
 from .connection_pool import get_pool
+
+# Dream consolidation
+from .dream_consolidation import (
+    DreamConsolidator, consolidate,
+    Insight, Pattern, DreamSession, blend_dream_vector,
+)
 
 __all__ = [
     "DynamicAffectSystem",
@@ -46,6 +52,13 @@ __all__ = [
     "AFFECT_UPDATE_MS",
     "MEMORY_STORE_MS",
     "get_pool",
+    # Dream consolidation
+    "DreamConsolidator",
+    "consolidate",
+    "Insight",
+    "Pattern",
+    "DreamSession",
+    "blend_dream_vector",
 ]
 # Memory pruner (optional - may fail if ladybug not available)
 try:

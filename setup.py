@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="nima-core",
-    version="2.3.0",
+    version="2.4.0",
     description="Biologically-inspired Dynamic Affect System for AI agents",
     long_description=open("README.md").read() if __import__("os").path.exists("README.md") else "",
     long_description_content_type="text/markdown",
@@ -28,6 +28,7 @@ setup(
     entry_points={
         'console_scripts': [
             'nima-core=nima_core:main',
+            'nima-dream=nima_core.dream_consolidation:main',
         ],
     },
 )
