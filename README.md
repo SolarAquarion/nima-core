@@ -184,17 +184,17 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 <td>768</td><td>Free</td><td>Good</td><td>Local GPU, custom models</td>
 </tr>
 <tr>
-<td><b>🤗 Sentence Transformers</b></td>
+<td><b>💡 Custom Local Model</b></td>
 <td>
 
 ```bash
 export NIMA_EMBEDDER=local
-export NIMA_LOCAL_MODEL=all-MiniLM-L6-v2
+export NIMA_LOCAL_MODEL=all-mpnet-base-v2  # or any sentence-transformers model
 pip install sentence-transformers
 ```
 
 </td>
-<td>384</td><td>Free</td><td>Good</td><td>CPU-only, no GPU needed</td>
+<td>384-768</td><td>Free</td><td>Good</td><td>Custom embedding model</td>
 </tr>
 </table>
 
@@ -239,7 +239,7 @@ NIMA_DATA_DIR=~/.nima/memory             # Where memories live
 NIMA_DB_PATH=~/.nima/memory/ladybug.lbug # LadybugDB path
 
 # Memory pruner
-NIMA_DISTILL_MODEL=claude-haiku-4-5      # LLM model for distillation
+NIMA_DISTILL_MODEL=claude-haiku-4-5      # LLM model for distillation (any Anthropic model)
 ANTHROPIC_API_KEY=sk-ant-xxx             # For LLM distillation (optional)
 NIMA_CAPTURE_CLI=/path/to/capture        # Custom capture CLI
 
@@ -402,7 +402,7 @@ python -m nima_core.memory_pruner --restore 12345
 
 ```bash
 # Cron job example (nightly at 2 AM)
-0 2 * * * cd /path/to/nima-core && python -m nima_core.memory_pruner --min-age 7 --live --max-sessions 10
+0 2 * * * cd $HOME/.openclaw/workspace/nima-core && python -m nima_core.memory_pruner --min-age 7 --live --max-sessions 10  # adjust path to your nima-core install
 ```
 
 Or use OpenClaw cron:

@@ -1,6 +1,6 @@
 """NIMA Core — Dynamic Affect System for AI agents."""
 
-__version__ = "2.1.0"
+__version__ = "2.3.0"
 
 from .cognition.dynamic_affect import DynamicAffectSystem, AffectVector, get_affect_system
 from .cognition.personality_profiles import PersonalityManager, get_profile, list_profiles
@@ -53,3 +53,19 @@ try:
     __all__.extend(["run_pruner", "pruner_status"])
 except ImportError:
     pass
+
+
+def main():
+    """CLI entry point — runs setup wizard."""
+    import subprocess, sys
+    # Find and run install.sh from package directory
+    import os
+    pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    install_script = os.path.join(pkg_dir, 'install.sh')
+    if os.path.exists(install_script):
+        subprocess.run(['bash', install_script], cwd=pkg_dir)
+    else:
+        print("NIMA Core v" + __version__)
+        print("Run ./install.sh from the nima-core directory to set up hooks.")
+        print("Or manually copy hooks: cp -r openclaw_hooks/* ~/.openclaw/extensions/")
+        print("Docs: https://nima-core.ai")

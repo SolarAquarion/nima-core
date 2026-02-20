@@ -54,23 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.1.0] - 2026-02-17
 
 ### Added
-- **VADER Affect Analyzer** — Contextual sentiment analysis replacing lexicon-based emotion detection
-  - Contextual analysis: caps boost (1.5x), punctuation emphasis (`!!!`), negation handling, degree modifiers
-  - 30+ idiom recognition for phrases like "not bad", "kind of", "sort of"
-  - Panksepp 7-affect mapping: VADER sentiment → SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY
-  - Guardian archetype transformation: user anger → agent concern/care response modulation
-- **4-Phase Noise Remediation** for memory capture:
-  1. Empty validation — filters null/empty messages
-  2. Heartbeat filters — excludes system noise (`HEARTBEAT_OK`, polling messages)
-  3. Deduplication — removes duplicate content within sessions
-  4. Metrics collection — tracks capture quality and filter effectiveness
-
-### Changed
-- **Increased recall token budget** from 500 to 3000 tokens for better context injection
-- **Improved connection pooling** for LadybugDB backend with persistent connections and better resource cleanup
-
-### Fixed
-- **LadybugDB circular import** issue resolved in backend module
+- Pre-release of VADER and noise remediation (shipped in v2.2.0)
 
 ## [2.0.3] - 2026-02-15
 
