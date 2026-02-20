@@ -5,6 +5,52 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-02-19
+
+### Added
+- **Memory Pruner** (`nima_core/memory_pruner.py`) — Episodic distillation engine. Distills old conversation turns into semantic gists via LLM, suppresses raw noise in 30-day limbo. Configurable: `NIMA_DISTILL_MODEL`, `NIMA_DB_PATH`, `NIMA_DATA_DIR`, `NIMA_CAPTURE_CLI`. Pure stdlib (no `anthropic` package needed).
+- **Logging** (`nima_core/logging_config.py`) — Singleton logger with file + console handlers. `NIMA_LOG_LEVEL` env var.
+- **Metrics** (`nima_core/metrics.py`) — Thread-safe counters, timings, gauges. `Timer` context manager. Tagged metric support.
+- **Connection Pool** (`nima_core/connection_pool.py`) — SQLite connection pool with WAL mode, max 5 connections, thread-safe.
+- **Ollama embedding support** — `NIMA_EMBEDDER=ollama` with `NIMA_OLLAMA_MODEL` configuration.
+
+### Fixed
+- `__init__.py` — `__all__` NameError (used before definition)
+- Memory pruner — Cypher injection prevention via layer whitelist
+- Connection pool — Thread-safe `_waiters` counter, no double-decrement
+- Logging — Correct log directory path (`NIMA_DATA_DIR/logs`, not parent)
+- Metrics — Tagged metrics no longer overwrite each other in `get_summary()`
+
+### Changed
+- Version bump: 2.2.0 → 2.3.0
+- Python requirement: 3.8+ (was 3.11+)
+- All hardcoded paths replaced with env vars for portability
+
+## [2.2.0] - 2026-02-19
+
+### Added
+- **VADER Affect Analyzer** — Contextual sentiment replacing lexicon-based detection
+- **4-Phase Noise Remediation** — Empty validation → heartbeat filter → dedup → metrics
+- **Resilient hook wrappers** — Auto-retry with exponential backoff and jitter
+- **Ecology scoring** — Memory strength, decay, recency, surprise, dismissal in recall
+- **Suppression registry** — File-based memory suppression with 30-day limbo
+
+### Fixed
+- Null contemplation layer crash
+- Duplicate VADER/emotion lexicon keys
+- Negation logic (proper 2-word window)
+- Hardcoded venv paths → dynamic `os.homedir()`
+- `--who` CLI filter (was a no-op)
+- `maxRetries` clamped ≥ 1 in resilient wrapper
+- Debug logging gated behind `NIMA_DEBUG_RECALL`
+- Division by zero in cleanup script
+- Ruff E701 lint issues
+
+### Changed
+- Recall token budget: 500 → 3000
+- Shebang: hardcoded path → `#!/usr/bin/env python3`
+- Turn IDs: full millisecond timestamps
+
 ## [2.1.0] - 2026-02-17
 
 ### Added
