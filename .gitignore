@@ -53,3 +53,6 @@ backup_*.json
 # Test summaries (may contain absolute paths)
 TEST_SUMMARY.md
 TEST_COVERAGE_SUMMARY.md
+
+# Serena IDE cache
+.serena/
