@@ -1,42 +1,29 @@
-# Exclude everything by default
-*
-
-# Include top-level files
-!*.md
-!*.py
-!*.js
-!*.json
-!*.txt
-!*.sh
-!LICENSE
-
-# Include nima_core/ tree (** for recursive future-proofing)
-!nima_core/
-!nima_core/**
-!nima_core/cognition/
-!nima_core/cognition/**
-
-# Include openclaw_hooks/ tree
-!openclaw_hooks/
-!openclaw_hooks/**
-!openclaw_hooks/nima-memory/
-!openclaw_hooks/nima-memory/**
-!openclaw_hooks/nima-recall-live/
-!openclaw_hooks/nima-recall-live/**
-!openclaw_hooks/nima-affect/
-!openclaw_hooks/nima-affect/**
-!openclaw_hooks/shared/
-!openclaw_hooks/shared/**
-!openclaw_hooks/utils/
-!openclaw_hooks/utils/**
-
-# Re-exclude junk that might have been re-included
-__pycache__
+# Exclude junk
+__pycache__/
 *.pyc
-.git
+*.pyo
+.git/
 .env
 .env.*
 *.log
 *.bak
 .DS_Store
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+nima_data/
+models/*.pt
+*.pt
+*.so
+
+# Exclude tests and non-essential dirs
 tests/
+scripts/
+docs/
+research/
+.github/
+.gemini/
+assets/

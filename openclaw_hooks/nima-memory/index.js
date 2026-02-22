@@ -397,6 +397,13 @@ function cleanInputText(text) {
   // Remove [message_id: ...] trailers
   cleaned = cleaned.replace(/\[message_id:\s*[^\]]+\]\s*/gi, "");
 
+  // Remove "Conversation info (untrusted metadata)" blocks (JSON metadata injected by gateway)
+  cleaned = cleaned.replace(/Conversation info \(untrusted metadata\)[^\n]*\n?```json[\s\S]*?```\s*/gi, "");
+  cleaned = cleaned.replace(/Conversation info \(untrusted metadata\)[^\n]*\n/gi, "");
+
+  // Remove inbound metadata JSON blocks
+  cleaned = cleaned.replace(/```json\s*\{\s*"(?:schema|message_id|sender)"[\s\S]*?\}\s*```\s*/g, "");
+
   // Remove heartbeat instruction text (system mechanics)
   cleaned = cleaned.replace(/Read HEARTBEAT\.md if it exists[^\n]*\n*/gi, "");
 
@@ -609,9 +616,14 @@ function extractLayers(messages, ctx) {
       }
     }
     
-    // HEURISTIC: If still "unknown" and in main session, default to owner
+    // HEURISTIC: If still "unknown" or generic "user"/"User" and in main session, default to owner
     // This handles messages with timestamp prefixes (no channel prefix) in direct chats
-    if (inputWho === "unknown" && ctx?.sessionKey === "agent:main:main") {
+    // Also handles TUI/webchat where sender info may not be properly passed
+    const isGenericUser = inputWho === "unknown" || String(inputWho).toLowerCase() === "user";
+    const isMainSession = ctx?.sessionKey === "agent:main:main" || String(ctx?.conversationId ?? "").includes("main");
+    const isDavidUser = String(ctx?.userId ?? "") === "5556407150" || String(ctx?.from ?? "").includes("5556407150") || ctx?.accountId === "default";
+    
+    if ((isGenericUser && isMainSession) || isDavidUser) {
       inputWho = "David Dorta";
     }
 
@@ -947,17 +959,17 @@ async function _storeMemoryInternal(record) {
     conversation_id: record.metadata.conversationId,
     fe_score: record.metadata.feScore || 0.5,
     input: {
-      text: record.layers.input.text,
-      summary: record.layers.input.summary,
-      who: record.layers.input.who,
+      text: record.layers.input?.text ?? "",
+      summary: record.layers.input?.summary ?? "",
+      who: record.layers.input?.who ?? "unknown",
     },
     contemplation: {
-      text: record.layers.contemplation.text,
-      summary: record.layers.contemplation.summary,
+      text: record.layers.contemplation?.text ?? "",
+      summary: record.layers.contemplation?.summary ?? "",
     },
     output: {
-      text: record.layers.output.text,
-      summary: record.layers.output.summary,
+      text: record.layers.output?.text ?? "",
+      summary: record.layers.output?.summary ?? "",
     },
   };
 
@@ -1211,8 +1223,8 @@ function escapeLikePattern(pattern) {
 // PLUGIN EXPORT
 // =============================================================================
 
-// Import live recall hook
-import nimaRecallLivePlugin from "./recall-hook.js";
+// Live recall hook is handled by nima-recall-live extension (disabled here to prevent double injection)
+// import nimaRecallLivePlugin from "./recall-hook.js";
 
 export default function nimaMemoryPlugin(api, config) {
   // ─── Config with defaults ───
@@ -1357,15 +1369,13 @@ export default function nimaMemoryPlugin(api, config) {
       }
       
       // Skip if input was purely heartbeat instruction (already filtered by cleanInputText)
-      // Guard against null/undefined contemplation
-      const contemplationText = layers.contemplation?.text || "";
-      if (!layers.input.text && !contemplationText) {
+      if (!layers.input.text && !layers.contemplation?.text) {
         captureMetrics.filteredEmpty++;
         return;
       }
 
       // Skip system noise (gateway restarts, doctor hints, JSON system messages)
-      if (isLowQualityMemory(layers.input.text, layers.output.text, contemplationText)) {
+      if (isLowQualityMemory(layers.input.text, layers.output.text, layers.contemplation?.text || "")) {
         log.debug?.(`[nima-memory] Skipping system noise memory`);
         captureMetrics.filteredNoise++;
         return;
@@ -1489,6 +1499,5 @@ export default function nimaMemoryPlugin(api, config) {
     });
   }
 
-  // Register live recall hook (queries memory on every message)
-  nimaRecallLivePlugin(api, config);
+  // Live recall handled by nima-recall-live extension (removed duplicate here)
 }
