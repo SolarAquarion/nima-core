@@ -3,6 +3,11 @@
 All notable changes to NIMA Core will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+
+## [3.0.7] - 2026-02-23
+
+### Added
+- **Scheduling Setup section in README** — full OpenClaw cron configs for Lucid Moments (4×/day), Dream Consolidation, Memory Pruner, Embedding Index rebuild, and Precognition explanation
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [3.0.6] - 2026-02-23
