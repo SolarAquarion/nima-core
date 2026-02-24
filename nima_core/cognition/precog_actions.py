@@ -161,30 +161,105 @@ def resolve_tier(tier: str) -> Optional[str]:
 # ─── Category Detection ──────────────────────────────────────────────────────
 
 CATEGORIES = {
+    # ─── Engineering ──────────────────────────────────────────────────────
     "coding": {
-        "patterns": [r"coding|sprint|dev|technical|debug|refactor|implement|build|fix|PR|pull request|CI"],
+        "patterns": [r"coding|sprint|dev|technical|debug|refactor|implement|build|fix|PR|pull request|CI|typescript|python|rust|javascript"],
         "tier": "fast",
-        "actions": ["git_status", "open_prs", "recall_coding"],
+        "actions": ["git_status", "open_prs", "ci_status", "recent_commits", "recall_coding"],
     },
+    "architecture": {
+        "patterns": [r"architect|system design|scale|microservice|monolith|database design|schema|migration|API design"],
+        "tier": "deep",
+        "actions": ["git_status", "recall_architecture", "check_docs"],
+    },
+    "debugging": {
+        "patterns": [r"debug|error|bug|crash|exception|traceback|stack trace|failing|broken|issue"],
+        "tier": "fast",
+        "actions": ["git_status", "recent_errors", "ci_status", "recall_debugging"],
+    },
+    
+    # ─── Research & Learning ──────────────────────────────────────────────
     "research": {
-        "patterns": [r"research|study|deep dive|paper|academic|explore|investigate|analysis"],
+        "patterns": [r"research|study|deep dive|paper|academic|explore|investigate|analysis|neuroscience|consciousness"],
         "tier": "deep",
-        "actions": ["recall_research", "check_topics"],
+        "actions": ["recall_research", "check_topics", "recent_papers"],
     },
+    "learning": {
+        "patterns": [r"learn|tutorial|course|teach|explain|understand|how does|what is|concept"],
+        "tier": "deep",
+        "actions": ["recall_learning", "check_topics"],
+    },
+    
+    # ─── Marketing & Creative ─────────────────────────────────────────────
     "marketing": {
-        "patterns": [r"marketing|creative|brand|content|campaign|copy|design|asset|SEO"],
+        "patterns": [r"marketing|campaign|SEO|ads|funnel|conversion|growth|acquisition|retention|analytics"],
         "tier": "balanced",
-        "actions": ["recall_marketing", "load_assets"],
+        "actions": ["recall_marketing", "load_assets", "check_analytics"],
     },
-    "ops": {
-        "patterns": [r"deploy|devops|server|infra|docker|CI.?CD|monitor|scale"],
-        "tier": "fast",
-        "actions": ["check_services", "recall_ops"],
+    "content": {
+        "patterns": [r"content|blog|article|copy|write|editorial|newsletter|social media|post"],
+        "tier": "balanced",
+        "actions": ["recall_content", "load_assets", "check_calendar"],
     },
-    "personal": {
-        "patterns": [r"family|church|personal|life|feeling|emotion|faith|prayer"],
+    "creative": {
+        "patterns": [r"creative|design|brand|visual|logo|color|typography|aesthetic|mockup|wireframe"],
+        "tier": "vision",
+        "actions": ["recall_creative", "load_assets", "load_design_system"],
+    },
+    
+    # ─── Business & Strategy ──────────────────────────────────────────────
+    "business": {
+        "patterns": [r"business|strategy|revenue|pricing|competitor|market|product|roadmap|planning|OKR|KPI"],
         "tier": "deep",
-        "actions": ["recall_personal", "mood_check"],
+        "actions": ["recall_business", "check_calendar", "load_docs"],
+    },
+    "finance": {
+        "patterns": [r"finance|budget|cost|invoice|expense|profit|loss|accounting|tax|payroll"],
+        "tier": "balanced",
+        "actions": ["recall_finance", "load_spreadsheets"],
+    },
+    "sales": {
+        "patterns": [r"sales|deal|pipeline|prospect|lead|CRM|outreach|pitch|proposal|close"],
+        "tier": "balanced",
+        "actions": ["recall_sales", "check_calendar"],
+    },
+    
+    # ─── Operations & Infrastructure ──────────────────────────────────────
+    "ops": {
+        "patterns": [r"deploy|devops|server|infra|docker|CI.?CD|monitor|scale|kubernetes|terraform"],
+        "tier": "fast",
+        "actions": ["check_services", "ci_status", "recall_ops"],
+    },
+    "security": {
+        "patterns": [r"security|auth|permission|vulnerability|CVE|audit|firewall|SSL|encrypt|breach"],
+        "tier": "deep",
+        "actions": ["recall_security", "check_services", "recent_errors"],
+    },
+    
+    # ─── Data & Analytics ─────────────────────────────────────────────────
+    "data": {
+        "patterns": [r"data|analytics|dashboard|metric|report|SQL|query|database|ETL|pipeline|warehouse"],
+        "tier": "balanced",
+        "actions": ["recall_data", "check_services", "load_spreadsheets"],
+    },
+    
+    # ─── Communication & Collaboration ────────────────────────────────────
+    "communication": {
+        "patterns": [r"email|meeting|call|present|slide|deck|standup|retro|sync|agenda"],
+        "tier": "fast",
+        "actions": ["check_calendar", "check_email", "recall_communication"],
+    },
+    
+    # ─── Personal & Wellbeing ─────────────────────────────────────────────
+    "personal": {
+        "patterns": [r"family|church|personal|life|feeling|emotion|faith|prayer|health|exercise|sleep"],
+        "tier": "deep",
+        "actions": ["recall_personal", "mood_check", "check_calendar"],
+    },
+    "philosophy": {
+        "patterns": [r"philosophy|theology|ethics|meaning|consciousness|existence|soul|metaphysics|epistemology"],
+        "tier": "deep",
+        "actions": ["recall_philosophy", "check_topics", "recent_papers"],
     },
 }
 
@@ -316,17 +391,172 @@ def mood_check() -> str:
         return f"{day} late night — calm, supportive"
 
 
+# ─── New Actions ──────────────────────────────────────────────────────────────
+
+def ci_status() -> str:
+    """Check CI/CD status for recent runs."""
+    return _run("gh run list --limit 3 --json status,conclusion,name --jq '.[] | \"\\(.name): \\(.conclusion // .status)\"' 2>/dev/null")
+
+
+def recent_commits() -> str:
+    """Get recent commits across active repos."""
+    return _run(f"cd {WORKSPACE} && git log --oneline -5 --format='%h %s' 2>/dev/null")
+
+
+def recent_errors() -> str:
+    """Check for recent errors in logs."""
+    nima_logs = NIMA_HOME / "logs"
+    if not nima_logs.exists():
+        return ""
+    results = _run(f"grep -i 'error\\|exception\\|fail' {nima_logs}/*.log 2>/dev/null | tail -3")
+    return results[:300] if results else "no recent errors"
+
+
+def recent_papers() -> str:
+    """Check recently accessed research papers."""
+    research_dir = WORKSPACE / "research"
+    if not research_dir.exists():
+        return ""
+    recent = sorted(research_dir.glob("**/*.md"), key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+    return " | ".join(p.stem[:40] for p in recent)
+
+
+def check_calendar() -> str:
+    """Check upcoming calendar events (if available)."""
+    # Try icalBuddy on macOS
+    result = _run("icalBuddy -n -nc -li 3 eventsToday+2 2>/dev/null", timeout=5)
+    return result[:300] if result else "no calendar access"
+
+
+def check_email() -> str:
+    """Check for recent unread emails (if available)."""
+    # Placeholder — implement per mail provider
+    return "email check not configured"
+
+
+def check_analytics() -> str:
+    """Check marketing analytics dashboards."""
+    return _recall("analytics metrics dashboard KPI")
+
+
+def check_docs() -> str:
+    """Check recently modified documentation."""
+    docs_dir = WORKSPACE / "docs"
+    if not docs_dir.exists():
+        docs_dir = WORKSPACE
+    recent = sorted(
+        [f for f in docs_dir.glob("**/*.md") if ".git" not in str(f)],
+        key=lambda p: p.stat().st_mtime, reverse=True
+    )[:3]
+    return " | ".join(p.name for p in recent)
+
+
+def load_spreadsheets() -> str:
+    """Find recent spreadsheet/data files."""
+    exts = ["*.csv", "*.xlsx", "*.tsv", "*.json"]
+    files = []
+    for ext in exts:
+        files.extend(WORKSPACE.glob(f"**/{ext}"))
+    recent = sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:3]
+    return " | ".join(p.name for p in recent) if recent else ""
+
+
+def load_design_system() -> str:
+    """Check for design system files."""
+    patterns = ["*design*", "*brand*", "*style*", "*theme*", "*tokens*"]
+    files = []
+    for p in patterns:
+        files.extend(WORKSPACE.glob(f"**/{p}"))
+    return " | ".join(f.name for f in files[:5]) if files else ""
+
+
+# ─── Recall functions for new categories ─────────────────────────────────────
+
+def recall_architecture() -> str:
+    return _recall("architecture system design API schema")
+
+def recall_debugging() -> str:
+    return _recall("debug error fix traceback exception")
+
+def recall_learning() -> str:
+    return _recall("learning tutorial concept explain")
+
+def recall_content() -> str:
+    return _recall("blog article content writing editorial")
+
+def recall_creative() -> str:
+    return _recall("design brand visual creative mockup")
+
+def recall_business() -> str:
+    return _recall("business strategy revenue product roadmap")
+
+def recall_finance() -> str:
+    return _recall("finance budget cost invoice expense")
+
+def recall_sales() -> str:
+    return _recall("sales deal pipeline prospect outreach")
+
+def recall_security() -> str:
+    return _recall("security auth vulnerability audit permission")
+
+def recall_data() -> str:
+    return _recall("data analytics dashboard SQL query report")
+
+def recall_communication() -> str:
+    return _recall("meeting email agenda presentation sync")
+
+def recall_philosophy() -> str:
+    return _recall("philosophy theology consciousness meaning soul")
+
+
 ACTION_MAP = {
+    # Engineering
     "git_status": git_status,
     "open_prs": open_prs,
+    "ci_status": ci_status,
+    "recent_commits": recent_commits,
+    "recent_errors": recent_errors,
     "recall_coding": recall_coding,
+    "recall_architecture": recall_architecture,
+    "recall_debugging": recall_debugging,
+    
+    # Research & Learning
     "recall_research": recall_research,
-    "recall_marketing": recall_marketing,
-    "recall_ops": recall_ops,
-    "recall_personal": recall_personal,
+    "recall_learning": recall_learning,
     "check_topics": check_topics,
+    "recent_papers": recent_papers,
+    
+    # Marketing & Creative
+    "recall_marketing": recall_marketing,
+    "recall_content": recall_content,
+    "recall_creative": recall_creative,
     "load_assets": load_assets,
+    "load_design_system": load_design_system,
+    "check_analytics": check_analytics,
+    
+    # Business
+    "recall_business": recall_business,
+    "recall_finance": recall_finance,
+    "recall_sales": recall_sales,
+    "load_spreadsheets": load_spreadsheets,
+    "load_docs": check_docs,
+    
+    # Ops & Security
     "check_services": check_services,
+    "recall_ops": recall_ops,
+    "recall_security": recall_security,
+    
+    # Data
+    "recall_data": recall_data,
+    
+    # Communication
+    "check_calendar": check_calendar,
+    "check_email": check_email,
+    "recall_communication": recall_communication,
+    
+    # Personal
+    "recall_personal": recall_personal,
+    "recall_philosophy": recall_philosophy,
     "mood_check": mood_check,
 }
 
