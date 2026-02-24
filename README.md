@@ -212,7 +212,7 @@ python -c "from nima_core.storage import migrate; migrate()"
 
 #### LadybugDB Schema
 
-The default database is **LadybugDB** — a custom graph database (Kùzu-based) using Cypher query language. Format: `.lbug` binary.
+When using the recommended **LadybugDB** backend — a custom graph database (Kùzu-based) using Cypher query language (format: `.lbug` binary) — the schema is as follows:
 
 **Node Tables:**
 
@@ -362,6 +362,7 @@ RETURN m.layer, count(m) AS count ORDER BY count DESC;
 | `embedding_cache.db` | SQLite — Cached embeddings keyed by content hash |
 | `precognitions.sqlite` | SQLite — Predicted future session patterns |
 | `faiss.index` | 16MB — FAISS vector index (older, may be superseded) |
+| `.nimaignore` | Ignore patterns for memory capture (see project root) |
 
 ### Environment Variables
 

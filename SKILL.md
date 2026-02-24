@@ -90,6 +90,65 @@ PYTHON CORE (nima_core/)
 - ❌ No NIMA servers, no tracking, no analytics
 - 🔒 Embedding API calls only when using Voyage/OpenAI (opt-in)
 
+## Security
+
+### What Gets Installed
+
+| Component | Location | Purpose |
+|-----------|----------|---------|
+| Python core (`nima_core/`) | `~/.nima/` | Memory, affect, cognition |
+| OpenClaw hooks | `~/.openclaw/extensions/nima-*/` | Capture, recall, affect |
+| SQLite database | `~/.nima/memory/graph.sqlite` | Persistent storage |
+| Logs | `~/.nima/logs/` | Debug logs (optional) |
+
+### Credential Handling
+
+| Env Var | Required? | Network Calls? | Purpose |
+|---------|-----------|----------------|---------|
+| `NIMA_EMBEDDER=local` | No | ❌ | Default — offline embeddings |
+| `VOYAGE_API_KEY` | Only if using Voyage | ✅ voyage.ai | Cloud embeddings |
+| `OPENAI_API_KEY` | Only if using OpenAI | ✅ openai.com | Cloud embeddings |
+| `ANTHROPIC_API_KEY` | Only if using pruner | ✅ anthropic.com | Memory distillation |
+| `NIMA_OLLAMA_MODEL` | Only if using Ollama | ❌ (localhost) | Local GPU embeddings |
+
+**Recommendation:** Start with `NIMA_EMBEDDER=local` (default). Only enable cloud providers when you need better embedding quality.
+
+### Safety Features
+
+- **Input filtering** — System messages, heartbeats, and duplicates are filtered before capture
+- **FTS5 injection prevention** — Parameterized queries prevent SQL injection
+- **Path traversal protection** — All file paths are sanitized
+- **Temp file cleanup** — Automatic cleanup of temporary files
+- **API timeouts** — Network calls have reasonable timeouts (30s Voyage, 10s local)
+
+### Best Practices
+
+1. **Review before installing** — Inspect `install.sh` and hook files before running
+2. **Backup config** — Backup `~/.openclaw/openclaw.json` before adding hooks
+3. **Don't run as root** — Installation writes to user home directories
+4. **Use containerized envs** — Test in a VM or container first if unsure
+5. **Rotate API keys** — If using cloud embeddings, rotate keys periodically
+6. **Monitor logs** — Check `~/.nima/logs/` for suspicious activity
+
+### Data Locations
+
+```text
+~/.nima/
+├── memory/
+│   ├── graph.sqlite       # SQLite backend (default)
+│   ├── ladybug.lbug       # LadybugDB backend (optional)
+│   ├── embedding_cache.db # Cached embeddings
+│   └── embedding_index.npy# Vector index
+├── affect/
+│   └── affect_state.json  # Current emotional state
+└── logs/                  # Debug logs (if enabled)
+
+~/.openclaw/extensions/
+├── nima-memory/           # Capture hook
+├── nima-recall-live/     # Recall hook
+└── nima-affect/          # Affect hook
+```
+
 **Controls:**
 ```json
 {
