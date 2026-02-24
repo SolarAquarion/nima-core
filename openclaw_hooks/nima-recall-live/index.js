@@ -14,10 +14,16 @@
 import { execFileSync } from "node:child_process";
 import { execPython } from "../utils/async-python.js"; // Async wrapper
 import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdtempSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 
+// ESM __dirname polyfill
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+
 const GRAPH_DB = join(os.homedir(), ".nima", "memory", "graph.sqlite");
+const DEBUG_RECALL = process.env.NIMA_DEBUG_RECALL === "1" || process.env.NIMA_DEBUG_RECALL === "true";
 const LADYBUG_DB = join(os.homedir(), ".nima", "memory", "ladybug.lbug");
 const MAX_RESULTS = 7; // Increased from 3 for richer context
 const QUERY_TIMEOUT = 10000; // 10s max — includes Voyage embedding call
@@ -465,82 +471,49 @@ let _precogInjectCount = 0;
 
 async function getPrecognitions(queryText) {
   try {
-    // Use Python to query precognitions database — now with compact output
-    const pythonScript = `
-import sys, hashlib, json
-sys.path.insert(0, '/Users/lilu/.openclaw/workspace/.venv/lib/python3.11/site-packages')
-sys.path.insert(0, '/Users/lilu/.openclaw/workspace/lilu_core')
-
-from cognition.precognition import inject_precognitions
-try:
-    result = inject_precognitions("${queryText.replace(/"/g, '\\"')}", limit=3)
-    if not result or not result.strip():
-        print("")
-    else:
-        # Parse and compact the predictions
-        lines = [l.strip() for l in result.strip().split("\\n") if l.strip() and "•" in l]
-        compact_parts = []
-        for line in lines:
-            # Extract key phrase and confidence
-            line = line.lstrip("• ").strip()
-            # Try to extract confidence
-            conf = ""
-            if "(" in line and "%" in line:
-                conf_start = line.rfind("(")
-                conf = line[conf_start:].strip()
-                line = line[:conf_start].strip().rstrip("—").strip()
-            # Shorten: take first ~60 chars
-            short = line[:60].strip()
-            if len(line) > 60:
-                short += "…"
-            compact_parts.append(f"{short} {conf}")
-        if compact_parts:
-            # Output as JSON for structured parsing
-            h = hashlib.md5("\\n".join(compact_parts).encode()).hexdigest()[:8]
-            print(json.dumps({"parts": compact_parts, "hash": h}))
-        else:
-            print("")
-except Exception as e:
-    print("")
-`;
+    // Use standalone Python script — no inline code, no query injection
+    const scriptPath = join(__dirname, "query_precognitions.py");
+    if (!existsSync(scriptPath)) {
+      return "";
+    }
     
-    const rawResult = await execPython("python3", ["-c", pythonScript], { timeout: 5000 });
+    // Pass query as argument (execPython uses execFile, not shell)
+    const rawResult = await execPython(scriptPath, [queryText, "--limit", "3"], {
+      timeout: 5000,
+      breakerId: "recall-precog"
+    });
     const trimmed = rawResult.trim();
     if (!trimmed) return "";
     
-    // Parse compact JSON output
+    // Parse JSON output from standalone script
     let parsed;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      // Fallback: old format, return as-is but only on first inject
-      if (_precogInjectCount > 0) return "";
-      _precogInjectCount++;
-      return trimmed;
+      return "";
     }
     
     const { parts, hash } = parsed;
     if (!parts || !parts.length) return "";
     
-    // OPTIMIZATION 1: Dedup — skip if hash matches last injection
+    // Dedup — skip if hash matches last injection
     if (hash === _lastPrecogHash) {
-      return "";  // Same predictions, don't re-inject
-    }
-    
-    // OPTIMIZATION 2: Inject-once — after first inject, only re-inject on change
-    if (_precogInjectCount > 0 && hash === _lastPrecogHash) {
       return "";
     }
     
     _lastPrecogHash = hash;
     _precogInjectCount++;
     
-    // OPTIMIZATION 3: Compact format
+    // Compact format
     const compact = "🔮 " + parts.join(" | ");
-    console.error(`[nima-recall-live] Precog injected (${compact.length} chars, hash=${hash})`);
+    if (DEBUG_RECALL) {
+      console.error(`[nima-recall-live] Precog injected (${compact.length} chars, hash=${hash})`);
+    }
     return compact;
   } catch (e) {
-    console.error(`[nima-recall-live] Precognition query failed: ${e.message}`);
+    if (DEBUG_RECALL) {
+      console.error(`[nima-recall-live] Precognition query failed: ${e.message}`);
+    }
     return "";
   }
 }

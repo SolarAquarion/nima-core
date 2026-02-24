@@ -266,11 +266,10 @@ CATEGORIES = {
 
 def classify(text: str) -> List[str]:
     """Classify prediction text into action categories."""
-    text_lower = text.lower()
     matches = []
     for cat, cfg in CATEGORIES.items():
         for pattern in cfg["patterns"]:
-            if re.search(pattern, text_lower):
+            if re.search(pattern, text, re.IGNORECASE):
                 matches.append(cat)
                 break
     return matches or ["general"]
@@ -278,11 +277,20 @@ def classify(text: str) -> List[str]:
 
 # ─── Actions ─────────────────────────────────────────────────────────────────
 
-def _run(cmd: str, timeout: int = 10) -> str:
-    """Run shell command, return stdout."""
+def _run(cmd: List[str], timeout: int = 10) -> str:
+    """Run command as list of args (no shell=True), return stdout."""
     try:
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r.stdout.strip()[:500]  # Cap output
+    except Exception:
+        return ""
+
+
+def _shell(cmd: str, timeout: int = 10) -> str:
+    """Run a shell pipeline (only for trusted, static commands). Never pass user input."""
+    try:
+        r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip()[:500]
     except Exception:
         return ""
 
@@ -311,15 +319,17 @@ def git_status() -> str:
     results = []
     for repo in repos:
         if (repo / ".git").exists():
-            status = _run(f"cd {repo} && git status --short | head -5")
-            branch = _run(f"cd {repo} && git branch --show-current")
+            status = _run(["git", "-C", str(repo), "status", "--short"], timeout=5)
+            # Limit to 5 lines
+            status = "\n".join(status.split("\n")[:5])
+            branch = _run(["git", "-C", str(repo), "branch", "--show-current"], timeout=5)
             if status or branch:
                 results.append(f"{repo.name}: [{branch}] {status[:100]}")
     return " | ".join(results) if results else "clean"
 
 
 def open_prs() -> str:
-    return _run("gh pr list --limit 3 --json number,title,state --jq '.[] | \"#\\(.number) \\(.title)\"' 2>/dev/null")
+    return _run(["gh", "pr", "list", "--limit", "3", "--json", "number,title", "--jq", '.[] | "#\\(.number) \\(.title)"'], timeout=10)
 
 
 def recall_coding() -> str:
@@ -363,8 +373,8 @@ def load_assets() -> str:
 def check_services() -> str:
     """Quick service health check."""
     checks = {
-        "hive": "curl -s -o /dev/null -w '%{http_code}' http://localhost:7777/health 2>/dev/null",
-        "n8n": "curl -s -o /dev/null -w '%{http_code}' http://localhost:5678 2>/dev/null",
+        "hive": ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://localhost:7777/health"],
+        "n8n": ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://localhost:5678"],
     }
     results = []
     for name, cmd in checks.items():
@@ -395,12 +405,12 @@ def mood_check() -> str:
 
 def ci_status() -> str:
     """Check CI/CD status for recent runs."""
-    return _run("gh run list --limit 3 --json status,conclusion,name --jq '.[] | \"\\(.name): \\(.conclusion // .status)\"' 2>/dev/null")
+    return _run(["gh", "run", "list", "--limit", "3", "--json", "status,conclusion,name", "--jq", '.[] | "\\(.name): \\(.conclusion // .status)"'], timeout=10)
 
 
 def recent_commits() -> str:
     """Get recent commits across active repos."""
-    return _run(f"cd {WORKSPACE} && git log --oneline -5 --format='%h %s' 2>/dev/null")
+    return _run(["git", "-C", str(WORKSPACE), "log", "--oneline", "-5", "--format=%h %s"], timeout=5)
 
 
 def recent_errors() -> str:
@@ -408,8 +418,27 @@ def recent_errors() -> str:
     nima_logs = NIMA_HOME / "logs"
     if not nima_logs.exists():
         return ""
-    results = _run(f"grep -i 'error\\|exception\\|fail' {nima_logs}/*.log 2>/dev/null | tail -3")
-    return results[:300] if results else "no recent errors"
+    # Read log files directly instead of shell grep
+    errors = []
+    for log_file in sorted(nima_logs.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)[:3]:
+        try:
+            # Read only last 4KB to avoid loading huge files
+            size = log_file.stat().st_size
+            with open(log_file, "r") as f:
+                if size > 4096:
+                    f.seek(size - 4096)
+                    f.readline()  # Skip partial line
+                lines = f.readlines()
+            for line in reversed(lines[-50:]):
+                if any(kw in line.lower() for kw in ["error", "exception", "fail"]):
+                    errors.append(line.strip()[:100])
+                    if len(errors) >= 3:
+                        break
+        except Exception:
+            continue
+        if len(errors) >= 3:
+            break
+    return " | ".join(errors) if errors else "no recent errors"
 
 
 def recent_papers() -> str:
@@ -424,7 +453,7 @@ def recent_papers() -> str:
 def check_calendar() -> str:
     """Check upcoming calendar events (if available)."""
     # Try icalBuddy on macOS
-    result = _run("icalBuddy -n -nc -li 3 eventsToday+2 2>/dev/null", timeout=5)
+    result = _run(["icalBuddy", "-n", "-nc", "-li", "3", "eventsToday+2"], timeout=5)
     return result[:300] if result else "no calendar access"
 
 
@@ -452,21 +481,26 @@ def check_docs() -> str:
 
 
 def load_spreadsheets() -> str:
-    """Find recent spreadsheet/data files."""
+    """Find recent spreadsheet/data files (max 2 levels deep)."""
     exts = ["*.csv", "*.xlsx", "*.tsv", "*.json"]
     files = []
     for ext in exts:
-        files.extend(WORKSPACE.glob(f"**/{ext}"))
+        files.extend(WORKSPACE.glob(ext))        # Top level
+        files.extend(WORKSPACE.glob(f"*/{ext}"))  # 1 level deep
+    # Filter out node_modules, .git, etc.
+    files = [f for f in files if not any(skip in str(f) for skip in [".git", "node_modules", ".venv", "__pycache__"])]
     recent = sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:3]
     return " | ".join(p.name for p in recent) if recent else ""
 
 
 def load_design_system() -> str:
-    """Check for design system files."""
+    """Check for design system files (max 2 levels deep)."""
     patterns = ["*design*", "*brand*", "*style*", "*theme*", "*tokens*"]
     files = []
     for p in patterns:
-        files.extend(WORKSPACE.glob(f"**/{p}"))
+        files.extend(WORKSPACE.glob(p))        # Top level
+        files.extend(WORKSPACE.glob(f"*/{p}"))  # 1 level deep
+    files = [f for f in files if not any(skip in str(f) for skip in [".git", "node_modules", ".venv", "__pycache__"])]
     return " | ".join(f.name for f in files[:5]) if files else ""
 
 
