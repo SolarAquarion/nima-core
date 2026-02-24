@@ -24,7 +24,11 @@ from typing import Optional, List, Dict, Any
 try:
     import real_ladybug as lb
 except ImportError:
-    sys.path.insert(0, os.path.expanduser("~/.openclaw/workspace/.venv/lib/python3.13/site-packages"))
+    import glob as _glob
+    _venv_base = os.path.expanduser("~/.openclaw/workspace/.venv/lib")
+    _candidates = sorted(_glob.glob(os.path.join(_venv_base, "python3*/site-packages")), reverse=True)
+    for _candidate in _candidates:
+        sys.path.insert(0, _candidate)
     import real_ladybug as lb
 
 # Config
