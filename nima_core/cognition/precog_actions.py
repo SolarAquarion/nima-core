@@ -38,33 +38,152 @@ PREP_DIR = NIMA_HOME / "precog_prep"
 PRECOG_DB = NIMA_HOME / "memory" / "precognitions.sqlite"
 PREP_TTL = 3600 * 4  # 4 hours before prep goes stale
 WORKSPACE = Path(os.environ.get("OPENCLAW_WORKSPACE", os.path.expanduser("~/.openclaw/workspace")))
+OPENCLAW_CONFIG = Path(os.environ.get("OPENCLAW_CONFIG", os.path.expanduser("~/.openclaw/openclaw.json")))
+
+# ─── Model Tiers (capability-based, not provider-specific) ───────────────────
+#
+# Instead of hardcoding "opus" or "sonnet", we use capability tiers:
+#   - "deep"    = Best available reasoning model (complex research, synthesis)
+#   - "fast"    = Best available speed model (coding sprints, quick tasks)
+#   - "balanced"= Good all-rounder (marketing, general work)
+#   - "vision"  = Model with image understanding
+#   - "default" = Whatever's configured as default
+#
+# The tier resolver reads openclaw.json to find what models are actually
+# available and picks the best match per tier.
+
+MODEL_TIERS = {
+    "deep": {
+        "description": "Complex reasoning, research, synthesis",
+        "prefer_keywords": ["opus", "o1", "o3", "pro", "deep", "large", "think", "r1", "qwq"],
+        "prefer_reasoning": True,
+        "prefer_large_context": True,
+    },
+    "fast": {
+        "description": "Quick tasks, coding sprints, iteration",
+        "prefer_keywords": ["haiku", "flash", "mini", "fast", "nano", "lite", "small"],
+        "prefer_reasoning": False,
+        "prefer_large_context": False,
+    },
+    "balanced": {
+        "description": "Good all-rounder for most tasks",
+        "prefer_keywords": ["sonnet", "gpt-4", "claude", "gemini", "qwen", "glm"],
+        "prefer_reasoning": False,
+        "prefer_large_context": True,
+    },
+    "vision": {
+        "description": "Image understanding needed",
+        "prefer_keywords": ["vision", "vl", "4o", "gemini"],
+        "prefer_input": "image",
+    },
+}
+
+
+def get_available_models() -> List[Dict]:
+    """Read available models from openclaw.json."""
+    if not OPENCLAW_CONFIG.exists():
+        return []
+    try:
+        config = json.loads(OPENCLAW_CONFIG.read_text())
+        models_config = config.get("models", {})
+        providers = models_config.get("providers", {})
+        
+        available = []
+        for provider_name, provider in providers.items():
+            for model in provider.get("models", []):
+                available.append({
+                    "id": f"{provider_name}/{model['id']}",
+                    "name": model.get("name", model["id"]),
+                    "reasoning": model.get("reasoning", False),
+                    "context": model.get("contextWindow", 0),
+                    "input": model.get("input", ["text"]),
+                    "cost_in": model.get("cost", {}).get("input", 0),
+                    "cost_out": model.get("cost", {}).get("output", 0),
+                })
+        return available
+    except Exception:
+        return []
+
+
+def resolve_tier(tier: str) -> Optional[str]:
+    """Resolve a capability tier to the best available model ID."""
+    models = get_available_models()
+    if not models:
+        return None
+    
+    tier_config = MODEL_TIERS.get(tier, MODEL_TIERS["balanced"])
+    keywords = tier_config.get("prefer_keywords", [])
+    want_reasoning = tier_config.get("prefer_reasoning", False)
+    want_large_ctx = tier_config.get("prefer_large_context", False)
+    want_input = tier_config.get("prefer_input", None)
+    
+    # Score each model
+    scored = []
+    for m in models:
+        score = 0
+        mid = m["id"].lower()
+        mname = m["name"].lower()
+        
+        # Keyword match
+        for kw in keywords:
+            if kw.lower() in mid or kw.lower() in mname:
+                score += 10
+                break
+        
+        # Reasoning preference
+        if want_reasoning and m["reasoning"]:
+            score += 5
+        elif not want_reasoning and not m["reasoning"]:
+            score += 2
+        
+        # Context window preference
+        if want_large_ctx and m["context"] >= 128000:
+            score += 3
+        elif not want_large_ctx and m["context"] < 128000:
+            score += 1
+        
+        # Input type requirement
+        if want_input and want_input in m.get("input", []):
+            score += 10
+        elif want_input and want_input not in m.get("input", []):
+            score -= 100  # Disqualify
+        
+        # Cost tiebreaker: prefer cheaper for fast, don't care for deep
+        if tier == "fast" and m["cost_in"] > 0:
+            score -= m["cost_in"] / 10  # Slight penalty for expensive
+        
+        scored.append((score, m["id"]))
+    
+    scored.sort(key=lambda x: -x[0])
+    return scored[0][1] if scored else None
+
 
 # ─── Category Detection ──────────────────────────────────────────────────────
 
 CATEGORIES = {
     "coding": {
         "patterns": [r"coding|sprint|dev|technical|debug|refactor|implement|build|fix|PR|pull request|CI"],
-        "model": "sonnet",
+        "tier": "fast",
         "actions": ["git_status", "open_prs", "recall_coding"],
     },
     "research": {
         "patterns": [r"research|study|deep dive|paper|academic|explore|investigate|analysis"],
-        "model": "opus",
+        "tier": "deep",
         "actions": ["recall_research", "check_topics"],
     },
     "marketing": {
         "patterns": [r"marketing|creative|brand|content|campaign|copy|design|asset|SEO"],
-        "model": "sonnet",
+        "tier": "balanced",
         "actions": ["recall_marketing", "load_assets"],
     },
     "ops": {
         "patterns": [r"deploy|devops|server|infra|docker|CI.?CD|monitor|scale"],
-        "model": "sonnet",
+        "tier": "fast",
         "actions": ["check_services", "recall_ops"],
     },
     "personal": {
         "patterns": [r"family|church|personal|life|feeling|emotion|faith|prayer"],
-        "model": "opus",
+        "tier": "deep",
         "actions": ["recall_personal", "mood_check"],
     },
 }
@@ -246,16 +365,24 @@ def prepare() -> Dict:
     
     # Classify all predictions
     all_categories = set()
-    model_votes = {}
+    tier_votes = {}
     for p in precogs:
         cats = classify(p.get("prediction_text", ""))
         all_categories.update(cats)
         for cat in cats:
-            model = CATEGORIES.get(cat, {}).get("model", "sonnet")
-            model_votes[model] = model_votes.get(model, 0) + 1
+            tier = CATEGORIES.get(cat, {}).get("tier", "balanced")
+            tier_votes[tier] = tier_votes.get(tier, 0) + 1
     
-    # Determine recommended model (most votes)
-    recommended_model = max(model_votes, key=model_votes.get) if model_votes else "sonnet"
+    # Determine winning tier (most votes, "deep" wins ties)
+    if not tier_votes:
+        winning_tier = "balanced"
+    else:
+        max_votes = max(tier_votes.values())
+        tied = [t for t, v in tier_votes.items() if v == max_votes]
+        winning_tier = "deep" if "deep" in tied else tied[0]
+    
+    # Resolve tier to actual available model
+    recommended_model = resolve_tier(winning_tier) or "default"
     
     # Collect unique actions
     actions_to_run = set()
@@ -275,10 +402,19 @@ def prepare() -> Dict:
                 results[action_name] = f"error: {e}"
     
     # Save prep cache
+    # Resolve all tiers for reference
+    all_resolved = {}
+    for tier_name in MODEL_TIERS:
+        resolved = resolve_tier(tier_name)
+        if resolved:
+            all_resolved[tier_name] = resolved
+    
     prep = {
         "timestamp": int(time.time()),
         "categories": list(all_categories),
+        "winning_tier": winning_tier,
         "recommended_model": recommended_model,
+        "available_tiers": all_resolved,
         "mood": mood_check(),
         "actions": results,
         "precog_count": len(precogs),
@@ -307,7 +443,11 @@ def get_prep_context() -> Optional[str]:
         return None  # Stale
     
     # Build compact context
-    parts = [f"🔮 Prep: {','.join(prep['categories'])} | model→{prep['recommended_model']} | {prep['mood']}"]
+    tier = prep.get('winning_tier', '?')
+    model = prep.get('recommended_model', 'default')
+    # Show short model name (strip provider prefix)
+    short_model = model.split("/")[-1] if "/" in model else model
+    parts = [f"🔮 Prep: {','.join(prep['categories'])} | {tier}→{short_model} | {prep['mood']}"]
     
     for action, result in prep.get("actions", {}).items():
         if result and result != "clean" and result != "error":
@@ -329,10 +469,14 @@ def status() -> str:
     lines = [
         f"📋 Precognitive Prep (cached {age_min:.0f}m ago)",
         f"   Categories: {', '.join(prep.get('categories', []))}",
-        f"   Model: {prep.get('recommended_model', '?')}",
+        f"   Tier: {prep.get('winning_tier', '?')} → {prep.get('recommended_model', '?')}",
         f"   Mood: {prep.get('mood', '?')}",
         f"   Actions: {len(prep.get('actions', {}))} completed",
     ]
+    
+    # Show all available tier mappings
+    for tier, model in prep.get("available_tiers", {}).items():
+        lines.append(f"   🎯 {tier}: {model}")
     
     for action, result in prep.get("actions", {}).items():
         short = (result or "")[:80].replace("\n", " ")
