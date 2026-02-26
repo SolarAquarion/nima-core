@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import path from "node:path";
 const execFileAsync = promisify(execFile);
 
 // =============================================================================
