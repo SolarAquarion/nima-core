@@ -205,8 +205,9 @@ echo "⚙️  OpenClaw Config"
 
 CONFIG="$HOME/.openclaw/openclaw.json"
 if [ -f "$CONFIG" ]; then
-    python3 -c "
+    HOOK_ISSUES=$(python3 -c "
 import json
+count = 0
 with open('$CONFIG') as f:
     cfg = json.load(f)
 plugins = cfg.get('plugins', {}).get('entries', {})
@@ -216,10 +217,19 @@ for h in hooks:
         enabled = plugins[h].get('enabled', True)
         status = '✅' if enabled else '⚠️  disabled'
         print(f'   {status} {h} in config')
+        if not enabled:
+            count += 1
     else:
         print(f'   ❌ {h} NOT in config')
         print(f'      FIX: Add to plugins.entries in openclaw.json')
-" 2>/dev/null || echo "   ⚠️  Could not parse config"
+        count += 1
+print(f'HOOK_ISSUE_COUNT={count}')
+" 2>/dev/null || echo "   ⚠️  Could not parse config")
+    HOOK_COUNT=$(echo "$HOOK_ISSUES" | grep -o 'HOOK_ISSUE_COUNT=[0-9]*' | cut -d= -f2)
+    echo "$HOOK_ISSUES" | grep -v 'HOOK_ISSUE_COUNT='
+    if [ -n "$HOOK_COUNT" ] && [ "$HOOK_COUNT" -gt 0 ] 2>/dev/null; then
+        ISSUES=$((ISSUES + HOOK_COUNT))
+    fi
 else
     echo "   ❌ Config not found at $CONFIG"
     ISSUES=$((ISSUES + 1))

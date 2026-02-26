@@ -611,7 +611,7 @@ Distills old input/output turns into semantic gists to reduce memory bloat.
 
 ```python
 # From memory_pruner.py
-def run_pruner(min_age_days=7, dry_run=False):
+def run_pruner(min_age_days=7, dry_run=True):
     """Run memory pruning cycle."""
     candidates = get_candidates(min_age_days=min_age_days)
     sessions = group_by_session(candidates, gap_hours=4)

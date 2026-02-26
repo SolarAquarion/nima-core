@@ -73,9 +73,12 @@ def _extract_keywords(text: str, top_n: int = 5) -> List[str]:
 
 
 def _escape(s: str) -> str:
-    """Escape single quotes for Kuzu Cypher string literals.
+    """Escape strings for Kuzu Cypher string literals.
     
-    Note: Backslashes must be escaped first, then quotes.
+    LadybugDB (Kùzu) does NOT support parameterized Cypher queries,
+    so string escaping is the only defense against injection.
+    Backslashes must be escaped first, then quotes, to avoid
+    double-escaping (e.g. \\' becoming \\\\' instead of \\').
     """
     return s.replace("\\", "\\\\").replace("'", "\\'")
 
@@ -133,7 +136,10 @@ class HiveMind:
             try:
                 db = lb.Database(self.db_path)
                 conn = lb.Connection(db)
-                conn.execute("LOAD VECTOR")
+                try:
+                    conn.execute("LOAD VECTOR")
+                except Exception:
+                    pass  # LOAD VECTOR may not be available in all versions
 
                 # Strategy: per-keyword scans (no OR support in all LadybugDB versions)
                 for kw in keywords[:3]:
