@@ -119,6 +119,80 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
             VALUES ('delete', OLD.id, OLD.text, OLD.summary, OLD.who, OLD.layer);
         END;
 
+        -- Dream consolidation: insights
+        CREATE TABLE IF NOT EXISTS nima_insights (
+            id TEXT PRIMARY KEY,
+            type TEXT NOT NULL,
+            content TEXT NOT NULL,
+            confidence REAL DEFAULT 0.5,
+            sources TEXT DEFAULT '[]',
+            domains TEXT DEFAULT '[]',
+            timestamp TEXT NOT NULL,
+            importance REAL DEFAULT 0.5,
+            bot_name TEXT DEFAULT '',
+            validated INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        -- Dream consolidation: patterns
+        CREATE TABLE IF NOT EXISTS nima_patterns (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            occurrences INTEGER DEFAULT 1,
+            domains TEXT DEFAULT '[]',
+            examples TEXT DEFAULT '[]',
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL,
+            strength REAL DEFAULT 0.5,
+            bot_name TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        -- Dream consolidation: run history
+        CREATE TABLE IF NOT EXISTS nima_dream_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT NOT NULL,
+            hours REAL DEFAULT 24,
+            memories_processed INTEGER DEFAULT 0,
+            patterns_found INTEGER DEFAULT 0,
+            insights_generated INTEGER DEFAULT 0,
+            top_domains TEXT DEFAULT '[]',
+            dominant_emotion TEXT DEFAULT '',
+            narrative TEXT DEFAULT '',
+            bot_name TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        -- Memory pruner: suppressed memories
+        CREATE TABLE IF NOT EXISTS nima_suppressed_memories (
+            memory_id TEXT PRIMARY KEY,
+            suppressed_at TEXT DEFAULT '',
+            reason TEXT DEFAULT 'distilled',
+            distillate TEXT DEFAULT '',
+            expires TEXT DEFAULT ''
+        );
+
+        -- Memory pruner: run history
+        CREATE TABLE IF NOT EXISTS nima_pruner_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            suppressed INTEGER DEFAULT 0,
+            distilled INTEGER DEFAULT 0,
+            total_registry_size INTEGER DEFAULT 0,
+            bot_name TEXT DEFAULT ''
+        );
+
+        -- Lucid moments
+        CREATE TABLE IF NOT EXISTS nima_lucid_moments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            memory_id INTEGER,
+            surfaced_at TEXT DEFAULT '',
+            bot_name TEXT DEFAULT ''
+        );
+
         -- Indexes for performance
         CREATE INDEX IF NOT EXISTS idx_nodes_timestamp ON memory_nodes(timestamp);
         CREATE INDEX IF NOT EXISTS idx_nodes_layer ON memory_nodes(layer);
@@ -131,6 +205,11 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
         CREATE INDEX IF NOT EXISTS idx_edges_relation ON memory_edges(relation);
         CREATE INDEX IF NOT EXISTS idx_turns_timestamp ON memory_turns(timestamp);
         CREATE INDEX IF NOT EXISTS idx_turns_turn_id ON memory_turns(turn_id);
+        CREATE INDEX IF NOT EXISTS idx_insights_type ON nima_insights(type);
+        CREATE INDEX IF NOT EXISTS idx_insights_timestamp ON nima_insights(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_patterns_strength ON nima_patterns(strength);
+        CREATE INDEX IF NOT EXISTS idx_suppressed_node ON nima_suppressed_memories(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_lucid_surfaced ON nima_lucid_moments(surfaced_at);
     """)
     
         conn.commit()
