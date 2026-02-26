@@ -25,13 +25,6 @@ from .dream_consolidation import (
     Insight, Pattern, DreamSession, blend_dream_vector,
 )
 
-# Dream DB sync (dual-database persistence)
-try:
-    from .dream_db_sync import sync_all, sync_pruner_to_ladybug
-    __all__.extend(["sync_all", "sync_pruner_to_ladybug"])
-except ImportError:
-    pass
-
 __all__ = [
     "DynamicAffectSystem",
     "AffectVector",
@@ -67,6 +60,14 @@ __all__ = [
     "DreamSession",
     "blend_dream_vector",
 ]
+
+# Dream DB sync (dual-database persistence)
+try:
+    from .dream_db_sync import sync_all, sync_pruner_to_ladybug
+    __all__.extend(["sync_all", "sync_pruner_to_ladybug"])
+except ImportError:
+    pass
+
 # Memory pruner (optional - may fail if ladybug not available)
 try:
     from .memory_pruner import run_pruner, status as pruner_status
