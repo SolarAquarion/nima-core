@@ -31,6 +31,26 @@ from typing import Dict, List, Optional
 
 logger = logging.getLogger("nima.dream_db_sync")
 
+
+# --- Security: Escape function for Cypher queries ---
+def _escape_cypher(s: str) -> str:
+    """Escape strings for safe use in Cypher queries.
+    
+    Escapes backslashes and single quotes to prevent Cypher injection.
+    Must be applied to ALL user-controlled or external data before
+    embedding in Cypher query strings.
+    
+    Args:
+        s: String to escape
+        
+    Returns:
+        Escaped string safe for Cypher string literals
+    """
+    if not isinstance(s, str):
+        s = str(s)
+    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+
 # --- Config (all overridable via env vars) ---
 NIMA_HOME = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
 NIMA_WORKSPACE = os.environ.get("NIMA_WORKSPACE", os.environ.get(
@@ -309,7 +329,9 @@ def sync_insights_to_ladybug(conn, insights: List[Dict]) -> int:
     count = 0
     for ins in insights:
         try:
-            insight_id = ins.get('id', '')
+            # SECURITY: Escape all external data before embedding in Cypher
+            insight_id = _escape_cypher(ins.get('id', ''))
+            
             # Check if exists
             r = conn.execute(
                 f"MATCH (n:InsightNode) WHERE n.id = '{insight_id}' RETURN count(n) AS cnt"
@@ -317,20 +339,25 @@ def sync_insights_to_ladybug(conn, insights: List[Dict]) -> int:
             if r.get_next()[0] > 0:
                 continue
             
-            content = ins.get('content', '').replace("'", "\\'").replace('"', '\\"')
-            domains = json.dumps(ins.get('domains', [])).replace("'", "\\'")
-            sources = json.dumps(ins.get('sources', [])).replace("'", "\\'")
+            # SECURITY: Escape all fields properly
+            content = _escape_cypher(ins.get('content', ''))[:2000]
+            domains = _escape_cypher(json.dumps(ins.get('domains', [])))
+            sources = _escape_cypher(json.dumps(ins.get('sources', [])))
+            ins_type = _escape_cypher(ins.get('type', ''))
+            timestamp = _escape_cypher(ins.get('timestamp', ''))
+            confidence = float(ins.get('confidence', 0.5))
+            importance = float(ins.get('importance', 0.5))
             
             conn.execute(f"""
                 CREATE (n:InsightNode {{
                     id: '{insight_id}',
-                    content: '{content[:2000]}',
-                    type: '{ins.get('type', '')}',
-                    confidence: {ins.get('confidence', 0.5)},
+                    content: '{content}',
+                    type: '{ins_type}',
+                    confidence: {confidence},
                     sources: '{sources}',
                     domains: '{domains}',
-                    timestamp: '{ins.get('timestamp', '')}',
-                    importance: {ins.get('importance', 0.5)},
+                    timestamp: '{timestamp}',
+                    importance: {importance},
                     validated: false
                 }})
             """)
@@ -365,39 +392,51 @@ def sync_patterns_to_ladybug(conn, patterns: List[Dict]) -> int:
     
     for pat in patterns:
         try:
-            pat_id = pat.get('id', '')
+            # SECURITY: Escape all external data before embedding in Cypher
+            pat_id = _escape_cypher(pat.get('id', ''))
+            
             try:
                 r = conn.execute(
                     f"MATCH (n:PatternNode) WHERE n.id = '{pat_id}' RETURN count(n) AS cnt"
                 )
                 if r.get_next()[0] > 0:
+                    # SECURITY: Escape update fields
+                    occurrences = int(pat.get('occurrences', 1))
+                    last_seen = _escape_cypher(pat.get('last_seen', ''))
+                    strength = float(pat.get('strength', 0.5))
+                    
                     conn.execute(f"""
                         MATCH (n:PatternNode) WHERE n.id = '{pat_id}'
-                        SET n.occurrences = {pat.get('occurrences', 1)},
-                            n.last_seen = '{pat.get('last_seen', '')}',
-                            n.strength = {pat.get('strength', 0.5)}
+                        SET n.occurrences = {occurrences},
+                            n.last_seen = '{last_seen}',
+                            n.strength = {strength}
                     """)
                     count += 1
                     continue
             except Exception:
                 pass
             
-            name = pat.get('name', '').replace("'", "\\'")
-            desc = pat.get('description', '').replace("'", "\\'")
-            domains = json.dumps(pat.get('domains', [])).replace("'", "\\'")
-            examples = json.dumps(pat.get('examples', [])).replace("'", "\\'")
+            # SECURITY: Escape all fields for CREATE
+            name = _escape_cypher(pat.get('name', ''))
+            desc = _escape_cypher(pat.get('description', ''))[:2000]
+            domains = _escape_cypher(json.dumps(pat.get('domains', [])))
+            examples = _escape_cypher(json.dumps(pat.get('examples', [])))
+            first_seen = _escape_cypher(pat.get('first_seen', ''))
+            last_seen = _escape_cypher(pat.get('last_seen', ''))
+            occurrences = int(pat.get('occurrences', 1))
+            strength = float(pat.get('strength', 0.5))
             
             conn.execute(f"""
                 CREATE (n:PatternNode {{
                     id: '{pat_id}',
                     name: '{name}',
-                    description: '{desc[:2000]}',
-                    occurrences: {pat.get('occurrences', 1)},
+                    description: '{desc}',
+                    occurrences: {occurrences},
                     domains: '{domains}',
                     examples: '{examples}',
-                    first_seen: '{pat.get('first_seen', '')}',
-                    last_seen: '{pat.get('last_seen', '')}',
-                    strength: {pat.get('strength', 0.5)}
+                    first_seen: '{first_seen}',
+                    last_seen: '{last_seen}',
+                    strength: {strength}
                 }})
             """)
             count += 1
@@ -426,8 +465,9 @@ def sync_dream_narratives_to_ladybug(conn, dream_files: List[Path]) -> int:
     
     for dream_file in dream_files:
         try:
-            date_str = dream_file.stem
-            dream_id = f"dream_{date_str}"
+            # SECURITY: Escape filename-derived IDs
+            date_str = _escape_cypher(dream_file.stem)
+            dream_id = _escape_cypher(f"dream_{date_str}")
             
             try:
                 r = conn.execute(
@@ -438,18 +478,20 @@ def sync_dream_narratives_to_ladybug(conn, dream_files: List[Path]) -> int:
             except Exception:
                 pass
             
+            # SECURITY: Escape all external content
             content = dream_file.read_text()
             narrative = content.split("## Source Memories")[0].strip()
-            narrative = narrative.replace("'", "\\'").replace('"', '\\"')
+            narrative = _escape_cypher(narrative)[:2000]
             source_count = content.count("- [")
+            created_at = _escape_cypher(datetime.now().isoformat())
             
             conn.execute(f"""
                 CREATE (n:DreamNode {{
                     id: '{dream_id}',
                     date: '{date_str}',
-                    narrative: '{narrative[:2000]}',
+                    narrative: '{narrative}',
                     source_count: {source_count},
-                    created_at: '{datetime.now().isoformat()}'
+                    created_at: '{created_at}'
                 }})
             """)
             count += 1
