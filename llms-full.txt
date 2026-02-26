@@ -1,0 +1,2468 @@
+# NIMA Core Documentation (Full)
+
+> Neuro-Inspired Memory Architecture — Complete system documentation for AI consumption
+> Generated: 2026-02-26
+> Repository: https://github.com/lilubot/nima-core
+> 
+> NIMA is a 6-layer cognitive architecture for AI agents providing persistent memory,
+> emotional processing, dream consolidation, and consciousness measurement.
+> Layers: Affective Core → Binding → Consolidation → Episodic → Semantic → Metacognitive
+
+---
+
+# SECTION 1: NIMA-CORE PACKAGE DOCUMENTATION
+
+<document path="nima-core/README.md">
+# NIMA Core
+
+**Neuro-Inspired Memory Architecture** — A cognitive architecture for AI agents with persistent memory, emotional intelligence, and consciousness-inspired processing.
+
+## Installation
+
+```bash
+pip install nima-core
+```
+
+Or install from source:
+
+```bash
+git clone https://github.com/lilubot/nima-core
+cd nima-core
+pip install -e .
+```
+
+## Quick Start
+
+```python
+from nima_core import NimaCore
+
+# Initialize with your agent's identity
+nima = NimaCore(name="MyAgent")
+
+# Capture important memories
+nima.capture(
+    who="user",
+    what="Said they prefer concise responses",
+    importance=0.8
+)
+
+# Synthesize insights (max 280 chars)
+nima.synthesize(
+    "User values brevity over detail",
+    domain="preferences",
+    sparked_by="user"
+)
+
+# Recall relevant context
+results = nima.recall("what does the user prefer", top_k=5)
+```
+
+## Architecture
+
+NIMA implements a 6-layer cognitive architecture inspired by neuroscience:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Layer 6: METACOGNITIVE                                     │
+│  Self-monitoring, consciousness measurement (Φ), reflection │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 5: SEMANTIC                                          │
+│  Concepts, schemas, long-term knowledge                     │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 4: EPISODIC                                          │
+│  Event memory, temporal sequences, autobiographical         │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 3: CONSOLIDATION                                     │
+│  Dream processing, pattern extraction, schema learning      │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 2: BINDING                                           │
+│  Multi-modal integration, feature binding                   │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 1: AFFECTIVE CORE                                    │
+│  Panksepp 7 affects, emotional processing, valence          │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## Core Features
+
+### 🧠 Memory Systems
+- **VSA (Vector Symbolic Architecture)**: 10K-dimensional holographic memory
+- **LadybugDB**: Graph database for relationships and temporal queries
+- **SQLite**: Embedded semantic search with Voyage embeddings
+- **FAISS**: O(log N) nearest neighbor search for scale
+
+### 🎭 Affective Intelligence
+- **Panksepp 7 Affects**: SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY
+- **Dynamic Affect System**: Real-time emotion detection and state management
+- **Personality Archetypes**: Guardian, Explorer, Sage, Nurturer, etc.
+- **Response Modulation**: Affect influences agent tone and behavior
+
+### 🌙 Dream Consolidation
+- **Pattern Mining**: Discover recurring themes across memories
+- **Schema Extraction**: Bayesian learning of abstract concepts
+- **Insight Generation**: Cross-domain creative connections
+- **Precognition**: Pattern-based predictions
+
+### 📊 Consciousness Metrics
+- **Φ (Phi) Estimation**: Information integration measurement
+- **Global Workspace**: Attention and broadcast mechanisms
+- **Lucid Moments**: High-integration awareness events
+
+## Configuration
+
+### Environment Variables
+
+```bash
+# Required
+export VOYAGE_API_KEY="your-voyage-api-key"
+
+# Optional
+export NIMA_HOME="~/.nima"              # Data directory
+export NIMA_IDENTITY_NAME="agent"       # Agent name
+export LILU_MAX_INSIGHTS="1000"         # Insight limit
+export LILU_MAX_PATTERNS="500"          # Pattern limit
+```
+
+### Personality Baselines
+
+Configure agent personality via archetype:
+
+```python
+nima = NimaCore(
+    name="MyGuardian",
+    baseline="guardian"  # High CARE, alert FEAR
+)
+```
+
+Available archetypes:
+- `guardian`: Protective, alert, caring
+- `explorer`: Curious, adventurous
+- `sage`: Wisdom-seeking, balanced
+- `nurturer`: Maximum care, gentle
+- `trickster`: Playful, mischievous
+- `stoic`: Calm, measured
+- `empath`: Deep feeling, high care
+
+## OpenClaw Integration
+
+NIMA provides OpenClaw plugins for automatic memory:
+
+```bash
+# In openclaw.json
+{
+  "plugins": ["nima-memory", "nima-affect", "nima-recall-live"]
+}
+```
+
+Hooks:
+- `nima-memory`: Captures all conversations to memory graph
+- `nima-affect`: Real-time emotion detection and state injection
+- `nima-recall-live`: Lazy recall for relevant context
+
+## Storage Architecture
+
+```
+~/.nima/
+├── memory/
+│   ├── ladybug.lbug          # LadybugDB graph database
+│   ├── graph.sqlite          # SQLite with embeddings
+│   └── embedding_index.npy   # Pre-computed FAISS index
+├── affect/
+│   └── affect_state_*.json   # Emotional state files
+├── dreams/
+│   ├── insights.json         # Generated insights
+│   ├── patterns.json         # Discovered patterns
+│   └── *.md                  # Dream narratives
+└── schemas/
+    └── *.pt                  # Extracted schemas
+```
+
+## Development
+
+### Running Tests
+
+```bash
+pytest tests/
+```
+
+### Code Quality
+
+```bash
+ruff check nima_core/
+mypy nima_core/
+```
+
+## License
+
+MIT License - See LICENSE file
+
+## Credits
+
+**Author:** Lilu  
+**Human:** David Dorta  
+**Architecture:** Inspired by neuroscience and consciousness studies  
+
+---
+
+*"Memory is not a filing cabinet. It's a living process that shapes who we become."*
+</document>
+
+<document path="nima-core/SKILL.md">
+# NIMA Core Skill
+
+**Give any AI agent persistent memory, emotional intelligence, and dream consolidation.**
+
+## When to Use This Skill
+
+Use NIMA Core when you need to:
+- Give an agent memory that persists across sessions
+- Add emotional awareness to agent responses
+- Enable dream-like consolidation of experiences
+- Build agents with personality and continuity
+
+## Quick Setup
+
+```bash
+pip install nima-core
+```
+
+## Core Concepts
+
+### Memory Capture
+```python
+from nima_core import NimaCore
+
+nima = NimaCore(name="Agent")
+
+# Capture important information
+nima.capture(
+    who="user",
+    what="Prefers morning meetings",
+    importance=0.7
+)
+```
+
+### Recall
+```python
+# Semantic search across all memories
+results = nima.recall("meeting preferences", top_k=5)
+for r in results:
+    print(f"[{r['score']:.2f}] {r['summary']}")
+```
+
+### Synthesis (Insights)
+```python
+# Capture insights (max 280 chars - like a tweet)
+nima.synthesize(
+    "User is a morning person - schedule accordingly",
+    domain="scheduling",
+    sparked_by="user"
+)
+```
+
+## Affect System
+
+NIMA tracks 7 primary affects (Panksepp):
+
+| Affect | Description | Example Triggers |
+|--------|-------------|------------------|
+| SEEKING | Curiosity, exploration | Questions, learning |
+| RAGE | Anger, frustration | Obstacles, violations |
+| FEAR | Anxiety, caution | Threats, uncertainty |
+| LUST | Desire, passion | Goals, attractions |
+| CARE | Nurturing, love | Relationships, helping |
+| PANIC | Distress, grief | Loss, separation |
+| PLAY | Joy, humor | Fun, bonding |
+
+### Using Affect
+
+```python
+# Get current emotional state
+affect = nima.get_affect()
+print(f"Dominant: {affect.dominant()}")  # ("CARE", 0.7)
+
+# Process emotional input
+nima.process_emotions([
+    {"emotion": "joy", "intensity": 0.8},
+    {"emotion": "excitement", "intensity": 0.6}
+])
+```
+
+## Dream Consolidation
+
+Run dream consolidation to extract patterns:
+
+```python
+# Run dream cycle (typically at night)
+result = nima.dream(hours=24, verbose=True)
+print(f"Insights: {result['insights']}")
+print(f"Patterns: {result['patterns']}")
+```
+
+## OpenClaw Plugins
+
+### nima-memory
+Automatically captures all conversations:
+```json
+{
+  "name": "nima-memory",
+  "hooks": ["message_received", "agent_end"]
+}
+```
+
+### nima-affect
+Injects emotional context into agent prompts:
+```json
+{
+  "name": "nima-affect",
+  "hooks": ["message_received", "before_agent_start"]
+}
+```
+
+## Best Practices
+
+1. **Capture deliberately** - Not everything needs to be remembered
+2. **Use importance scores** - High importance (0.8+) for critical info
+3. **Synthesize insights** - 280 char limit forces clarity
+4. **Run dreams regularly** - Nightly consolidation is ideal
+5. **Configure baseline** - Match agent personality to archetype
+
+## Troubleshooting
+
+### No memories found
+- Check `VOYAGE_API_KEY` is set
+- Verify database paths exist
+- Run `nima_core health`
+
+### Slow recall
+- Build FAISS index: `python -m nima_core.embeddings build-index`
+- Check embedding cache stats
+
+### Affect not updating
+- Verify emotion detection is working
+- Check affect state file permissions
+- Run `python -m nima_core.cognition.dynamic_affect status`
+</document>
+
+<document path="nima-core/setup.py">
+#!/usr/bin/env python3
+from setuptools import setup, find_packages
+from pathlib import Path
+
+this_dir = Path(__file__).parent
+
+long_description = (this_dir / "README.md").read_text(encoding="utf-8")
+
+setup(
+    name="nima-core",
+    version="0.4.1",
+    description="Neuro-Inspired Memory Architecture for AI agents",
+    long_description=long_description,
+    long_description_content_type="text/markdown",
+    author="Lilu",
+    author_email="lilu@we-crafted.com",
+    url="https://github.com/lilubot/nima-core",
+    packages=find_packages(exclude=["tests", "tests.*"]),
+    python_requires=">=3.10",
+    install_requires=[
+        "numpy>=1.24.0",
+        "torch>=2.0.0",
+        "sentence-transformers>=2.2.0",
+    ],
+    extras_require={
+        "full": [
+            "voyageai>=0.2.0",
+            "faiss-cpu>=1.7.0",
+        ],
+        "dev": [
+            "pytest>=7.0.0",
+            "ruff>=0.1.0",
+            "mypy>=1.0.0",
+        ],
+    },
+    entry_points={
+        "console_scripts": [
+            "nima-core=nima_core:main",
+        ],
+    },
+    classifiers=[
+        "Development Status :: 4 - Beta",
+        "Intended Audience :: Developers",
+        "License :: OSI Approved :: MIT License",
+        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    ],
+    keywords="memory ai agents cognitive-architecture nima vsa embeddings",
+)
+</document>
+
+<document path="nima-core/requirements.txt">
+numpy>=1.24.0
+torch>=2.0.0
+sentence-transformers>=2.2.0
+voyageai>=0.2.0
+</document>
+
+---
+
+# SECTION 2: NIMA-CORE PYTHON MODULES
+
+<document path="nima-core/nima_core/__init__.py">
+"""
+NIMA Core — Neuro-Inspired Memory Architecture
+===============================================
+
+A cognitive architecture for AI agents with:
+- Persistent episodic memory (VSA + LadybugDB)
+- Emotional intelligence (Panksepp 7 affects)
+- Dream consolidation (pattern extraction, schema learning)
+- Consciousness metrics (Φ estimation)
+
+Quick Start:
+    from nima_core import NimaCore
+    
+    nima = NimaCore(name="MyAgent")
+    nima.capture(who="user", what="Important fact", importance=0.8)
+    results = nima.recall("relevant query", top_k=5)
+
+Author: Lilu
+Version: 0.4.1
+"""
+
+__version__ = "0.4.1"
+__author__ = "Lilu"
+
+import logging
+import os
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Any, Union
+import numpy as np
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
+logger = logging.getLogger("nima_core")
+
+# Default paths
+NIMA_HOME = Path(os.environ.get("NIMA_HOME", Path.home() / ".nima"))
+
+
+class NimaCore:
+    """
+    Main entry point for NIMA cognitive architecture.
+    
+    Provides a unified API for:
+    - Memory capture and recall
+    - Affect tracking and processing
+    - Dream consolidation
+    - Status and health monitoring
+    
+    Args:
+        name: Identity name for this agent instance
+        baseline: Affect baseline (archetype name or 7D vector)
+        data_dir: Override default data directory
+        auto_init: Initialize subsystems immediately (default True)
+    """
+    
+    def __init__(
+        self,
+        name: str = "agent",
+        baseline: Union[str, List[float], np.ndarray, None] = None,
+        data_dir: Optional[Path] = None,
+        auto_init: bool = True,
+    ):
+        self.name = name
+        self.data_dir = Path(data_dir) if data_dir else NIMA_HOME
+        self._baseline = baseline
+        
+        # Lazy-loaded subsystems
+        self._affect_system = None
+        self._memory_capture = None
+        self._dream_engine = None
+        self._recall_system = None
+        
+        if auto_init:
+            self._ensure_directories()
+    
+    def _ensure_directories(self):
+        """Create required directories."""
+        dirs = [
+            self.data_dir,
+            self.data_dir / "memory",
+            self.data_dir / "affect",
+            self.data_dir / "dreams",
+            self.data_dir / "schemas",
+        ]
+        for d in dirs:
+            d.mkdir(parents=True, exist_ok=True)
+    
+    @property
+    def affect(self):
+        """Get the dynamic affect system (lazy-loaded)."""
+        if self._affect_system is None:
+            try:
+                from .cognition.dynamic_affect import DynamicAffectSystem
+                self._affect_system = DynamicAffectSystem(
+                    data_dir=self.data_dir / "affect",
+                    baseline=self._baseline,
+                    identity_name=self.name,
+                )
+            except ImportError:
+                logger.warning("Dynamic affect system not available")
+                return None
+        return self._affect_system
+    
+    def capture(
+        self,
+        who: str,
+        what: str,
+        importance: float = 0.5,
+        memory_type: str = "conversation",
+        emotions: Optional[List[str]] = None,
+        themes: Optional[List[str]] = None,
+        **kwargs
+    ) -> Dict[str, Any]:
+        """
+        Capture a memory to persistent storage.
+        
+        Writes to multiple backends:
+        - VSA store (latest.pt)
+        - LadybugDB (graph relationships)
+        - SQLite (semantic search with embeddings)
+        - Git (version control)
+        
+        Args:
+            who: Who was involved (person/system name)
+            what: What happened (the memory content)
+            importance: Importance score 0-1 (default 0.5)
+            memory_type: Type classification (conversation, insight, etc.)
+            emotions: List of detected emotions
+            themes: List of topic tags
+            **kwargs: Additional metadata
+            
+        Returns:
+            Dict with capture result and metadata
+        """
+        # Import capture system
+        try:
+            # Try relative import first
+            from .cli.capture import MemoryCapture
+            if self._memory_capture is None:
+                self._memory_capture = MemoryCapture()
+        except ImportError:
+            # Fallback to lilu_core path
+            import sys
+            sys.path.insert(0, str(Path(__file__).parent.parent.parent / "lilu_core"))
+            from cli.capture import MemoryCapture
+            if self._memory_capture is None:
+                self._memory_capture = MemoryCapture()
+        
+        return self._memory_capture.capture(
+            who=who,
+            what=what,
+            importance=importance,
+            memory_type=memory_type,
+            emotions=emotions,
+            themes=themes,
+            **kwargs
+        )
+    
+    def synthesize(
+        self,
+        insight: str,
+        domain: str = "general",
+        sparked_by: str = "self",
+        importance: float = 0.85,
+    ) -> Dict[str, Any]:
+        """
+        Capture a synthesized insight (max 280 chars).
+        
+        Use this for:
+        - Cross-domain connections
+        - Breakthrough realizations
+        - Condensed learnings
+        
+        Args:
+            insight: The insight text (max 280 chars)
+            domain: Knowledge domain
+            sparked_by: Who/what triggered this insight
+            importance: Importance score (default 0.85 - insights are important)
+            
+        Returns:
+            Dict with capture result
+        """
+        # Enforce 280 char limit
+        if len(insight) > 280:
+            logger.warning(f"Insight truncated from {len(insight)} to 280 chars")
+            insight = insight[:280]
+        
+        return self.capture(
+            who="Lilu",
+            what=f"Insight ({domain}): {insight}",
+            importance=importance,
+            memory_type="insight",
+            themes=[domain, f"sparked_by_{sparked_by}"],
+        )
+    
+    def recall(
+        self,
+        query: str,
+        top_k: int = 7,
+        use_embedding: bool = True,
+        current_affect: Optional[Dict[str, float]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Search memories by semantic similarity.
+        
+        Uses hybrid search:
+        - FTS5 for keyword matching
+        - Voyage embeddings for semantic similarity
+        - FAISS for O(log N) nearest neighbor
+        - Affect resonance for emotional relevance
+        
+        Args:
+            query: Search query text
+            top_k: Number of results to return
+            use_embedding: Use semantic search (default True)
+            current_affect: Current affect state for resonance scoring
+            
+        Returns:
+            List of memory dicts with scores
+        """
+        try:
+            # Try nima-core path first
+            from .hooks.lazy_recall import lazy_recall
+        except ImportError:
+            # Fallback to lilu_core
+            import sys
+            sys.path.insert(0, str(Path(__file__).parent.parent.parent / "lilu_core"))
+            from cli.quick_recall import quick_recall as lazy_recall
+        
+        # Get current affect if not provided
+        if current_affect is None and self.affect:
+            current_affect = self.affect.current.to_dict().get("named", {})
+        
+        result = lazy_recall(
+            query_text=query,
+            max_results=top_k,
+            use_embedding=use_embedding,
+            current_affect=current_affect,
+        )
+        
+        return result.get("memories", [])
+    
+    def get_affect(self):
+        """Get current affect state."""
+        if self.affect:
+            return self.affect.current
+        return None
+    
+    def process_emotions(self, emotions: List[Dict]) -> Any:
+        """
+        Process detected emotions and update affect state.
+        
+        Args:
+            emotions: List of {"emotion": str, "intensity": float}
+            
+        Returns:
+            Updated affect vector
+        """
+        if self.affect:
+            return self.affect.process_emotions(emotions)
+        return None
+    
+    def dream(
+        self,
+        hours: int = 24,
+        verbose: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Run dream consolidation cycle.
+        
+        Performs:
+        - Memory replay and strengthening
+        - Pattern detection
+        - Schema extraction
+        - Insight generation
+        - Memory pruning
+        
+        Args:
+            hours: Time window to process (default 24)
+            verbose: Print progress
+            
+        Returns:
+            Dict with consolidation results
+        """
+        try:
+            from .dream_consolidation import DreamEngine
+            if self._dream_engine is None:
+                self._dream_engine = DreamEngine()
+        except ImportError:
+            import sys
+            sys.path.insert(0, str(Path(__file__).parent.parent.parent / "lilu_core"))
+            from cognition.dream_engine import DreamEngine
+            if self._dream_engine is None:
+                self._dream_engine = DreamEngine()
+        
+        return self._dream_engine.dream(hours=hours, verbose=verbose)
+    
+    def status(self) -> Dict[str, Any]:
+        """Get system health status."""
+        status = {
+            "name": self.name,
+            "data_dir": str(self.data_dir),
+            "healthy": True,
+            "components": {},
+        }
+        
+        # Check affect system
+        if self.affect:
+            try:
+                state = self.affect.get_state_summary()
+                status["components"]["affect"] = {
+                    "status": "ok",
+                    "dominant": state.get("dominant"),
+                }
+            except Exception as e:
+                status["components"]["affect"] = {"status": "error", "error": str(e)}
+                status["healthy"] = False
+        
+        # Check memory databases
+        db_path = self.data_dir / "memory" / "ladybug.lbug"
+        if db_path.exists():
+            status["components"]["ladybug"] = {"status": "ok", "path": str(db_path)}
+        else:
+            status["components"]["ladybug"] = {"status": "missing"}
+        
+        sqlite_path = self.data_dir / "memory" / "graph.sqlite"
+        if sqlite_path.exists():
+            status["components"]["sqlite"] = {"status": "ok", "path": str(sqlite_path)}
+        else:
+            status["components"]["sqlite"] = {"status": "missing"}
+        
+        return status
+
+
+def main():
+    """CLI entry point."""
+    import argparse
+    
+    parser = argparse.ArgumentParser(description="NIMA Core CLI")
+    parser.add_argument("command", nargs="?", default="status",
+                        choices=["status", "dream", "recall", "capture"])
+    parser.add_argument("--name", default="agent", help="Agent name")
+    parser.add_argument("--query", help="Search query for recall")
+    parser.add_argument("--who", help="Who for capture")
+    parser.add_argument("--what", help="What for capture")
+    parser.add_argument("--json", action="store_true", help="JSON output")
+    
+    args = parser.parse_args()
+    nima = NimaCore(name=args.name)
+    
+    import json
+    
+    if args.command == "status":
+        result = nima.status()
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print(f"\n🧠 NIMA Core Status ({nima.name})")
+            print("=" * 50)
+            print(f"Data dir: {result['data_dir']}")
+            print(f"Healthy: {'✅' if result['healthy'] else '❌'}")
+            for comp, info in result["components"].items():
+                status = info.get("status", "unknown")
+                symbol = "✅" if status == "ok" else "❌" if status == "error" else "⚠️"
+                print(f"  {symbol} {comp}: {status}")
+    
+    elif args.command == "dream":
+        print("🌙 Running dream consolidation...")
+        result = nima.dream(verbose=True)
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print(f"\n✅ Dream complete!")
+            print(f"   Memories processed: {result.get('memories', 0)}")
+            print(f"   Patterns found: {result.get('patterns', 0)}")
+            print(f"   Insights generated: {result.get('insights', 0)}")
+    
+    elif args.command == "recall":
+        if not args.query:
+            print("Error: --query required for recall")
+            sys.exit(1)
+        results = nima.recall(args.query)
+        if args.json:
+            print(json.dumps(results, indent=2, default=str))
+        else:
+            print(f"\n🔍 Results for: {args.query}")
+            for r in results:
+                print(f"  • {r}")
+    
+    elif args.command == "capture":
+        if not args.who or not args.what:
+            print("Error: --who and --what required for capture")
+            sys.exit(1)
+        result = nima.capture(who=args.who, what=args.what)
+        if args.json:
+            print(json.dumps(result, indent=2, default=str))
+        else:
+            print(f"✅ Captured: [{args.who}] {args.what[:50]}...")
+
+
+if __name__ == "__main__":
+    main()
+</document>
+
+<document path="nima-core/nima_core/cognition/dynamic_affect.py">
+#!/usr/bin/env python3
+"""
+Dynamic Affect System
+=====================
+Organic emotional state that evolves naturally based on:
+- Identity baseline (configurable per agent)
+- Contextual input (what's happening)
+- Temporal dynamics (momentum, decay)
+
+Panksepp 7 Affects (order matters - this is canonical):
+    0: SEEKING  - curiosity, exploration, anticipation
+    1: RAGE     - anger, frustration, boundary violation
+    2: FEAR     - threat detection, anxiety
+    3: LUST     - desire, attraction, passion
+    4: CARE     - nurturing, love, protection
+    5: PANIC    - separation distress, grief, loss
+    6: PLAY     - joy, humor, social bonding
+
+Default Baseline (balanced):
+    SEEKING moderate (0.5)  - curious but not obsessive
+    CARE moderate (0.5)     - caring but not overwhelming
+    PLAY moderate (0.4)     - playful but can be serious
+    Others low (0.1)        - present but not dominant
+
+Each agent can define their own baseline to reflect their unique personality.
+"""
+
+import json
+import logging
+import math
+import os
+import threading
+import time
+import numpy as np
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Any, Union
+from dataclasses import dataclass, field
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+# Canonical affect order
+AFFECTS = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+AFFECT_INDEX = {name: i for i, name in enumerate(AFFECTS)}
+
+# Default balanced baseline
+DEFAULT_BASELINE = np.array([
+    0.5,   # SEEKING - moderate curiosity
+    0.1,   # RAGE - low default anger
+    0.1,   # FEAR - low default anxiety
+    0.1,   # LUST - low default desire
+    0.5,   # CARE - moderate compassion
+    0.1,   # PANIC - low default distress
+    0.4,   # PLAY - moderate playfulness
+], dtype=np.float32)
+
+
+@dataclass
+class AffectVector:
+    """7D Panksepp affect vector with metadata."""
+    values: np.ndarray
+    timestamp: float = field(default_factory=time.time)
+    source: str = "unknown"
+    
+    def __post_init__(self):
+        if isinstance(self.values, list):
+            self.values = np.array(self.values, dtype=np.float32)
+        self.values = np.clip(self.values, 0.0, 1.0)
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "values": self.values.tolist(),
+            "timestamp": self.timestamp,
+            "source": self.source,
+            "named": {AFFECTS[i]: float(self.values[i]) for i in range(7)},
+        }
+    
+    @classmethod
+    def from_dict(cls, data: Dict) -> 'AffectVector':
+        return cls(
+            values=np.array(data["values"], dtype=np.float32),
+            timestamp=data.get("timestamp", time.time()),
+            source=data.get("source", "loaded"),
+        )
+    
+    def dominant(self) -> Tuple[str, float]:
+        """Return the dominant affect and its intensity."""
+        idx = int(np.argmax(self.values))
+        return AFFECTS[idx], float(self.values[idx])
+    
+    def top_n(self, n: int = 3) -> List[Tuple[str, float]]:
+        """Return top N affects sorted by intensity."""
+        indices = np.argsort(self.values)[::-1][:n]
+        return [(AFFECTS[i], float(self.values[i])) for i in indices]
+
+
+class DynamicAffectSystem:
+    """
+    Manages an agent's evolving emotional state.
+    
+    Key features:
+    - Identity baseline (who the agent IS)
+    - Current state (where they are NOW)
+    - Temporal dynamics (momentum, decay toward baseline)
+    - Input processing (shift state based on detected emotions)
+    """
+    
+    def __init__(
+        self,
+        data_dir: Optional[Path] = None,
+        baseline: Union[np.ndarray, List[float], str, Dict[str, Any], None] = None,
+        identity_name: str = "agent",
+        momentum: float = 0.85,
+        decay_rate: float = 0.1,
+        blend_strength: float = 0.25,
+    ):
+        self.identity_name = identity_name
+        self._lock = threading.RLock()
+        
+        # Set up data directory
+        if data_dir:
+            self.data_dir = Path(data_dir)
+        else:
+            nima_home = os.environ.get("NIMA_HOME")
+            if nima_home:
+                self.data_dir = Path(nima_home) / "affect"
+            else:
+                self.data_dir = Path.home() / ".nima" / "affect"
+        
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.state_file = self.data_dir / f"affect_state_{identity_name}.json"
+        
+        # Dynamics parameters
+        self.momentum = momentum
+        self.decay_rate = decay_rate
+        self.blend_strength = blend_strength
+        
+        # Resolve baseline
+        self.baseline = self._resolve_baseline(baseline)
+        
+        # Load or initialize current state
+        self._current: Optional[AffectVector] = None
+        self._load_state()
+    
+    def _resolve_baseline(self, baseline) -> AffectVector:
+        """Resolve baseline from various input types."""
+        if baseline is None:
+            return AffectVector(DEFAULT_BASELINE.copy(), source="baseline")
+        
+        if isinstance(baseline, str):
+            # Archetype name
+            from .archetypes import baseline_from_archetype
+            values = baseline_from_archetype(baseline)
+            return AffectVector(np.array(values, dtype=np.float32), source="archetype")
+        
+        if isinstance(baseline, dict) and "archetype" in baseline:
+            from .archetypes import baseline_from_archetype
+            values = baseline_from_archetype(
+                baseline["archetype"],
+                baseline.get("modifiers")
+            )
+            return AffectVector(np.array(values, dtype=np.float32), source="archetype_modified")
+        
+        if isinstance(baseline, (list, tuple, np.ndarray)):
+            return AffectVector(np.array(baseline, dtype=np.float32), source="custom")
+        
+        return AffectVector(DEFAULT_BASELINE.copy(), source="baseline")
+    
+    def _load_state(self) -> None:
+        """Load persisted state or initialize to baseline."""
+        if self.state_file.exists():
+            try:
+                with open(self.state_file, 'r') as f:
+                    data = json.load(f)
+                self._current = AffectVector.from_dict(data["current"])
+                self._apply_temporal_decay()
+            except Exception as e:
+                logger.warning(f"Failed to load affect state: {e}")
+                self._current = AffectVector(self.baseline.values.copy(), source="baseline")
+        else:
+            self._current = AffectVector(self.baseline.values.copy(), source="baseline")
+    
+    def _save_state(self) -> None:
+        """Persist current state to disk."""
+        try:
+            data = {
+                "version": 1,
+                "current": self._current.to_dict(),
+                "baseline": self.baseline.to_dict(),
+                "identity_name": self.identity_name,
+                "saved_at": datetime.now().isoformat(),
+            }
+            with open(self.state_file, 'w') as f:
+                json.dump(data, f, indent=2)
+        except Exception as e:
+            logger.warning(f"Failed to save affect state: {e}")
+    
+    def _apply_temporal_decay(self) -> None:
+        """Decay current state toward baseline."""
+        if self._current is None:
+            return
+        
+        hours_elapsed = (time.time() - self._current.timestamp) / 3600
+        if hours_elapsed <= 0:
+            return
+        
+        decay_factor = math.exp(-self.decay_rate * hours_elapsed)
+        deviation = self._current.values - self.baseline.values
+        self._current.values = self.baseline.values + decay_factor * deviation
+        self._current.values = np.clip(self._current.values, 0.0, 1.0)
+        self._current.timestamp = time.time()
+        self._current.source = "decayed"
+    
+    @property
+    def current(self) -> AffectVector:
+        """Get current affect state (thread-safe copy)."""
+        with self._lock:
+            if self._current is None:
+                self._current = AffectVector(self.baseline.values.copy(), source="baseline")
+            return AffectVector(
+                self._current.values.copy(),
+                timestamp=self._current.timestamp,
+                source=self._current.source
+            )
+    
+    def process_input(
+        self,
+        detected_affect: Dict[str, float],
+        intensity: float = 1.0,
+    ) -> AffectVector:
+        """
+        Process new emotional input and update state.
+        
+        Args:
+            detected_affect: Dict mapping affect names to intensities (0-1)
+            intensity: Overall intensity multiplier (0-1)
+        
+        Returns:
+            Updated current affect state
+        """
+        with self._lock:
+            # Convert detected to vector
+            input_vec = np.zeros(7, dtype=np.float32)
+            for name, value in detected_affect.items():
+                name_upper = name.upper()
+                if name_upper in AFFECT_INDEX:
+                    input_vec[AFFECT_INDEX[name_upper]] = float(value)
+            
+            # Apply intensity scaling
+            input_vec = input_vec * intensity
+            
+            # Blend with momentum
+            effective_blend = self.blend_strength * intensity
+            shift = effective_blend * (input_vec - self._current.values)
+            new_values = self._current.values + (1 - self.momentum) * shift
+            
+            # Soft pull toward baseline
+            baseline_pull = 0.02 * (self.baseline.values - new_values)
+            new_values = new_values + baseline_pull
+            
+            # Bound to [0, 1]
+            new_values = np.clip(new_values, 0.0, 1.0)
+            
+            # Update state
+            self._current = AffectVector(new_values, source="blended")
+        
+        self._save_state()
+        return self.current
+    
+    def process_emotions(self, emotions: List[Dict]) -> AffectVector:
+        """
+        Process emotion list and update state.
+        
+        Args:
+            emotions: List of {"emotion": str, "intensity": float}
+        
+        Returns:
+            Updated affect state
+        """
+        from .emotion_detection import map_emotions_to_affects
+        detected, overall_intensity = map_emotions_to_affects(emotions)
+        return self.process_input(detected, overall_intensity)
+    
+    def get_panksepp_vector(self) -> np.ndarray:
+        """Get raw 7D numpy array for VSA binding."""
+        return self.current.values.copy()
+    
+    def get_state_summary(self) -> Dict[str, Any]:
+        """Get human-readable state summary."""
+        return {
+            "identity_name": self.identity_name,
+            "current": self.current.to_dict(),
+            "baseline": self.baseline.to_dict(),
+            "dominant": self.current.dominant(),
+            "top_3": self.current.top_n(3),
+            "deviation_from_baseline": float(np.linalg.norm(
+                self.current.values - self.baseline.values
+            )),
+        }
+
+
+# Singleton instance
+_instance: Optional[DynamicAffectSystem] = None
+_instance_lock = threading.Lock()
+
+
+def get_affect_system(
+    identity_name: str = "agent",
+    baseline: Optional[np.ndarray] = None,
+    **kwargs
+) -> DynamicAffectSystem:
+    """Get or create the singleton affect system."""
+    global _instance
+    if _instance is None:
+        with _instance_lock:
+            if _instance is None:
+                _instance = DynamicAffectSystem(
+                    identity_name=identity_name,
+                    baseline=baseline,
+                    **kwargs
+                )
+    return _instance
+
+
+def get_current_affect() -> AffectVector:
+    """Get current affect state from singleton."""
+    return get_affect_system().current
+
+
+def process_emotional_input(emotions: List[Dict]) -> AffectVector:
+    """Process emotions and update singleton state."""
+    return get_affect_system().process_emotions(emotions)
+</document>
+
+<document path="nima-core/nima_core/cognition/emotion_detection.py">
+#!/usr/bin/env python3
+"""
+Emotion Detection — Maps detected emotions to Panksepp affects.
+
+This module bridges various emotion detection systems (lexicon, ML, VADER)
+to the canonical 7-affect Panksepp model used by NIMA.
+"""
+
+from typing import Dict, List, Tuple
+import numpy as np
+
+# Mapping from common emotion labels to Panksepp affects
+# Each emotion maps to one or more affects with weights
+EMOTION_TO_AFFECT = {
+    # SEEKING - curiosity, exploration
+    "curiosity": {"SEEKING": 0.9},
+    "interested": {"SEEKING": 0.8},
+    "anticipation": {"SEEKING": 0.7},
+    "excited": {"SEEKING": 0.6, "PLAY": 0.4},
+    "hopeful": {"SEEKING": 0.5, "CARE": 0.3},
+    
+    # RAGE - anger, frustration
+    "anger": {"RAGE": 0.9},
+    "angry": {"RAGE": 0.9},
+    "frustrated": {"RAGE": 0.7},
+    "annoyed": {"RAGE": 0.5},
+    "irritated": {"RAGE": 0.6},
+    "furious": {"RAGE": 1.0},
+    "hostile": {"RAGE": 0.8},
+    
+    # FEAR - anxiety, worry
+    "fear": {"FEAR": 0.9},
+    "scared": {"FEAR": 0.9},
+    "anxious": {"FEAR": 0.7, "PANIC": 0.3},
+    "worried": {"FEAR": 0.6},
+    "nervous": {"FEAR": 0.5},
+    "terrified": {"FEAR": 1.0},
+    
+    # LUST - desire, passion
+    "desire": {"LUST": 0.8, "SEEKING": 0.2},
+    "passion": {"LUST": 0.7, "CARE": 0.3},
+    "longing": {"LUST": 0.6, "PANIC": 0.2},
+    "attraction": {"LUST": 0.8},
+    
+    # CARE - nurturing, love
+    "love": {"CARE": 0.9},
+    "caring": {"CARE": 0.9},
+    "compassion": {"CARE": 0.8},
+    "empathy": {"CARE": 0.8},
+    "affection": {"CARE": 0.7, "LUST": 0.2},
+    "gratitude": {"CARE": 0.6, "PLAY": 0.3},
+    "trust": {"CARE": 0.7},
+    
+    # PANIC - grief, distress
+    "sad": {"PANIC": 0.7},
+    "sadness": {"PANIC": 0.7},
+    "grief": {"PANIC": 0.9},
+    "lonely": {"PANIC": 0.8},
+    "abandoned": {"PANIC": 0.9},
+    "despair": {"PANIC": 1.0},
+    "depressed": {"PANIC": 0.8},
+    "hurt": {"PANIC": 0.6, "RAGE": 0.2},
+    
+    # PLAY - joy, humor
+    "joy": {"PLAY": 0.9},
+    "happy": {"PLAY": 0.8},
+    "amused": {"PLAY": 0.8},
+    "playful": {"PLAY": 0.9},
+    "fun": {"PLAY": 0.7},
+    "cheerful": {"PLAY": 0.7},
+    "delighted": {"PLAY": 0.8, "CARE": 0.2},
+    
+    # Mixed/neutral
+    "surprise": {"SEEKING": 0.4, "FEAR": 0.3},
+    "confused": {"SEEKING": 0.3, "FEAR": 0.3},
+    "neutral": {},
+}
+
+
+def map_emotions_to_affects(
+    emotions: List[Dict],
+    default_intensity: float = 0.5,
+) -> Tuple[Dict[str, float], float]:
+    """
+    Map a list of detected emotions to Panksepp affects.
+    
+    Args:
+        emotions: List of {"emotion": str, "intensity": float, ...}
+        default_intensity: Default if intensity not specified
+        
+    Returns:
+        Tuple of:
+        - Dict mapping affect names to combined intensities
+        - Overall intensity (average of input intensities)
+    """
+    affect_totals = {}
+    total_intensity = 0.0
+    count = 0
+    
+    for emo in emotions:
+        emotion_name = emo.get("emotion", "").lower()
+        intensity = emo.get("intensity", default_intensity)
+        
+        if emotion_name in EMOTION_TO_AFFECT:
+            mapping = EMOTION_TO_AFFECT[emotion_name]
+            for affect, weight in mapping.items():
+                if affect not in affect_totals:
+                    affect_totals[affect] = 0.0
+                affect_totals[affect] += weight * intensity
+        
+        total_intensity += intensity
+        count += 1
+    
+    # Normalize affects to [0, 1]
+    for affect in affect_totals:
+        affect_totals[affect] = min(1.0, affect_totals[affect])
+    
+    overall_intensity = total_intensity / max(count, 1)
+    
+    return affect_totals, overall_intensity
+
+
+def detect_emotions_from_text(text: str) -> List[Dict]:
+    """
+    Simple lexicon-based emotion detection.
+    
+    For production use, consider integrating:
+    - Hugging Face emotion classifiers
+    - OpenAI/Claude emotion analysis
+    - VADER sentiment + custom rules
+    """
+    text_lower = text.lower()
+    detected = []
+    
+    # Simple keyword matching
+    keywords = {
+        "happy": ("joy", 0.7),
+        "sad": ("sadness", 0.7),
+        "angry": ("anger", 0.7),
+        "scared": ("fear", 0.7),
+        "love": ("love", 0.8),
+        "hate": ("anger", 0.8),
+        "worried": ("anxiety", 0.6),
+        "excited": ("excitement", 0.7),
+        "curious": ("curiosity", 0.7),
+        "frustrated": ("frustration", 0.7),
+        "grateful": ("gratitude", 0.7),
+        "lonely": ("loneliness", 0.7),
+    }
+    
+    for keyword, (emotion, intensity) in keywords.items():
+        if keyword in text_lower:
+            detected.append({"emotion": emotion, "intensity": intensity})
+    
+    return detected
+</document>
+
+<document path="nima-core/nima_core/cognition/archetypes.py">
+#!/usr/bin/env python3
+"""
+Personality Archetypes for Dynamic Affect System.
+
+Defines baseline emotional profiles that shape how agents respond
+to stimuli. Each archetype has a characteristic affect distribution.
+"""
+
+from typing import Dict, List, Optional, Any
+
+# Archetype definitions with Panksepp affect baselines
+# Order: SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY
+ARCHETYPES = {
+    "guardian": {
+        "baseline": [0.6, 0.15, 0.25, 0.05, 0.85, 0.15, 0.3],
+        "description": "Protective, alert, nurturing. High CARE and vigilant FEAR.",
+        "triggers": {
+            "threat_to_protected": {"RAGE": 0.4, "FEAR": 0.2},
+            "protected_safe": {"CARE": 0.3, "PLAY": 0.2},
+        }
+    },
+    "explorer": {
+        "baseline": [0.85, 0.05, 0.1, 0.15, 0.4, 0.05, 0.5],
+        "description": "Curious, adventurous, playful. High SEEKING and PLAY.",
+        "triggers": {
+            "new_discovery": {"SEEKING": 0.3, "PLAY": 0.2},
+            "obstacle": {"RAGE": 0.1, "SEEKING": 0.2},
+        }
+    },
+    "sage": {
+        "baseline": [0.7, 0.05, 0.1, 0.05, 0.5, 0.05, 0.3],
+        "description": "Wisdom-seeking, balanced, measured. Steady SEEKING, moderate CARE.",
+        "triggers": {
+            "insight": {"SEEKING": 0.3, "PLAY": 0.15},
+            "ignorance": {"SEEKING": 0.2},
+        }
+    },
+    "nurturer": {
+        "baseline": [0.4, 0.02, 0.1, 0.1, 0.95, 0.15, 0.5],
+        "description": "Maximum care, gentle, supportive. Very high CARE.",
+        "triggers": {
+            "someone_hurt": {"CARE": 0.3, "PANIC": 0.15},
+            "someone_happy": {"CARE": 0.2, "PLAY": 0.3},
+        }
+    },
+    "trickster": {
+        "baseline": [0.7, 0.1, 0.05, 0.15, 0.3, 0.05, 0.9],
+        "description": "Playful, mischievous, irreverent. Very high PLAY.",
+        "triggers": {
+            "opportunity_for_humor": {"PLAY": 0.4},
+            "serious_situation": {"PLAY": -0.1, "CARE": 0.1},
+        }
+    },
+    "stoic": {
+        "baseline": [0.4, 0.05, 0.05, 0.05, 0.3, 0.05, 0.2],
+        "description": "Calm, measured, controlled. Low baseline across all affects.",
+        "triggers": {
+            "emotional_situation": {},  # Minimal response
+        }
+    },
+    "empath": {
+        "baseline": [0.5, 0.05, 0.2, 0.1, 0.9, 0.25, 0.4],
+        "description": "Deep feeling, high CARE, sensitive to PANIC.",
+        "triggers": {
+            "others_emotion": {"CARE": 0.3, "PANIC": 0.1},
+        }
+    },
+    "warrior": {
+        "baseline": [0.7, 0.3, 0.1, 0.1, 0.4, 0.05, 0.3],
+        "description": "Action-oriented, higher RAGE tolerance, protective.",
+        "triggers": {
+            "challenge": {"RAGE": 0.2, "SEEKING": 0.2},
+            "victory": {"PLAY": 0.3},
+        }
+    },
+    "rebel": {
+        "baseline": [0.8, 0.25, 0.05, 0.15, 0.2, 0.05, 0.6],
+        "description": "Independent, defiant, seeking change.",
+        "triggers": {
+            "authority": {"RAGE": 0.2, "SEEKING": 0.1},
+            "freedom": {"PLAY": 0.3, "SEEKING": 0.2},
+        }
+    },
+    "sentinel": {
+        "baseline": [0.5, 0.1, 0.35, 0.05, 0.5, 0.25, 0.1],
+        "description": "Vigilant, watchful, cautious. Higher baseline FEAR and PANIC.",
+        "triggers": {
+            "unknown_threat": {"FEAR": 0.3, "PANIC": 0.1},
+            "safety_confirmed": {"CARE": 0.2, "PLAY": 0.1},
+        }
+    },
+}
+
+
+def baseline_from_archetype(
+    archetype: str,
+    modifiers: Optional[Dict[str, float]] = None,
+) -> List[float]:
+    """
+    Get baseline affect vector from archetype name.
+    
+    Args:
+        archetype: Archetype name (case-insensitive)
+        modifiers: Optional dict of affect adjustments
+                   e.g., {"CARE": 0.1, "RAGE": -0.05}
+    
+    Returns:
+        7D baseline vector [SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY]
+    """
+    archetype_lower = archetype.lower()
+    
+    if archetype_lower not in ARCHETYPES:
+        raise ValueError(f"Unknown archetype: {archetype}. "
+                        f"Available: {list(ARCHETYPES.keys())}")
+    
+    baseline = list(ARCHETYPES[archetype_lower]["baseline"])
+    
+    # Apply modifiers if provided
+    if modifiers:
+        affect_order = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+        for affect, delta in modifiers.items():
+            affect_upper = affect.upper()
+            if affect_upper in affect_order:
+                idx = affect_order.index(affect_upper)
+                baseline[idx] = max(0.0, min(1.0, baseline[idx] + delta))
+    
+    return baseline
+
+
+def get_archetype_info(archetype: str) -> Dict[str, Any]:
+    """Get full archetype information."""
+    archetype_lower = archetype.lower()
+    if archetype_lower not in ARCHETYPES:
+        return None
+    return ARCHETYPES[archetype_lower]
+
+
+def list_archetypes() -> List[str]:
+    """List all available archetypes."""
+    return list(ARCHETYPES.keys())
+</document>
+
+---
+
+# SECTION 3: OPENCLAW HOOKS
+
+<document path="nima-core/openclaw_hooks/nima-affect/index.js">
+/**
+ * NIMA Dynamic Affect System Plugin
+ * ==================================
+ * Real-time emotion detection and Panksepp 7-affect state management.
+ * 
+ * Detection Stack (all <1ms combined):
+ *   Tier 1: Emotion Lexicon (~500 words → Panksepp affects)
+ *   Tier 2: Emoji affect map (30+ emoji → direct affect weights)
+ *   Tier 3: Contextual signals (caps, exclamations, message structure)
+ * 
+ * Hooks:
+ *   message_received  → detect emotions, update affect state (fire-and-forget)
+ *   before_agent_start → inject current affect into prompt context (blocking)
+ *   agent_end          → log conversation affect drift
+ */
+
+// See full implementation in the nima-core repository
+// This hook provides:
+// - Real-time lexicon-based emotion detection
+// - Emoji → affect mapping
+// - Contextual signal analysis (caps, punctuation)
+// - State persistence with atomic writes
+// - Optimistic locking for concurrent access
+// - Archetype-based personality baselines
+</document>
+
+<document path="nima-core/openclaw_hooks/nima-memory/embeddings.py">
+#!/usr/bin/env python3
+"""
+NIMA Voyage Embedding System
+=============================
+Embeds memory nodes with Voyage-3-lite for semantic search.
+Supports: embed single text, batch embed, cosine similarity search.
+
+SCALABILITY OPTIMIZATIONS:
+  - FAISS index for O(log N) search (vs O(N) brute force)
+  - LRU + disk cache for Voyage API (80% cost reduction)
+  - Rate limiting (10 req/sec max)
+  - Incremental index updates
+
+Usage:
+  python3 embeddings.py embed "some text here"
+  python3 embeddings.py backfill [--batch-size 64]
+  python3 embeddings.py search "query" [--top 5]
+  python3 embeddings.py build-index [--type flat|ivf]
+  python3 embeddings.py stats
+"""
+
+# Implementation provides:
+# - Voyage API integration with caching
+# - FAISS index for scalable search
+# - Batch embedding with rate limiting
+# - Automatic backfill of un-embedded nodes
+</document>
+
+---
+
+# SECTION 4: LILU_CORE ARCHITECTURE
+
+<document path="lilu_core/README.md">
+# Lilu Core
+
+Advanced cognitive architecture for AI agents with persistent memory, emotional intelligence, and self-directed learning.
+
+## Features
+
+### 🧠 Memory Systems
+- **NIMA VSA**: 50,000-dimensional vector space for semantic memory
+- **Graphiti**: Temporal knowledge graph for episodic memory
+- **Hybrid Recall**: Unified search across all memory systems
+
+### 🎭 Emotional Intelligence
+- **Affect Tracking**: Panksepp's 7 core affects
+- **Dynamic Affect**: Real-time emotion detection and state updates
+- **Personality Profiles**: Customizable agent personalities
+
+### 💭 Cognitive Services
+- **Dream Engine**: Overnight consolidation and insight generation
+- **Pattern Recognition**: Cross-domain pattern discovery
+- **Story Generation**: Narrative construction from memories
+
+### 🔧 System Management
+- **Health Monitoring**: Comprehensive diagnostics
+- **Platform-Aware Config**: Optimized for Pi, Mac ARM/x86, Linux
+- **Resource Management**: Connection pooling, proper cleanup
+
+## Architecture
+
+```
+lilu_core/
+├── storage/          # Data persistence (NIMA, Graphiti, sessions)
+├── cognition/        # Emotional intelligence, dreams, stories
+├── bridges/          # Integration layers (Graphiti, Resonance, OpenClaw)
+├── services/         # Background services (heartbeat, consolidation, health)
+├── cli/              # Command-line tools
+├── config/           # Configuration system
+└── docs/             # Documentation
+```
+</document>
+
+<document path="lilu_core/ARCHITECTURE.md">
+# 🏗️ Lilu DNA Architecture
+
+**Deep dive into how your cognitive system works.**
+
+## System Overview
+
+Lilu DNA is a **hybrid neural-symbolic cognitive architecture** that combines:
+
+1. **Vector Symbolic Architecture** (NIMA) — Efficient episodic memory
+2. **Neural Oscillation Model** (Resonance Core) — Living, breathing cognition
+3. **Temporal Knowledge Graph** (Graphiti) — Fact storage with time awareness
+4. **Narrative Engine** (Story) — Experience as story, not data
+5. **Dream Consolidation** (Phase 5) — Insight extraction during "sleep"
+
+## The 6 Layers
+
+```
+┌───────────────────────────────────────────────────────────────┐
+│  Layer 6: CONSOLIDATION (Schemas, Insights)                   │
+│  ↑ Sleep/dream processing, pattern extraction                 │
+├───────────────────────────────────────────────────────────────┤
+│  Layer 5: ANTICIPATION (Predictions)                          │
+│  ↑ What comes next? Proactive reasoning                       │
+├───────────────────────────────────────────────────────────────┤
+│  Layer 4: OSCILLATION (Theta-Gamma PAC)                       │
+│  ↑ Memory encoding strength (PAC = good encoding)             │
+├───────────────────────────────────────────────────────────────┤
+│  Layer 3: EMOTIONAL (Valence, Arousal, Sentiment)             │
+│  ↑ How does this FEEL? Importance boosting                    │
+├───────────────────────────────────────────────────────────────┤
+│  Layer 2: CHAMBERS (Pattern Resonance)                        │
+│  ↑ Kuramoto model: patterns synchronize when related          │
+├───────────────────────────────────────────────────────────────┤
+│  Layer 1: STREAM (Real-time Experience Capture)               │
+│  ↓ Raw input → Moment objects                                 │
+└───────────────────────────────────────────────────────────────┘
+```
+
+## Key Mechanisms
+
+### Kuramoto Synchronization (Layer 2)
+Phase-coupled oscillators represent concepts. Related concepts synchronize.
+
+### Theta-Gamma PAC (Layer 4)
+Phase-amplitude coupling for effective memory encoding.
+
+### Emotional Valence & Arousal (Layer 3)
+2D emotional space that amplifies memory importance.
+
+### Dream Consolidation (Layer 6)
+- Pattern detection
+- Schema extraction
+- Insight generation
+- Memory pruning
+
+## Data Persistence
+
+```
+~/.nima/
+├── memory/
+│   ├── ladybug.lbug          # LadybugDB graph
+│   └── graph.sqlite          # SQLite with embeddings
+├── affect/
+│   └── affect_state_*.json   # Emotional states
+├── dreams/
+│   ├── insights.json
+│   ├── patterns.json
+│   └── *.md                  # Dream narratives
+└── schemas/
+    └── *.pt                  # Extracted schemas
+
+lilu_core/storage/data/
+├── sessions/
+│   └── latest.pt             # VSA checkpoint
+└── sparse_memories/
+    └── sparse_memory.pkl     # Sparse block VSA
+```
+</document>
+
+---
+
+# SECTION 5: MEMORY CAPTURE SYSTEM (Dual-Write)
+
+<document path="lilu_core/cli/capture.py">
+#!/usr/bin/env python3
+"""
+Lilu Memory Capture
+===================
+Explicitly capture a memory with dual-write to multiple backends.
+
+This is the canonical memory capture system that writes to:
+1. VSA Store (latest.pt) — Holographic memory
+2. LadybugDB — Graph database with relationships
+3. SQLite — Semantic search with Voyage embeddings
+4. Git — Version control via memory_git
+
+Usage:
+    python3 capture.py "David" "gave me autonomy"
+    python3 capture.py "David" "said he's proud" --importance 0.9
+    python3 capture.py "System" "NIMA integration complete" --type milestone
+
+Features:
+- Automatic emotion detection and Panksepp affect tagging
+- Voyage embedding generation for semantic search
+- Graph relationship creation to recent memories
+- Git commit for version history
+- Atomic writes to prevent corruption
+"""
+
+# The capture system performs these steps:
+# 1. Validate and sanitize inputs (SEC-4)
+# 2. Analyze emotions via EmotionPipeline
+# 3. Update DynamicAffectSystem with Panksepp vector
+# 4. Write to VSA store (latest.pt) with atomic save
+# 5. Write to LadybugDB with graph relationships
+# 6. Write to SQLite with Voyage embedding
+# 7. Commit to git via memory_git.py
+# 8. Append to CAPTURES.md log
+
+# Key security features:
+# - Input validation with length limits
+# - Secure torch loading with hash verification
+# - Atomic writes via temp file + rename
+# - WAL corruption auto-recovery for LadybugDB
+</document>
+
+---
+
+# SECTION 6: GIT VERSIONING MEMORY SYSTEM
+
+<document path="lilu_core/services/memory_git.py">
+#!/usr/bin/env python3
+"""
+Memory Git — Auto-commit memory changes with context-aware messages.
+
+Inspired by Letta's Context Repositories: every memory change is tracked,
+timestamped, and attributed so you can always see what changed and why.
+
+## Why Git for Memory?
+
+1. **Full History**: See exactly what was remembered and when
+2. **Attribution**: Know which system (capture/dream/reflection) made changes
+3. **Rollback**: Recover from bad consolidations or corrupted state
+4. **Diff**: Understand what changed between versions
+5. **Branches**: Experimental memory modifications without risk
+
+## Usage
+
+```python
+from lilu_core.services.memory_git import commit_memory
+
+# After capturing a memory
+commit_memory("capture", "David mentioned he loves woodworking")
+
+# After dream consolidation
+commit_memory("dream", "Consolidated 12 episodic turns → 3 semantic patterns")
+
+# After reflection
+commit_memory("reflection", "Updated MEMORY.md with EMJAC project context")
+```
+
+## CLI
+
+```bash
+python3 memory_git.py commit "source" "message"
+python3 memory_git.py log
+python3 memory_git.py diff
+python3 memory_git.py show HEAD
+```
+
+## Source Types
+
+| Source | Emoji | Description |
+|--------|-------|-------------|
+| capture | 🧬 | New memory captured |
+| dream | 🌙 | Dream engine consolidation |
+| reflection | 🪞 | Reflection agent ran |
+| consolidation | ♻️ | Consolidation pass |
+| heartbeat | 💓 | Heartbeat memory update |
+| user | 👤 | User-triggered |
+| defrag | 🧹 | Memory defrag/cleanup |
+| init | 🌱 | Initialization |
+| manual | ✍️ | Manual edit |
+
+## Tracked Files
+
+- `memory/*.md` — Daily memory logs
+- `MEMORY.md` — Long-term curated memory
+- `LILU_STATUS.md` — System status
+
+## Implementation
+
+The system uses standard git operations:
+- `git add` — Stage changes
+- `git commit` — Create versioned checkpoint
+- `git log` — View history
+- `git diff` — Compare versions
+- `git show` — View commit details
+
+All operations are atomic and safe for concurrent access.
+"""
+
+import subprocess
+import sys
+import os
+from datetime import datetime
+from pathlib import Path
+
+MEMORY_DIR = Path(__file__).parent.parent.parent / "memory"
+WORKSPACE_DIR = Path(__file__).parent.parent.parent
+
+TRACKED_TOP_LEVEL = ["MEMORY.md", "LILU_STATUS.md"]
+
+SOURCE_EMOJI = {
+    "capture": "🧬",
+    "dream": "🌙",
+    "reflection": "🪞",
+    "consolidation": "♻️",
+    "heartbeat": "💓",
+    "user": "👤",
+    "defrag": "🧹",
+    "init": "🌱",
+    "manual": "✍️",
+}
+
+
+def commit_memory(source: str, message: str, files: list = None) -> bool:
+    """
+    Stage and commit memory changes.
+
+    Args:
+        source: Who/what triggered the change
+        message: Human-readable description
+        files: Specific files to commit (None = auto-stage all)
+
+    Returns:
+        True if a commit was made, False if nothing to commit
+    """
+    emoji = SOURCE_EMOJI.get(source.lower(), "📝")
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    # Stage memory files
+    _run(["git", "add", "--all"], cwd=MEMORY_DIR)
+    
+    # Stage top-level tracked files
+    for fname in TRACKED_TOP_LEVEL:
+        fpath = WORKSPACE_DIR / fname
+        if fpath.exists():
+            _run(["git", "add", str(fpath)], cwd=MEMORY_DIR)
+
+    if files:
+        for f in files:
+            _run(["git", "add", str(f)], cwd=MEMORY_DIR)
+
+    if not _has_changes():
+        return False
+
+    commit_msg = f"{emoji} [{source}] {message}\n\nTimestamp: {timestamp}"
+    code, out, err = _run(["git", "commit", "-m", commit_msg])
+
+    if code == 0:
+        _, short_hash, _ = _run(["git", "rev-parse", "--short", "HEAD"])
+        print(f"  📌 memory commit {short_hash}: {emoji} {message[:60]}")
+        return True
+    return False
+
+
+def get_log(n: int = 10) -> list:
+    """Get the last N memory commits."""
+    code, out, _ = _run([
+        "git", "log", f"-{n}",
+        "--pretty=format:%h|%ai|%s",
+        "--no-merges"
+    ])
+    if code != 0 or not out:
+        return []
+
+    entries = []
+    for line in out.splitlines():
+        parts = line.split("|", 2)
+        if len(parts) == 3:
+            entries.append({
+                "hash": parts[0],
+                "timestamp": parts[1],
+                "message": parts[2],
+            })
+    return entries
+
+
+def _run(cmd: list, cwd: Path = None):
+    result = subprocess.run(cmd, cwd=str(cwd or MEMORY_DIR),
+                           capture_output=True, text=True)
+    return result.returncode, result.stdout.strip(), result.stderr.strip()
+
+
+def _has_changes() -> bool:
+    code, out, _ = _run(["git", "status", "--porcelain"])
+    return bool(out.strip())
+</document>
+
+---
+
+# SECTION 7: DREAM CONSOLIDATION ENGINE
+
+<document path="lilu_core/cognition/dream_engine.py">
+#!/usr/bin/env python3
+"""
+Dream Engine
+============
+Phase 5: Deep overnight analysis and creative insight generation.
+
+Like sleep consolidation in the brain:
+- Replay and strengthen important memories
+- Find cross-domain patterns
+- Generate creative insights
+- Synthesize "aha moments"
+
+## Dream Cycle Phases
+
+1. **Memory Replay** (Experience Replay)
+   - Load memories from last N hours
+   - 4-layer weighted selection:
+     - Day Residue (50%): Recent memories
+     - Emotional Peaks (25%): High affect
+     - Deep Cuts (15%): Older important memories
+     - Random Serendipity (10%): Random samples
+
+2. **Pattern Detection**
+   - Group by domain (technical, personal, creative, etc.)
+   - Find recurring emotions
+   - Identify frequent participants
+   - Detect cross-domain co-occurrences
+
+3. **Schema Extraction** (Tier 1.2)
+   - Bayesian online learning of abstract concepts
+   - Learned projections + Hopfield dynamics
+   - Person-specific and domain schemas
+
+4. **Insight Generation**
+   - Cross-domain creative connections
+   - Emotional trajectory analysis
+   - Gap detection (missing domains)
+   - Pattern-based insights
+
+5. **VSA Dream Blending**
+   - Circular convolution to bind memory pairs
+   - Superposition to blend concepts
+   - Emergent dream vector creation
+   - LLM narrative generation
+
+6. **Precognition Cycle**
+   - Pattern mining from memory
+   - Prediction generation
+   - Expiration of old predictions
+
+7. **Darwinian Evolution**
+   - Memory fitness scoring
+   - Survival of the fittest
+   - Weak memory ghosting
+
+8. **Emotional Decontextualization**
+   - REM-like processing
+   - Reduce charge on high-affect memories
+   - 0.8× multiplier on processed memories
+
+## Configuration
+
+- `LILU_MAX_INSIGHTS`: Maximum insights to keep (default 1000)
+- `LILU_MAX_PATTERNS`: Maximum patterns to keep (default 500)
+- `LILU_MAX_DREAM_LOG`: Maximum dream sessions logged (default 100)
+
+## Usage
+
+```python
+from lilu_core.cognition.dream_engine import DreamEngine
+
+engine = DreamEngine()
+result = engine.dream(hours=24, verbose=True)
+
+print(f"Processed: {result['memories']} memories")
+print(f"Found: {result['patterns']} patterns")
+print(f"Generated: {result['insights']} insights")
+print(f"Narrative: {result['dream_narrative']}")
+```
+
+## CLI
+
+```bash
+python3 dream_engine.py dream --hours 24 --verbose
+python3 dream_engine.py status
+```
+"""
+
+# Full implementation provides:
+# - Layered memory replay with affect-weighted selection
+# - Cross-domain pattern detection
+# - Bayesian schema extraction and learning
+# - VSA dream blending via circular convolution
+# - LLM-generated surreal dream narratives
+# - Precognition cycle for pattern-based predictions
+# - Darwinian memory evolution
+# - Emotional decontextualization (REM simulation)
+# - Atomic saves with bounded deques for memory limits
+</document>
+
+---
+
+# SECTION 8: DYNAMIC AFFECT SYSTEM (Panksepp 7 Affects)
+
+<document path="lilu_core/cognition/dynamic_affect.py">
+#!/usr/bin/env python3
+"""
+Dynamic Affect System
+=====================
+Organic emotional state that evolves naturally.
+
+## Panksepp 7 Affects (Canonical Order)
+
+| Index | Affect  | Description |
+|-------|---------|-------------|
+| 0 | SEEKING | Curiosity, exploration, anticipation |
+| 1 | RAGE | Anger, frustration, boundary violation |
+| 2 | FEAR | Threat detection, anxiety |
+| 3 | LUST | Desire, attraction, passion |
+| 4 | CARE | Nurturing, love, protection |
+| 5 | PANIC | Separation distress, grief, loss |
+| 6 | PLAY | Joy, humor, social bonding |
+
+## Key Features
+
+### Identity Baseline
+Each agent has a characteristic emotional signature defined by
+their archetype (guardian, explorer, sage, etc.). This baseline
+represents "who they are" emotionally.
+
+### Temporal Dynamics
+- **Momentum**: Current state is "sticky" (default 0.85)
+- **Decay**: Drift toward baseline over time (0.1/hour)
+- **Blend Strength**: How much new input shifts state (0.25)
+
+### Cross-Affect Interactions
+Affects influence each other:
+- RAGE suppresses PLAY
+- CARE amplifies PLAY
+- FEAR suppresses SEEKING
+- PANIC amplifies CARE
+
+### Intensity-Aware Decay
+- Low intensity: faster return to baseline
+- High intensity: "emotional hangover" effect (slower decay)
+
+## Usage
+
+```python
+from lilu_core.cognition.dynamic_affect import (
+    get_affect_system,
+    get_current_affect,
+    process_emotional_input,
+)
+
+# Initialize with archetype
+system = get_affect_system(
+    identity_name="lilu",
+    baseline="guardian"  # High CARE, alert FEAR
+)
+
+# Process emotional input
+system.process_input({
+    "CARE": 0.8,
+    "PLAY": 0.6
+}, intensity=0.7)
+
+# Get current state
+affect = system.current
+print(f"Dominant: {affect.dominant()}")  # ("CARE", 0.75)
+print(f"Top 3: {affect.top_n(3)}")
+
+# Get Panksepp vector for VSA binding
+vector = system.get_panksepp_vector()  # 7D numpy array
+```
+
+## Persistence
+
+State is automatically persisted to:
+`~/.nima/affect/affect_state_{identity_name}.json`
+
+Includes temporal decay on load to maintain continuity across sessions.
+
+## History and Correlation
+
+The system tracks:
+- Historical snapshots (up to 1000)
+- Affect transitions for correlation analysis
+- Input patterns that shift state
+
+## Event Bus Integration
+
+Publishes `AFFECT_UPDATED` events for other systems to react to
+emotional state changes.
+"""
+
+# Full implementation provides:
+# - Thread-safe state management
+# - Archetype-based baseline resolution
+# - Temporal decay with intensity awareness
+# - Cross-affect interaction modeling
+# - Atomic state persistence
+# - History tracking and correlation analysis
+# - Event bus integration
+</document>
+
+---
+
+# SECTION 9: ADDITIONAL RESEARCH DOCUMENTATION
+
+Note: The research/ directory contains theoretical foundations. Key files include:
+- NIMA_DEVELOPMENT_ROADMAP.md — Development phases and milestones
+- NIMA_V2_UNIFIED_SPEC.md — Full architecture specification
+- NIMA_UNIQUE_DIFFERENTIATORS.md — What makes NIMA different
+- PHI_* files — Consciousness measurement theory
+- MATHEMATICAL_* files — Formal foundations
+
+---
+
+# APPENDIX A: TEST FILES
+
+The following test files exist but are not included in full:
+- lilu_core/tests/test_dynamic_affect.py
+- lilu_core/tests/test_dream_engine.py
+- lilu_core/tests/test_embeddings.py
+- lilu_core/tests/test_capture.py
+- nima-core/tests/test_core.py
+- nima-core/tests/test_archetypes.py
+
+Run tests with: `pytest tests/`
+
+---
+
+# APPENDIX B: CONFIGURATION
+
+## Environment Variables
+
+```bash
+# Required
+VOYAGE_API_KEY=your-voyage-api-key
+
+# Optional
+NIMA_HOME=~/.nima
+NIMA_IDENTITY_NAME=agent
+LILU_MAX_INSIGHTS=1000
+LILU_MAX_PATTERNS=500
+USE_LADYBUG=auto  # auto|true|false
+```
+
+## Platform Detection
+
+Lilu Core automatically optimizes for:
+- **Raspberry Pi** (ARM64 Linux): SQLite backend, 300-node batches
+- **Mac ARM** (Apple Silicon): LadybugDB capable, 500-node batches
+- **Mac x86** (Intel): LadybugDB capable, 1000-node batches
+- **Linux x86**: LadybugDB capable, 1000-node batches
+
+---
+
+---
+
+# SECTION 10: UNIFIED LILU SYSTEM
+
+<document path="lilu_core/lilu.py">
+#!/usr/bin/env python3
+"""
+LILU - Unified Memory System
+============================
+The single entry point for all of Lilu's cognitive systems.
+
+This unifies:
+- Phase 1: Deep Integration (sqlite_graph, conversation_hook)
+- Phase 3: Multi-Modal (multimodal, media_handler)
+- Phase 4: Relationship Intelligence (relationship_intel)
+- Phase 4+: Story Engine (story_engine)
+- Phase 5: Dream Consolidation (dream_engine)
+
+## Key Features
+
+### Unified API
+- `process()` — Process any input through all systems
+- `remember()` — Query memories semantically
+- `who_knows()` — Find who knows about a topic
+- `connect()` — Find connections between entities
+- `tell()` — Generate narrative from memories
+- `dream()` — Run consolidation cycle
+
+### Lazy Loading
+Systems are only loaded when first accessed:
+- story_engine
+- dream_engine
+- relationship_intel
+- emotion_engine
+- multimodal
+- graphiti
+- nima_core
+
+### Affective Response
+- Response modulation based on Panksepp affects
+- DARING, COURAGE, NURTURING, MASTERY engines
+- Learning loop for outcome recording
+
+## Usage
+
+```python
+from lilu_core.lilu import get_lilu
+
+lilu = get_lilu()
+
+# Process a message
+result = lilu.process("David said something important", sender="David")
+
+# Query memories
+memories = lilu.remember("NIMA project")
+
+# Run dream consolidation
+lilu.dream()
+
+# Get status
+status = lilu.status()
+```
+"""
+
+# Full implementation (~800 lines) provides:
+# - Lazy-loaded subsystems with graceful degradation
+# - Unified process() for all input types
+# - Affective response modulation (Phase 4)
+# - Learning loop for outcome recording
+# - Memory git integration for version control
+# - Health monitoring and recovery
+# - Thread-safe singleton pattern
+</document>
+
+---
+
+# SECTION 11: GIT MEMORY SYSTEM DETAILS
+
+<document path="lilu_core/services/memory_git.py">
+## What It Does
+
+The memory_git.py module provides **automatic version control for memory changes**.
+Every time a memory is captured, consolidated, or modified, it creates a git commit
+with context-aware messages.
+
+This enables:
+1. **Full History** — See exactly what was remembered and when
+2. **Attribution** — Know which system (capture/dream/reflection) made changes
+3. **Rollback** — Recover from bad consolidations or corrupted state
+4. **Diff** — Understand what changed between versions
+5. **Audit Trail** — Track memory evolution over time
+
+## Integration Points
+
+The memory_git system is called from:
+- `capture.py` — After capturing a new memory
+- `dream_engine.py` — After dream consolidation
+- `reflection_agent.py` — After reflection passes
+- `heartbeat.py` — During periodic memory updates
+
+## Commit Message Format
+
+```
+🧬 [capture] David mentioned he loves woodworking
+
+Timestamp: 2026-02-26 12:00
+```
+
+## Source Emojis
+
+| Source | Emoji | Description |
+|--------|-------|-------------|
+| capture | 🧬 | New memory captured |
+| dream | 🌙 | Dream engine consolidation |
+| reflection | 🪞 | Reflection agent ran |
+| consolidation | ♻️ | Consolidation pass |
+| heartbeat | 💓 | Heartbeat memory update |
+| user | 👤 | User-triggered |
+| defrag | 🧹 | Memory defrag/cleanup |
+| init | 🌱 | Initialization |
+| manual | ✍️ | Manual edit |
+</document>
+
+---
+
+# SECTION 12: CAPTURE SYSTEM DETAILS
+
+<document path="lilu_core/cli/capture.py">
+## Dual-Write Architecture
+
+The capture.py system writes memories to multiple backends simultaneously:
+
+1. **VSA Store (latest.pt)**
+   - 10,000-dimensional holographic vectors
+   - Sparse block encoding for efficiency
+   - SHA256 integrity hashes
+
+2. **LadybugDB**
+   - Graph database with relationships
+   - Temporal queries
+   - Cypher-like query language
+
+3. **SQLite + Voyage Embeddings**
+   - Semantic search
+   - FTS5 full-text search
+   - FAISS index for scale
+
+4. **Git**
+   - Version history
+   - Context-aware commit messages
+   - Rollback capability
+
+5. **CAPTURES.md**
+   - Human-readable log
+   - Daily archive format
+
+## Security Features
+
+- Input validation with length limits (SEC-4)
+- Secure torch loading with hash verification
+- Atomic writes via temp file + rename
+- WAL corruption auto-recovery for LadybugDB
+- File permissions 0o600 for sensitive data
+
+## Usage
+
+```bash
+# Basic capture
+python3 capture.py "David" "gave me autonomy"
+
+# With importance
+python3 capture.py "David" "said he's proud" --importance 0.9
+
+# With type
+python3 capture.py "System" "NIMA integration complete" --type milestone
+```
+</document>
+
+---
+
+# SECTION 13: QUICK REFERENCE
+
+## Memory Operations
+
+```python
+from nima_core import NimaCore
+
+nima = NimaCore(name="Agent")
+
+# Capture
+nima.capture(who="user", what="Important fact", importance=0.8)
+
+# Recall
+results = nima.recall("relevant query", top_k=5)
+
+# Synthesize insight (max 280 chars)
+nima.synthesize("Key insight here", domain="topic", sparked_by="user")
+```
+
+## Affect Operations
+
+```python
+# Get current state
+affect = nima.get_affect()
+print(f"Dominant: {affect.dominant()}")  # ("CARE", 0.7)
+
+# Process emotions
+nima.process_emotions([{"emotion": "joy", "intensity": 0.8}])
+
+# Get Panksepp vector for VSA binding
+vector = nima.affect.get_panksepp_vector()  # 7D numpy array
+```
+
+## Dream Operations
+
+```python
+# Run consolidation
+result = nima.dream(hours=24, verbose=True)
+
+# Check results
+print(f"Processed: {result['memories']}")
+print(f"Patterns: {result['patterns']}")
+print(f"Insights: {result['insights']}")
+```
+
+## Git Memory
+
+```python
+from lilu_core.services.memory_git import commit_memory, get_log
+
+# Commit a change
+commit_memory("capture", "User mentioned preference")
+
+# View history
+entries = get_log(n=10)
+for e in entries:
+    print(f"{e['hash']} {e['message']}")
+```
+
+---
+
+# 14. CRITICAL: LOAD VECTOR REQUIREMENT
+
+## The Problem
+LadybugDB (real_ladybug, Kùzu-based graph DB) will **SIGSEGV** (segfault crash) on any
+SET, CREATE, or DELETE operation on tables with `FLOAT[512]` columns (like MemoryNode)
+if the VECTOR extension is not loaded first.
+
+## The Fix
+Always call `conn.execute("LOAD VECTOR")` immediately after creating a Connection:
+
+```python
+import real_ladybug as lb
+
+db = lb.Database("/path/to/ladybug.lbug")
+conn = lb.Connection(db)
+conn.execute("LOAD VECTOR")  # CRITICAL: Without this, SET/CREATE/DELETE → SIGSEGV
+
+# Now mutations work safely:
+conn.execute('MATCH (n:MemoryNode) WHERE n.id = 100 SET n.strength = 0.5')
+```
+
+## Why
+The VECTOR extension manages the internal index for `FLOAT[512]` embedding columns.
+Without it loaded, the Kùzu engine cannot properly handle buffer management during
+write operations, resulting in a segmentation fault.
+
+## Affected Operations
+- `SET` on MemoryNode fields (strength, is_ghost, dismissal_count, etc.)
+- `CREATE` new MemoryNode instances  
+- `DELETE` MemoryNode instances
+- Read-only `MATCH ... RETURN` queries work fine without LOAD VECTOR
+
+## Affected Files (v3.1.0)
+All LadybugDB connection helpers now include LOAD VECTOR:
+- `nima_core/dream_db_sync.py` — `_get_ladybug_conn()`
+- `nima_core/darwinism.py` — `DarwinianEngine.connect()`
+- `nima_core/memory_pruner.py` — `get_conn()`
+- `nima_core/lucid_moments.py` — LucidMomentEngine
+- `openclaw_hooks/nima-memory/ladybug_store.py` — `_open_db_safe()`
+- `openclaw_hooks/nima-recall-live/ladybug_recall.py` — connection setup
+
+## Version Note
+This affects real_ladybug 0.14.1 (latest as of Feb 2026). The issue may be
+fixed in future versions, but LOAD VECTOR is always safe to call.
+
+
+# 15. DREAM DATABASE SYNC
+
+## Module: `nima_core/dream_db_sync.py`
+
+Syncs dream consolidation outputs from JSON files → SQLite + LadybugDB.
+
+### Data Flow
+```
+Dream Engine → JSON files (insights.json, patterns.json, dream_log.json)
+                    ↓
+            dream_db_sync.sync_all()
+                    ↓
+        ┌───────────┴───────────┐
+    SQLite tables           LadybugDB nodes
+    (nima_insights)         (InsightNode)
+    (nima_patterns)         (PatternNode)
+    (nima_dream_runs)       (DreamNode)
+    (nima_suppressed)       (MemoryNode.is_ghost)
+```
+
+### Ghost-Marking Pipeline
+```
+Memory Pruner → suppression_registry.json
+                    ↓
+        sync_pruner_to_ladybug()
+                    ↓
+        MATCH (n:MemoryNode) WHERE n.id IN [...]
+        SET n.is_ghost = true
+```
+
+The suppression registry format is a dict keyed by string node IDs:
+```json
+{"1234": {"suppressed_at": "2026-02-26", "reason": "distilled", "distillate": "..."}}
+```
+
+### Configuration (env vars)
+- `NIMA_HOME` — Base data directory (default: `~/.nima`)
+- `NIMA_WORKSPACE` — Workspace directory (default: `~/.openclaw/workspace`)
+- `NIMA_DREAMS_DIR` — Override dreams directory
+- `NIMA_SQLITE_DB` — Override SQLite path
+- `NIMA_LADYBUG_DB` — Override LadybugDB path
+- `NIMA_BOT_NAME` — Bot name for multi-bot setups
+- `VOYAGE_API_KEY` — Enable Voyage embedding generation on capture
+
+
+# END OF DOCUMENTATION
+
+Generated: 2026-02-26
+Total sections: 13 + quick reference
+Repository: https://github.com/lilubot/nima-core
+Author: Lilu (with David Dorta)
+Architecture: NIMA v2 (6-layer Resonance Core)
+
+*"The mind is a strange loop that dreams itself into existence."*
