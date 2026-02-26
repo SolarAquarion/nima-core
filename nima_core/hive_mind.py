@@ -115,6 +115,7 @@ class HiveMind:
 
         db = lb.Database(self.db_path)
         conn = lb.Connection(db)
+        conn.execute("LOAD VECTOR")
         memories: List[Dict] = []
         seen_ids = set()
 
@@ -251,6 +252,7 @@ class HiveMind:
 
         db = lb.Database(self.db_path)
         conn = lb.Connection(db)
+        conn.execute("LOAD VECTOR")
         try:
             conn.execute(
                 f"""CREATE (n:MemoryNode {{
@@ -518,6 +520,7 @@ def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
     cutoff_ms = int((time.time() - hours * 3600) * 1000)
     db   = lb.Database(db_path)
     conn = lb.Connection(db)
+    conn.execute("LOAD VECTOR")
 
     try:
         res = conn.execute(f"""

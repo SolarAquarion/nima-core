@@ -123,6 +123,7 @@ class NimaPrecognition:
 
         db = lb.Database(self.db_path)
         conn = lb.Connection(db)
+        conn.execute("LOAD VECTOR")
         cutoff_ms = int(
             (datetime.now() - timedelta(days=self.lookback_days)).timestamp() * 1000
         )
