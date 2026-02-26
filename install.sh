@@ -335,24 +335,33 @@ fi
 
 # Install nima-memory
 if [[ -d "$HOOKS_SRC/nima-memory" ]]; then
-    cp -r "$HOOKS_SRC/nima-memory" "$HOOKS_DEST/" || warn "Failed to copy nima-memory"
-    success "nima-memory → $HOOKS_DEST/nima-memory/"
+    if cp -r "$HOOKS_SRC/nima-memory" "$HOOKS_DEST/"; then
+        success "nima-memory → $HOOKS_DEST/nima-memory/"
+    else
+        warn "Failed to copy nima-memory"
+    fi
 else
     warn "nima-memory hook not found in source"
 fi
 
 # Install nima-recall-live
 if [[ -d "$HOOKS_SRC/nima-recall-live" ]]; then
-    cp -r "$HOOKS_SRC/nima-recall-live" "$HOOKS_DEST/" || warn "Failed to copy nima-recall-live"
-    success "nima-recall-live → $HOOKS_DEST/nima-recall-live/"
+    if cp -r "$HOOKS_SRC/nima-recall-live" "$HOOKS_DEST/"; then
+        success "nima-recall-live → $HOOKS_DEST/nima-recall-live/"
+    else
+        warn "Failed to copy nima-recall-live"
+    fi
 else
     warn "nima-recall-live hook not found in source"
 fi
 
 # Install nima-affect
 if [[ -d "$HOOKS_SRC/nima-affect" ]]; then
-    cp -r "$HOOKS_SRC/nima-affect" "$HOOKS_DEST/" || warn "Failed to copy nima-affect"
-    success "nima-affect → $HOOKS_DEST/nima-affect/"
+    if cp -r "$HOOKS_SRC/nima-affect" "$HOOKS_DEST/"; then
+        success "nima-affect → $HOOKS_DEST/nima-affect/"
+    else
+        warn "Failed to copy nima-affect"
+    fi
 else
     warn "nima-affect hook not found in source"
 fi
@@ -412,7 +421,11 @@ done
 
 echo ""
 echo -e "${GREEN}═══════════════════════════════════════════════════════════${NC}"
-echo -e "${GREEN}                    🎉 INSTALLATION COMPLETE               ${NC}"
+if [[ "$HEALTH_OK" = true ]]; then
+    echo -e "${GREEN}                    🎉 INSTALLATION COMPLETE               ${NC}"
+else
+    echo -e "${YELLOW}              ⚠️  INSTALLATION COMPLETE (WITH WARNINGS)     ${NC}"
+fi
 echo -e "${GREEN}═══════════════════════════════════════════════════════════${NC}"
 
 echo ""

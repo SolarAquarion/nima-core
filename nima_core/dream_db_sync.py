@@ -644,6 +644,11 @@ def sync_all(verbose: bool = True) -> Dict:
         except Exception as e:
             if verbose:
                 print(f"⚠️ LadybugDB sync error: {e}")
+        finally:
+            try:
+                lb_conn.close()
+            except Exception:
+                pass
     elif verbose:
         print("⚠️ LadybugDB not available")
     
