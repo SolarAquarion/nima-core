@@ -36,7 +36,12 @@ logger = logging.getLogger("nima.dream_db_sync")
 def _escape_cypher(s: str) -> str:
     """Escape strings for safe use in Cypher queries.
     
-    Escapes backslashes and single quotes to prevent Cypher injection.
+    LadybugDB (Kùzu) does NOT support parameterized Cypher queries,
+    so string escaping is the only defense against injection.
+    
+    Backslashes MUST be escaped before single quotes to avoid
+    double-escaping (e.g. \\' becoming \\\\' instead of \\').
+    
     Must be applied to ALL user-controlled or external data before
     embedding in Cypher query strings.
     
@@ -282,13 +287,13 @@ def sync_pruner_to_sqlite(conn: sqlite3.Connection) -> Dict:
                     if not existing:
                         conn.execute("""
                             INSERT INTO nima_pruner_runs 
-                            (timestamp, candidates, suppressed, distilled, bot_name)
+                            (timestamp, suppressed, distilled, total_registry_size, bot_name)
                             VALUES (?, ?, ?, ?, ?)
                         """, (
                             ts,
-                            log.get('candidates', 0),
                             log.get('suppressed', 0),
                             log.get('distilled', 0),
+                            log.get('candidates', 0),
                             BOT_NAME
                         ))
                         results["pruner_runs"] += 1
@@ -532,12 +537,19 @@ def sync_pruner_to_ladybug(conn) -> Dict:
             batch = suppressed_ids[i:i + batch_size]
             ids_str = "[" + ",".join(str(x) for x in batch) + "]"
             try:
+                # Count actual non-ghost nodes before marking, to avoid overcounting
+                count_rows = list(conn.execute(f"""
+                    MATCH (n:MemoryNode)
+                    WHERE n.id IN {ids_str} AND n.is_ghost = false
+                    RETURN count(n)
+                """))
+                actual_count = int(count_rows[0][0]) if count_rows else 0
                 conn.execute(f"""
                     MATCH (n:MemoryNode)
                     WHERE n.id IN {ids_str} AND n.is_ghost = false
                     SET n.is_ghost = true, n.dismissal_count = n.dismissal_count + 1
                 """)
-                total_ghosted += len(batch)
+                total_ghosted += actual_count
             except Exception as batch_err:
                 logger.error(f"Ghost batch {i//batch_size} failed: {batch_err}")
         results["ghosted"] = total_ghosted

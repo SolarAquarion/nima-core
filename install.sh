@@ -208,10 +208,11 @@ success "Core: numpy, pandas"
 # Optional: LadybugDB
 if [ "$INSTALL_LADYBUG" = true ]; then
     info "Installing LadybugDB (optional backend)..."
-    $PIP_CMD install -q real-ladybug 2>/dev/null || {
+    $PIP_CMD install -q real-ladybug 2>/dev/null && {
+        success "LadybugDB installed"
+    } || {
         warn "LadybugDB install failed — SQLite will be used instead"
     }
-    success "LadybugDB installed"
 fi
 
 # Optional: Local embeddings (sentence-transformers)
@@ -237,6 +238,7 @@ fi
 NIMA_DATA_DIR="$NIMA_HOME" python3 "$SCRIPT_DIR/scripts/init_db.py" --verbose || {
     warn "Database init had issues, attempting manual creation..."
     # Fallback: create tables manually
+    export NIMA_DATA_DIR="$NIMA_HOME"
     python3 << 'PYEOF'
 import sqlite3
 import os
@@ -431,24 +433,24 @@ echo -e "${CYAN}📝 Add to ~/.openclaw/openclaw.json:${NC}"
 echo ""
 echo -e "${YELLOW}┌─────────────────────────────────────────────────────────────┐${NC}"
 cat << 'JSONEOF'
-│  {
-│    "plugins": {
-│      "entries": {
-│        "nima-memory": {
-│          "enabled": true,
-│          "identity_name": "your_bot_name"
-│        },
-│        "nima-recall-live": {
-│          "enabled": true
-│        },
-│        "nima-affect": {
-│          "enabled": true,
-│          "identity_name": "your_bot_name",
-│          "baseline": "guardian"
-│        }
-│      }
-│    }
-│  }
+  {
+    "plugins": {
+      "entries": {
+        "nima-memory": {
+          "enabled": true,
+          "identity_name": "your_bot_name"
+        },
+        "nima-recall-live": {
+          "enabled": true
+        },
+        "nima-affect": {
+          "enabled": true,
+          "identity_name": "your_bot_name",
+          "baseline": "guardian"
+        }
+      }
+    }
+  }
 JSONEOF
 echo -e "${YELLOW}└─────────────────────────────────────────────────────────────┘${NC}"
 echo ""

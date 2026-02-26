@@ -97,7 +97,7 @@ for hook in nima-memory nima-recall-live nima-affect; do
     fi
     
     # Compare each file
-    for src_file in $(find "$SOURCE" -type f -name "*.js" -o -name "*.py" -o -name "*.json" | grep -v __pycache__ | grep -v node_modules); do
+    for src_file in $(find "$SOURCE" -type f \( -name "*.js" -o -name "*.py" -o -name "*.json" \) | grep -v __pycache__ | grep -v node_modules); do
         rel_path="${src_file#$SOURCE/}"
         inst_file="$INSTALLED/$rel_path"
         
@@ -276,7 +276,7 @@ conn.close()
     
     echo ""
     echo "   Backup at: $BACKUP_DIR"
-    echo "   To rollback: cp -r $BACKUP_DIR/* $EXTENSIONS_DIR/"
+    echo "   To rollback: cp -r $BACKUP_DIR/nima-* $EXTENSIONS_DIR/"
 else
     echo "   [dry-run] No changes made."
     echo "   Run without --dry-run to apply."

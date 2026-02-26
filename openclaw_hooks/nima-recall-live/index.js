@@ -143,7 +143,7 @@ function extractUserMessage(prompt) {
     if (line.startsWith("🎭")) continue;
     if (line.length < 10) continue;
     if (line.startsWith("[message_id:")) continue;
-    if (line.startsWith("<media:")) continue;
+    if (line.startsWith("<media:") && !line.includes("<media:audio>")) continue;
     if (line.startsWith("{") || line.startsWith("}")) continue; // JSON fragments
     if (line.startsWith('"') && line.endsWith(',')) continue; // JSON fields
     if (line.includes("doctorHint") || line.includes("sessionKey")) continue;

@@ -27,7 +27,7 @@ Done. Your bot now has persistent memory.
 
 ## What Gets Installed
 
-```
+```text
 ~/.nima/
 ├── memory/
 │   └── graph.sqlite      # SQLite database (10+ tables)
@@ -45,7 +45,7 @@ Done. Your bot now has persistent memory.
 
 ## How It Works
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────────┐
 │                        NIMA Memory Flow                              │
 └─────────────────────────────────────────────────────────────────────┘
@@ -355,7 +355,7 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 3. Check logs: `tail -f ~/.nima/logs/nima-*.log`
 4. Is the database writable?
    ```bash
-   python3 -c "import sqlite3; c=sqlite3.connect('~/.nima/memory/graph.sqlite'); c.execute('SELECT 1'); print('OK')"
+   python3 -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.nima/memory/graph.sqlite')); c.execute('SELECT 1'); print('OK')"
    ```
 
 ### "Recall not injecting context"

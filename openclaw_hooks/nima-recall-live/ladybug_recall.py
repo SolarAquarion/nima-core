@@ -363,7 +363,7 @@ def get_voyage_embedding(text: str, verbose: bool = False) -> Optional[List[floa
 
     # Direct API call fallback
     import urllib.request, json as _json
-    api_key = os.environ.get("VOYAGE_API_KEY", "pa-986IQ7RbgODIrUUJ-7RMx7ZuFuqZcMPYowHSOa7f5k4")
+    api_key = os.environ.get("VOYAGE_API_KEY")
     if not api_key:
         return None
     try:
