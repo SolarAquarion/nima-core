@@ -16,7 +16,9 @@
  * Date: 2026-02-26
  */
 
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +38,7 @@ const QUERY_TIMEOUT_MS = 8000;
 const MIN_QUERY_LENGTH = 3;
 
 // Cache to avoid re-embedding identical messages
-let lastCacheKey = "";
+let lastQuery = "";
 let lastResult = "";
 let lastQueryTime = 0;
 const CACHE_TTL_MS = 5000;
@@ -74,7 +76,7 @@ function indexExists(indexPath) {
 /**
  * Run the skill_router.py script and return the <available_skills> XML block.
  */
-function runRouter(query, topK, useVoyage, indexPath) {
+async function runRouter(query, topK, useVoyage, indexPath) {
   const env = {
     ...process.env,
     SKILL_ROUTER_INDEX: indexPath || DEFAULT_INDEX_PATH,
@@ -88,13 +90,13 @@ function runRouter(query, topK, useVoyage, indexPath) {
     ...(useVoyage === false ? ["--no-voyage"] : []),
   ];
 
-  const result = execFileSync(PYTHON_BIN, args, {
+  const result = await execFileAsync(PYTHON_BIN, args, {
     timeout: QUERY_TIMEOUT_MS,
     encoding: "utf8",
     env,
   });
 
-  return result.trim();
+  return result.stdout.trim();
 }
 
 /**
@@ -127,22 +129,24 @@ export default {
     const query = extractUserMessage(ctx);
     if (!query || query.length < MIN_QUERY_LENGTH) return;
 
-    // Cache check — composite key includes config params
+    // Cache check
     const now = Date.now();
-    const cacheKey = `${query}|${topK}|${useVoyage}|${indexPath}`;
-    if (cacheKey === lastCacheKey && (now - lastQueryTime) < CACHE_TTL_MS && lastResult) {
-      ctx.skillsOverride = lastResult;
+    if (query === lastQuery && (now - lastQueryTime) < CACHE_TTL_MS && lastResult) {
+      ctx.systemPromptSuffix = (ctx.systemPromptSuffix || "") + "\n\n" + lastResult;
       return;
     }
 
     try {
-      const xmlBlock = runRouter(query, topK, useVoyage, indexPath);
+      const xmlBlock = await runRouter(query, topK, useVoyage, indexPath);
 
       if (xmlBlock && xmlBlock.includes("<available_skills>")) {
+        // Replace the full skill list injection with the dynamic one
+        // OpenClaw injects <available_skills> into systemPromptSuffix —
+        // we override it here with the trimmed version.
         ctx.skillsOverride = xmlBlock;
 
         // Cache result
-        lastCacheKey = cacheKey;
+        lastQuery = query;
         lastResult = xmlBlock;
         lastQueryTime = now;
 
