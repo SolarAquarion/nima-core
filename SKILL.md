@@ -2,10 +2,48 @@
 name: nima-core
 description: "Noosphere Integrated Memory Architecture — Complete cognitive stack for AI agents: persistent memory, emotional intelligence, dream consolidation, hive mind, precognitive recall, and lucid moments. 4 embedding providers, LadybugDB graph backend, zero-config install. nima-core.ai"
 version: 3.2.0
-metadata: {"openclaw":{"emoji":"🧠","source":"https://github.com/lilubot/nima-core","homepage":"https://nima-core.ai","requires":{"bins":["python3","node"],"env":[]},"optional_env":{"NIMA_DATA_DIR":"Override default ~/.nima data directory","NIMA_EMBEDDER":"voyage|openai|ollama|local (default: local — zero external calls)","VOYAGE_API_KEY":"Required when NIMA_EMBEDDER=voyage","OPENAI_API_KEY":"Required when NIMA_EMBEDDER=openai","NIMA_OLLAMA_MODEL":"Model name when NIMA_EMBEDDER=ollama","NIMA_VOICE_TRANSCRIBER":"whisper|local (for voice notes)","WHISPER_MODEL":"tiny|base|small|medium|large","ANTHROPIC_API_KEY":"For memory pruner LLM distillation (opt-in only)"},"permissions":{"reads":["~/.nima/"],"writes":["~/.nima/","~/.openclaw/extensions/nima-*/"],"network":["voyage.ai (only if NIMA_EMBEDDER=voyage)","openai.com (only if NIMA_EMBEDDER=openai)"]},"external_calls":"All external API calls are opt-in via explicit env vars. Default mode uses local embeddings with zero network calls."}}
+metadata:
+  {
+    "openclaw": {
+      "emoji": "🧠",
+      "source": "https://github.com/lilubot/nima-core",
+      "homepage": "https://nima-core.ai",
+      "requires": { "bins": ["python3", "node"] },
+      "install": [
+        {
+          "id": "shell",
+          "kind": "shell",
+          "script": "install.sh",
+          "label": "Install NIMA Core (creates ~/.nima, pip-installs dependencies, copies OpenClaw hooks)"
+        }
+      ],
+      "permissions": {
+        "reads":   ["~/.nima/", "~/.openclaw/extensions/nima-*/"],
+        "writes":  ["~/.nima/", "~/.openclaw/extensions/nima-*/"],
+        "network": [
+          "voyage.ai (only if NIMA_EMBEDDER=voyage)",
+          "openai.com (only if NIMA_EMBEDDER=openai or ANTHROPIC_API_KEY set)",
+          "anthropic.com (only if ANTHROPIC_API_KEY set — memory pruner)"
+        ]
+      },
+      "optional_env": {
+        "NIMA_DATA_DIR":         "Override default ~/.nima data directory",
+        "NIMA_EMBEDDER":         "voyage|openai|ollama|local (default: local — zero external calls)",
+        "VOYAGE_API_KEY":        "Required when NIMA_EMBEDDER=voyage",
+        "OPENAI_API_KEY":        "Required when NIMA_EMBEDDER=openai",
+        "NIMA_OLLAMA_MODEL":     "Model name when NIMA_EMBEDDER=ollama",
+        "NIMA_VOICE_TRANSCRIBER":"whisper|local (for voice notes)",
+        "WHISPER_MODEL":         "tiny|base|small|medium|large",
+        "ANTHROPIC_API_KEY":     "For memory pruner LLM distillation (opt-in only)",
+        "HIVE_ENABLED":          "1 to enable multi-agent memory sharing via shared DB",
+        "HIVE_REDIS_URL":        "Redis URL for real-time hive pub/sub (optional, HIVE_ENABLED=1)"
+      },
+      "external_calls": "All external API calls are opt-in via explicit env vars. Default mode uses local embeddings with zero network calls. install.sh does pip install nima-core and optional real-ladybug; review before running in shared/production environments."
+    }
+  }
 ---
 
-# NIMA Core 3.1
+# NIMA Core 3.2
 
 **Noosphere Integrated Memory Architecture** — A complete cognitive stack for AI agents: persistent memory, emotional intelligence, dream consolidation, hive mind, and precognitive recall.
 
