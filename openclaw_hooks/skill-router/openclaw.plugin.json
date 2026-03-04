@@ -10,7 +10,7 @@
     "additionalProperties": false,
     "properties": {
       "enabled": { "type": "boolean", "description": "Enable dynamic skill routing" },
-      "topK": { "type": "number", "description": "Max skills to inject per turn (default: 10)" },
+      "topK": { "type": "integer", "minimum": 1, "default": 10, "description": "Max skills to inject per turn" },
       "useVoyage": { "type": "boolean", "description": "Use Voyage embeddings for retrieval (default: true, falls back to BM25)" },
       "skipSubagents": { "type": "boolean", "description": "Skip subagent sessions (default: true)" },
       "indexPath": { "type": "string", "description": "Path to skill index SQLite DB (default: ~/.openclaw/skill_router/index.db)" }
