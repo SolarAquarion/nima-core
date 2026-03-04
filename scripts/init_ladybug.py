@@ -141,6 +141,29 @@ REL_TABLES = [
         )""",
         "derived_from — InsightNode/DreamNode → source MemoryNodes",
     ),
+    (
+        """CREATE REL TABLE IF NOT EXISTS governs (
+            FROM ProtocolNode TO MemoryNode
+        )""",
+        "governs — ProtocolNode → MemoryNode (governance link)",
+    ),
+]
+
+NODE_TABLES = NODE_TABLES + [
+    (
+        """CREATE NODE TABLE IF NOT EXISTS ProtocolNode (
+            id     STRING PRIMARY KEY,
+            name   STRING,
+            rule   STRING,
+            domain STRING DEFAULT 'general',
+            priority INTEGER DEFAULT 3,
+            trigger_keywords STRING DEFAULT '[]',
+            active INTEGER DEFAULT 1,
+            created_at STRING,
+            updated_at STRING
+        )""",
+        "ProtocolNode — constitutional governance rules (Athena-inspired)",
+    ),
 ]
 
 
