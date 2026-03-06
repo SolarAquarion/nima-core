@@ -11,7 +11,7 @@ Optimizations:
   - Deferred summary loading (load only after final scoring)
   - Affect-weighted reranking (emotional resonance)
 
-Author: NIMA Core Team
+Author: Lilu + David Dorta
 Date: 2026-02-14
 Updated: 2026-02-15 (Consolidated from v1/v2/v3)
 """
@@ -339,7 +339,7 @@ def load_summaries_for_turns(db, turn_ids: List[str]) -> Dict[str, Dict]:
     for row in cursor:
         tid = row[0]
         if tid not in results:
-            results[tid] = {'layers': {}, 'who': row[3] or 'unknown', 'affect': {}}
+            results[tid] = {'layers': {}, 'who': row[3] or 'unknown', 'affect': {}, 'dismissal_count': 0}
         results[tid]['layers'][row[1]] = row[2] or ''
         if row[4]:
             results[tid]['affect'] = parse_affect_json(row[4])
@@ -362,6 +362,30 @@ def compute_affect_resonance(memory_affect: Dict, current_affect: Dict) -> float
             dimensions += 1
     
     return 1.0 - min(total_diff / max(dimensions, 1), 1.0) if dimensions > 0 else 0.5
+
+def compute_decay_retention(memory_timestamp: int, decay_rate: float, current_time: int) -> float:
+    """Compute memory retention using Ebbinghaus decay curve.
+    
+    R = e^(-λt) where λ = decay_rate, t = time_elapsed
+    """
+    import math
+    time_elapsed_days = (current_time - memory_timestamp) / (1000 * 60 * 60 * 24)
+    retention = math.exp(-decay_rate * time_elapsed_days)
+    return max(0.1, min(1.0, retention))
+
+def compute_dismissal_suppression(dismissal_count: int) -> float:
+    """Compute suppression factor for dismissed memories.
+    
+    Memories dismissed multiple times should surface less often.
+    """
+    if dismissal_count == 0:
+        return 1.0
+    elif dismissal_count <= 2:
+        return 0.8
+    elif dismissal_count <= 5:
+        return 0.5
+    else:
+        return 0.2  # Heavily suppressed
 
 def compute_affect_bleed(memories: List[Dict], current_affect: Dict, 
                          bleed_factor: float = 0.08) -> Dict[str, float]:
@@ -426,13 +450,42 @@ def lazy_recall(query_text: str, db_path: str = DEFAULT_DB,
         # 2. FTS search (always run)
         fts_candidates = fts_search(db, query_text, max_results, min_timestamp)
         
-        # 3. Check if we can skip embedding
+        # 2b. INSIGHT LAYER: Query with higher priority
+        # Insights are compressed meaning - weight them 2x
+        insight_candidates = []
+        cursor = db.execute("""
+            SELECT n.turn_id, n.timestamp, n.summary, 0 as fts_score
+            FROM memory_nodes n
+            JOIN memory_fts fts ON n.id = fts.rowid
+            WHERE memory_fts MATCH ?
+              AND n.layer = 'insight'
+              AND n.timestamp >= ?
+            ORDER BY n.timestamp DESC
+            LIMIT ?
+        """, (sanitize_fts5_query(query_text), min_timestamp, max_results))
+        
+        for r in cursor:
+            insight_candidates.append({
+                'turn_id': r[0],
+                'timestamp': r[1],
+                'fts_score': 5,  # Low score = high relevance (but we'll boost below)
+                'layer': 'insight',
+                'summary': r[2]
+            })
+        
+        # 3. Check if we can skip embedding - FIX: FTS LOW score = GOOD match, HIGH = BAD
+        # So we skip embeddings only if FTS found EXACT matches (score near 0), not just keyword matches
         skipped_embedding = False
         if fts_candidates and len(fts_candidates) >= FTS_MIN_RESULTS:
             best_fts_score = min(c.get('fts_score', 999) for c in fts_candidates)
-            if best_fts_score < FTS_CONFIDENCE_THRESHOLD:
+            # FIX: Skip only if FTS score is VERY LOW (near 0 = exact match)
+            # Keep embeddings for semantic search on most queries
+            if best_fts_score < 0.5:  # Only skip if EXACT match found
                 skipped_embedding = True
-                print(f"[lazy_recall] Skipping embedding (FTS score {best_fts_score:.1f})", 
+                print(f"[lazy_recall] Skipping embedding (FTS exact match: {best_fts_score:.1f})", 
+                      file=sys.stderr)
+            else:
+                print(f"[lazy_recall] Using embedding search (FTS score: {best_fts_score:.1f})", 
                       file=sys.stderr)
         
         # 4. Embedding search (if needed)
@@ -464,19 +517,44 @@ def lazy_recall(query_text: str, db_path: str = DEFAULT_DB,
             else:
                 merged[tid] = c
         
+        # Add insight candidates with boosted scores
+        for c in insight_candidates:
+            tid = c.get('turn_id', f"insight_{c.get('timestamp')}")
+            c['is_insight'] = True
+            merged[tid] = c
+        
         # 6. Score without loading summaries
         candidates = list(merged.values())
+        current_time = int(datetime.now().timestamp() * 1000)
+        
         for c in candidates:
             fts_norm = min(c.get('fts_score', 0) / 50, 1.0)
             emb_norm = c.get('emb_score', 0)
             affect_res = compute_affect_resonance(c.get('affect', {}), current_affect or {})
             
+            # NEW: Decay retention based on memory age
+            memory_timestamp = c.get('timestamp', current_time)
+            decay_rate = 0.023  # ~30-day half-life for episodic memories
+            retention = compute_decay_retention(memory_timestamp, decay_rate, current_time)
+            
+            # NEW: Suppression for dismissed memories
+            dismissal_count = c.get('dismissal_count', 0)
+            suppression = compute_dismissal_suppression(dismissal_count)
+            
             if skipped_embedding or not use_embedding:
-                c['score'] = (fts_norm * 0.85) + (affect_res * 0.15)
+                # FTS-only scoring: FTS (40%) + affect (30%) + retention (20%) + freshness (10%)
+                c['score'] = (fts_norm * 0.40) + (affect_res * 0.30) + (retention * 0.20) + (suppression * 0.10)
             else:
-                c['score'] = (fts_norm * 0.35) + (emb_norm * 0.50) + (affect_res * 0.15)
+                # Hybrid scoring: FTS (25%) + embedding (35%) + affect (20%) + retention (15%) + suppression (5%)
+                c['score'] = (fts_norm * 0.25) + (emb_norm * 0.35) + (affect_res * 0.20) + (retention * 0.15) + (suppression * 0.05)
+            
+            # INSIGHT BOOST: Compressed meaning gets 1.5x weight
+            if c.get('is_insight'):
+                c['score'] *= 1.5
             
             c['affect_resonance'] = affect_res
+            c['retention'] = retention
+            c['suppression'] = suppression
         
         # 7. Sort and take top N
         ranked = sorted(candidates, key=lambda x: x.get('score', 0), reverse=True)[:max_results]
@@ -499,13 +577,37 @@ def lazy_recall(query_text: str, db_path: str = DEFAULT_DB,
         # 9. Compute affect bleed
         affect_bleed = compute_affect_bleed(ranked, current_affect)
         
-        # 10. Format output
+        # 10. Format output (filter low-quality memories)
+        MIN_INPUT_WORDS = 2  # Skip single-word inputs like "yes", "ok"
+        ROUTINE_RESPONSES = {'yes', 'ok', 'sure', 'no', 'yep', 'nope', 'yeah', 'done', 'thanks', 'thank you', 'cool', 'good', 'great', 'nice'}
+        
         output = []
         for r in ranked:
+            # INSIGHT LAYER: Format differently
+            if r.get('is_insight'):
+                summary = r.get('summary', '')
+                output.append(f"[INSIGHT] {summary[:200]}")
+                continue
+            
             parts = []
             layers = r.get('layers', {})
-            if layers.get('input'):
-                parts.append(f"In: {layers['input'][:100]}")
+            input_text = layers.get('input', '') or ''
+            output_text = layers.get('output', '') or ''
+            
+            # Skip noise entries (timestamps, recall blocks, system messages)
+            NOISE_PATTERNS = ['Current time:', '[NIMA RECALL', 'HEARTBEAT_OK', 'NO_REPLY']
+            combined = input_text + output_text
+            if any(p in combined for p in NOISE_PATTERNS) and len(combined.strip()) < 400:
+                continue
+            
+            # Skip routine_acknowledgment memories (single-word inputs)
+            input_words = input_text.strip().split()[:3]  # First 3 words
+            first_word = input_words[0].lower() if input_words else ''
+            if len(input_words) <= 1 and first_word in ROUTINE_RESPONSES:
+                continue  # Skip this low-quality memory
+            
+            if input_text:
+                parts.append(f"In: {input_text[:100]}")
             if layers.get('output'):
                 parts.append(f"Out: {layers['output'][:100]}")
             if layers.get('contemplation'):
