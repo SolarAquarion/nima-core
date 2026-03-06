@@ -27,7 +27,7 @@ import sqlite3
 import logging
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 logger = logging.getLogger("nima.dream_db_sync")
 
@@ -669,4 +669,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     results = sync_all(verbose=not args.quiet)
     if not args.quiet:
-        print(f"\n🌙 Dream DB sync complete")
+        print("\n🌙 Dream DB sync complete")

@@ -39,7 +39,7 @@ import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,7 @@ class HiveMind:
         seen_ids = set()
 
         # Build layer filter string for Cypher
-        layers_str = "[" + ",".join(f'"{l}"' for l in self.memory_types_to_query) + "]"
+        layers_str = "[" + ",".join(f'"{layer}"' for layer in self.memory_types_to_query) + "]"
 
         # Try LadybugDB first
         if HAS_LADYBUG:
@@ -623,7 +623,8 @@ __all__ = ["HiveMind", "HiveBus", "capture_agent_result", "get_swarm_status"]
 
 def _swarm_cli():
     """CLI: nima-swarm — show swarm status or capture a test result."""
-    import argparse, json as _json
+    import argparse
+    import json as _json
     parser = argparse.ArgumentParser(description="NIMA Swarm Status (Proposal 07)")
     parser.add_argument("--hours",   type=int,   default=24,  help="Lookback hours")
     parser.add_argument("--capture", nargs=3, metavar=("AGENT", "SUMMARY", "MODEL"),
