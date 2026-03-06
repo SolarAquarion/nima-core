@@ -15,9 +15,7 @@ Environment Variables:
 - ANTHROPIC_API_KEY: Anthropic API key for LLM distillation (optional, falls back to extractive)
 """
 import os
-import sys
 import json
-import math
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path

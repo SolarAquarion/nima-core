@@ -45,7 +45,6 @@ import os
 import re
 import sys
 import json
-import math
 import random
 import hashlib
 import sqlite3
@@ -57,8 +56,8 @@ import threading
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict, deque
-from dataclasses import dataclass, field, asdict
-from typing import Dict, List, Optional, Set, Tuple, Union
+from dataclasses import dataclass, asdict
+from typing import Dict, List, Optional, Set, Union
 
 __all__ = [
     "DreamConsolidator", "consolidate",
@@ -964,11 +963,12 @@ class DreamConsolidator:
                 logger.info(f"Loaded {len(memories)} memories ({hours}h window).")
 
             # 2. VSA dream vector (optional, requires numpy)
-            dream_vector = None
+            # NOTE: dream_vector is computed for future use (pattern anchoring, etc.)
+            _dream_vector = None
             if _HAS_NUMPY:
                 embeddings = [m.get("embedding") for m in memories if m.get("embedding")]
                 if embeddings:
-                    dream_vector = blend_dream_vector(embeddings)
+                    _dream_vector = blend_dream_vector(embeddings)
                     if verbose:
                         logger.info(f"VSA dream vector blended from {len(embeddings)} embeddings.")
 

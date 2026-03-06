@@ -14,13 +14,12 @@ Strategy:
 Part of nima-core — Proposal 01: Living Memory Ecology (Phase 2)
 """
 
-import sys
 import os
 import time
 import json
 import logging
 import random
-from typing import List, Dict, Optional, Tuple, Set
+from typing import List, Dict, Optional, Set
 
 # Import real_ladybug (installed package or fallback)
 try:
@@ -293,21 +292,21 @@ class DarwinianEngine:
             survivor = max(group, key=lambda x: (x.get("strength", 1.0), len(x["text"])))
             losers = [m for m in group if m["id"] != survivor["id"]]
 
-            logger.info(f"Merge: survivor={survivor['id']} absorbs {[l['id'] for l in losers]}")
+            logger.info(f"Merge: survivor={survivor['id']} absorbs {[loser['id'] for loser in losers]}")
 
             if self.dry_run:
                 logger.info(f"  [DRY RUN] Keep {survivor['id']}: {survivor['text'][:60]}...")
-                for l in losers:
-                    logger.info(f"  [DRY RUN] Ghost {l['id']}: {l['text'][:60]}...")
+                for loser in losers:
+                    logger.info(f"  [DRY RUN] Ghost {loser['id']}: {loser['text'][:60]}...")
                 continue
 
             # Absorb 20% of each loser's strength
-            absorbed = sum(l.get("strength", 1.0) * 0.2 for l in losers)
+            absorbed = sum(loser.get("strength", 1.0) * 0.2 for loser in losers)
             new_strength = min(1.0, survivor.get("strength", 1.0) + absorbed)
 
             self.connect()
             try:
-                loser_ids_str = "[" + ",".join(str(l["id"]) for l in losers) + "]"
+                loser_ids_str = "[" + ",".join(str(loser["id"]) for loser in losers) + "]"
 
                 self.conn.execute(f"""
                     MATCH (n:MemoryNode)

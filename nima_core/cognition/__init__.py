@@ -1,5 +1,48 @@
 """NIMA Core cognition module."""
 
+# Sparse Block VSA for memory efficiency
+from .sparse_block_vsa import SparseBlockHDVector
+
+# Sparse Block Memory - VSA episodic memory
+from .sparse_block_memory import (
+    SparseBlockMemory,
+    SparseBlockConfig,
+    BlockSelectionLearner,
+)
+
+# Phi Estimator - Integrated Information measurement
+from .phi_estimator import (
+    PhiEstimator,
+    PhiMeasurement,
+    measure_workspace_integration,
+)
+
+# Consciousness Workspace - Global Workspace Theory implementation
+from .consciousness_workspace import (
+    GlobalWorkspace,
+    WorkspaceEntry,
+    Agent,
+    AffectiveCore,
+    Affects,
+    ConsciousnessMetacognitive,
+)
+
+# Schema Extractor - Knowledge extraction from memories
+from .schema_extractor import (
+    SchemaExtractor,
+    Schema,
+    Entity,
+    Relationship,
+    EventPattern,
+)
+
+# Theory of Mind - Mental state attribution
+from .theory_of_mind import (
+    TheoryOfMind,
+    MentalState,
+    PerspectiveFrame,
+)
+
 # Cross-affect interactions
 from .affect_interactions import (
     apply_cross_affect_interactions,
@@ -59,6 +102,33 @@ from .archetypes import (
 )
 
 __all__ = [
+    # Sparse Block VSA
+    "SparseBlockHDVector",
+    "SparseBlockConfig",
+    # Sparse Block Memory
+    "SparseBlockMemory",
+    "BlockSelectionLearner",
+    # Phi Estimator
+    "PhiEstimator",
+    "PhiMeasurement",
+    "measure_workspace_integration",
+    # Consciousness Workspace
+    "GlobalWorkspace",
+    "WorkspaceEntry",
+    "Agent",
+    "AffectiveCore",
+    "Affects",
+    "ConsciousnessMetacognitive",
+    # Schema Extractor
+    "SchemaExtractor",
+    "Schema",
+    "Entity",
+    "Relationship",
+    "EventPattern",
+    # Theory of Mind
+    "TheoryOfMind",
+    "MentalState",
+    "PerspectiveFrame",
     # Cross-affect interactions
     "apply_cross_affect_interactions",
     "get_interaction_effects",

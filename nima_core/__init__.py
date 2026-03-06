@@ -1,6 +1,6 @@
 """NIMA Core — Dynamic Affect System for AI agents."""
 
-__version__ = "3.2.0"
+__version__ = "3.3.0"
 
 from .cognition.dynamic_affect import DynamicAffectSystem, AffectVector, get_affect_system
 from .cognition.personality_profiles import PersonalityManager, get_profile, list_profiles
@@ -18,6 +18,9 @@ from .cognition.archetypes import (
 from .logging_config import get_logger
 from .metrics import get_metrics, Timer, RECALL_QUERY_MS, RECALL_CACHE_HITS, AFFECT_UPDATE_MS, MEMORY_STORE_MS
 from .connection_pool import get_pool
+
+# Storage layer (now a proper subpackage)
+from . import storage
 
 # Dream consolidation
 from .dream_consolidation import (
@@ -44,6 +47,7 @@ __all__ = [
     "baseline_from_description",
     "__version__",
     # Infrastructure
+    "storage",
     "get_logger",
     "get_metrics",
     "Timer",
@@ -107,7 +111,7 @@ except ImportError:
 
 def main():
     """CLI entry point — runs setup wizard."""
-    import subprocess, sys
+    import subprocess
     # Find and run install.sh from package directory
     import os
     pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

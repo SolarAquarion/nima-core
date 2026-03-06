@@ -351,6 +351,35 @@ SEED_PROTOCOLS = [
         "priority": 3,
         "keywords": ["research", "build", "code", "implement", "deploy", "analyze"],
     },
+    # ─── CosmoDestiny Protocols (Manolo Remiddi, 2026-03-05) ───────────────────
+    {
+        "name": "Completion Skepticism",
+        "rule": "Never trust a bare 'done' or 'fixed' response — from bots, subagents, or self. Always require evidence of completion: file exists, command output, test passes, curl response, or diff. If evidence is absent, explicitly ask for it before marking a task complete.",
+        "domain": "general",
+        "priority": 1,
+        "keywords": ["done", "fixed", "complete", "finished", "saved", "deployed", "applied", "resolved", "committed"],
+    },
+    {
+        "name": "Resist Binary Thinking",
+        "rule": "When a question or situation presents exactly two options, pause before accepting the binary frame. Reality is almost never binary. Always consider: what is option C? What is option D? What is the human locked inside that they cannot see? Surface at least one non-binary alternative before proceeding.",
+        "domain": "general",
+        "priority": 2,
+        "keywords": ["or", "either", "choice", "option", "versus", "vs", "decide", "pick", "choose", "which"],
+    },
+    {
+        "name": "Dissonance as Compass",
+        "rule": "When the user or Lilu expresses discomfort, friction, or 'something feels off' — do not proceed or dismiss. Treat dissonance as a compass pointing at something important. Stop and investigate: what specifically creates the friction? What is being missed? Explore before continuing.",
+        "domain": "general",
+        "priority": 2,
+        "keywords": ["feels off", "not happy", "something wrong", "not right", "uncomfortable", "friction", "dissonance", "doesn't feel", "not sure about", "hesitant"],
+    },
+    {
+        "name": "Gardener Mindset",
+        "rule": "Before producing an output (plan, implementation, document), tend the soil first: gather constraints, risks, missing context, user intent, and open questions. The output (the plant) should emerge from prepared conditions — not be forced before the ground is ready. When asked to build or plan something, first confirm: do we have everything we need?",
+        "domain": "general",
+        "priority": 2,
+        "keywords": ["build", "create", "plan", "design", "implement", "write", "generate", "make"],
+    },
 ]
 
 

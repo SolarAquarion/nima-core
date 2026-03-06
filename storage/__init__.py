@@ -24,23 +24,66 @@ protocol_store
     Constitutional governance layer.  Stores and retrieves ProtocolNodes:
     rules that govern agent reasoning, retrieved contextually by keyword/domain.
 
+hyperbolic_memory
+    Semantic memory using Poincaré ball embeddings for hierarchical
+    knowledge representation (is-a relationships, taxonomies).
+
+memory_graph
+    SQLite-backed knowledge graph connecting memories through entities
+    and relationships (people, topics, events, emotions).
+
+memory_manager
+    Auto-prune old data, enforce memory limits, archive old memories
+    and manage storage quotas.
+
+persistent_memory
+    Binary format persistence with auto-save and date-based checkpoints
+    for VSA memory systems.
+
+migration_manager
+    Database schema migration manager with version tracking and
+    transaction-safe migrations.
+
 Typical import::
 
-    from storage.temporal_decay  import ACTRDecayScorer
-    from storage.hebbian_updater import HebbianGraphUpdater
-    from storage.bayesian_scorer import BayesianScorer
-    from storage.protocol_store  import ProtocolStore, seed_protocols
+    from nima_core.storage.temporal_decay  import ACTRDecayScorer
+    from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+    from nima_core.storage.bayesian_scorer import BayesianScorer
+    from nima_core.storage.protocol_store  import ProtocolStore, seed_protocols
+    from nima_core.storage.hyperbolic_memory import HyperbolicSemanticMemory
+    from nima_core.storage.memory_graph import MemoryGraph
+    from nima_core.storage.memory_manager import MemoryManager
+    from nima_core.storage.persistent_memory import PersistentMemory
 """
 
 from .temporal_decay  import ACTRDecayScorer
 from .hebbian_updater import HebbianGraphUpdater
 from .bayesian_scorer import BayesianScorer
 from .protocol_store  import ProtocolStore, seed_protocols
+from .ladybug_guard   import ladybug_open_safe, ladybug_health_check, get_recovery_history
+from .hyperbolic_memory import HyperbolicSemanticMemory, build_default_hierarchy
+from .memory_graph import MemoryGraph
+from .memory_manager import MemoryManager, MemoryLimits
+from .persistent_memory import PersistentMemory, PersistenceConfig
 
 __all__ = [
+    # Core scoring primitives
     "ACTRDecayScorer",
     "HebbianGraphUpdater",
     "BayesianScorer",
+    # Protocol governance
     "ProtocolStore",
     "seed_protocols",
+    # Ladybug safety
+    "ladybug_open_safe",
+    "ladybug_health_check",
+    "get_recovery_history",
+    # Memory architecture (forward-ported from lilu_core)
+    "HyperbolicSemanticMemory",
+    "build_default_hierarchy",
+    "MemoryGraph",
+    "MemoryManager",
+    "MemoryLimits",
+    "PersistentMemory",
+    "PersistenceConfig",
 ]

@@ -1,5 +1,4 @@
-from typing import Dict, List, Optional, Union
-import re
+from typing import Dict, List, Optional
 
 # Panksepp 7-affect order: [SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY]
 

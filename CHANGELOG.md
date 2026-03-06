@@ -5,6 +5,28 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-03-05
+
+### Added
+- **`nima_core/storage/` subpackage** — Storage is now a proper subpackage of `nima_core`:
+  - Import via `from nima_core.storage import ...` (new recommended style)
+  - Backward compatible: `from storage import ...` still works
+  - New modules forward-ported from lilu_core:
+    - `ladybug_guard.py` — LadybugDB WAL auto-recovery with corruption detection
+    - `hyperbolic_memory.py` — Poincaré ball embeddings for hierarchical semantic memory
+    - `memory_graph.py` — SQLite-backed knowledge graph (entities, relationships)
+    - `memory_manager.py` — Auto-prune, memory limits, archive management
+    - `persistent_memory.py` — Binary format VSA persistence with checkpoints
+    - `migration_manager.py` — Schema migration with version tracking
+
+### Changed
+- Bumped version to 3.3.0
+- `nima_core.__init__` now exports `storage` submodule
+
+### Upgrade Notes
+- **Bots**: Run `cd ~/.nima/repo && git pull` to get the new structure
+- Both import styles work — no breaking changes for existing code
+
 ## [3.2.0] - 2026-03-04
 
 ### Added

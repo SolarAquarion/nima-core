@@ -61,8 +61,6 @@ logger = logging.getLogger(__name__)
 from .exceptions import (
     InvalidAffectNameError,
     AffectValueError,
-    BaselineValidationError,
-    StatePersistenceError,
 )
 from .affect_interactions import apply_cross_affect_interactions
 from .affect_history import AffectHistory
