@@ -1,58 +1,65 @@
-# Python
+# Python artifacts
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
-*.egg-info/
-dist/
+.Python
 build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
 *.egg
 
 # Virtual environments
-.venv/
-venv/
+.env
+.venv
 env/
-
-# NIMA data (user-generated, not tracked)
-nima_data/
-models/*.pt
+venv/
+ENV/
+env.bak/
+venv.bak/
 
 # IDE
-.vscode/
 .idea/
+.vscode/
 *.swp
 *.swo
-.serena/
+*~
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+nosetests.xml
+coverage.xml
+*.cover
+*.py.cover
+
+# Jupyter
+.ipynb_checkpoints
 
 # OS
 .DS_Store
 Thumbs.db
 
-# Environment
-.env
-
-# Internal review artifacts (not for distribution)
-CODE_REVIEW*.md
-FIXES_SUMMARY.md
-VERIFICATION_REPORT.md
-PRIVACY_AUDIT.md
-
-# Test cache
-.pytest_cache/
-
-# Migration logs (runtime generated)
+# Project specific
+*.pt
+*.pth
+tmp/
+temp/
 *.log
-migration_*.log
-
-# Runtime artifacts
-*.jsonl
-truncation_*.json
-backup_*.json
-*.tmp
-
-# Test summaries (may contain absolute paths)
-TEST_SUMMARY.md
-TEST_COVERAGE_SUMMARY.md
-
-# Serena IDE cache
-.serena/
+logs/
+tests/
+examples/
+docs/_build/
