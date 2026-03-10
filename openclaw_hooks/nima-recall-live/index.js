@@ -18,6 +18,10 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 
+// Process guard - prevent multiple gateways
+import { acquireGatewayLock } from "./process_guard.js";
+acquireGatewayLock();
+
 // ESM __dirname polyfill
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
