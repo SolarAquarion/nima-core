@@ -5,6 +5,106 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.3] - 2026-03-10
+
+### Security & Quality Fixes (MEDIUM Severity Issues from Code Review)
+
+#### Security Hardening
+- **Path traversal protection** in `hybrid_search.py` and `sparse_retrieval.py`:
+  - Added `_is_safe_path()` method to validate file paths against allowed base directories
+  - All file paths now resolved with `Path.resolve()` before access
+  - Alias loading in `AliasExpander.from_json()` validates paths to prevent directory traversal
+  - Text file search skips files outside allowed directories
+
+#### Type Safety Improvements
+- **Complete type hints** in `sparse_retrieval.py`:
+  - Added `Optional[List[Dict]]` return types to `add_batch()`
+  - Added `-> None` return types to methods (`save()`, `_load_schemas()`, `add_batch()`)
+  - Added `-> 'SparseRetriever'` return type to `load()` classmethod
+  - Added `-> List[Dict]` return types to search methods
+
+#### File I/O Timeout Protection
+- **deep_memory_cleanup.py**:
+  - `atomic_torch_save()` now has 30-second timeout via SIGALRM
+  - All database connections use `timeout=30.0` parameter
+  - `clean_nima_core_db()`, `clean_old_db()`, `clean_latest_pt()` all accept `timeout` parameter
+  - Timeout handlers log operation, path, and exception type before re-raising
+
+#### Consistent Error Messages
+All error messages now include:
+- **Operation**: What was being attempted (e.g., `load_schema`, `search_text`)
+- **Path/File**: Relevant file or database path
+- **Exception Type and Details**: `ExceptionType: message`
+
+Files updated with consistent error logging:
+- `nima_core/storage/hybrid_search.py` — LadybugDB, SQLite, text file search
+- `nima_core/cognition/sparse_retrieval.py` — Schema loading, file save/load
+- `nima_core/scripts/deep_memory_cleanup.py` — All cleanup operations
+- `openclaw_hooks/nima-recall-live/lazy_recall.py` — Embedding, hybrid search, FTS5
+
+#### Retry Logic for LadybugDB
+- **`hybrid_search.py`** — `_search_ladybug()` now implements:
+  - 3 retry attempts with exponential backoff (2s, 4s, 8s)
+  - Graceful fallback to keyword search if vector search fails
+  - Detailed logging of each retry attempt with delay information
+
+#### Bug Fixes
+- **Memory leak in `sparse_retrieval.py`** — `add_batch()` now uses pre-projected values directly instead of re-projecting, eliminating O(n²) complexity
+- **Silent schema loading failures** — `_load_schemas()` now logs all errors with full context instead of passing
+- **Database connection leaks** — All database connections now use try/finally patterns to ensure cleanup
+
+### Changed
+- **LadybugDB search** now has `max_retries=3` and `base_delay=2.0` parameters in `_search_ladybug()`
+- **SparseRetriever.save/load** methods accept `timeout` parameter (default: 30 seconds)
+- **Batch processing** in sparse retriever is now O(n) instead of O(n²)
+
+### Upgrade Notes
+- **No breaking changes** — all modifications are backward compatible
+- **Recommended**: Update all bots to get latest security patches
+- **Optional**: Set custom timeouts via environment variables if 30s is insufficient
+
+---
+
+## [3.3.2] - 2026-03-10
+
+### Security Audit Fixes
+- Fixed hardcoded VOYAGE_API_KEY (now requires environment variable)
+- Fixed database connection leak in error paths (try/finally pattern)
+- Replaced bare except clauses with specific exception handling
+- Added 30-second timeout to SQLite connections
+
+---
+
+## [3.3.1] - 2026-03-10
+
+### Added
+- **Hybrid search** (`nima_core.storage.hybrid_search.HybridSearcher`) — combines keyword (BM25 FTS5) + semantic (LadybugDB embedding) + text file search with weighted score merging. Extracted from lilu_core's unified_recall.py (63KB) to provide production-grade hybrid search for all bots.
+  - `search(query, limit=10)` — unified search across all sources with re-ranking
+  - `search_semantic(query)` — LadybugDB embedding similarity
+  - `search_keyword(query)` — SQLite FTS5 BM25 keyword ranking
+  - `search_text(query)` — Markdown file grep-like matching
+  - Score merging with source weights (semantic=0.5, keyword=0.4, text=0.2)
+- **Sparse retrieval** (`nima_core.cognition.sparse_retrieval.SparseRetriever`) — learned 384D→50KD projections with 1% sparsity. 10x speedup at million-memory scale, 99.6% energy preserved.
+  - Index scan (1% = 50 dims) → Re-rank (10% = 500 dims) → Top-k
+  - Alias expansion for fuzzy matching
+  - Schema-augmented retrieval (boosts memories matching schema themes)
+  - Affective recall (emotion pipeline integration for emotional boosting)
+- **Updated nima-recall-live hook** (lazy_recall.py v5) to use SparseRetriever with HybridSearcher fallback
+
+### Upgrade Notes for Existing Installations
+- **Reinstall hooks** to get the updated nima-recall-live:
+  ```bash
+  # In nima-core repo directory
+  ./install.sh
+  # Or manually copy:
+  cp -r openclaw_hooks/* ~/.openclaw/extensions/
+  ```
+- **OR** just update lazy_recall.py:
+  ```bash
+  cp openclaw_hooks/nima-recall-live/lazy_recall.py ~/.openclaw/extensions/nima-recall-live/
+  ```
+- Restart gateway: `openclaw gateway restart`
+
 ## [3.3.0] - 2026-03-05
 
 ### Added
@@ -297,3 +397,18 @@ Each release includes:
 - **Removed** — Removed features
 - **Fixed** — Bug fixes
 - **Security** — Security improvements
+
+## [3.3.2] - 2026-03-10
+
+### Added
+- **Noise filtering** in lazy_recall.py v5.1 — auto-filters 20+ system noise patterns:
+  - Exec logs: "process exited", "command still running", "background task"
+  - Heartbeat: "read heartbeat", "heartbeat.ok", "no action needed"
+  - Affect headers: "AFFECT STATE", "dynamic affect", "mood: balanced"
+  - Too short: <15 chars
+- **memory_audit.py** — memory quality scanner
+- **deep_memory_cleanup.py** — cleans 3 stores (NIMA DB, lilu DB, latest.pt)
+
+### Changed
+- lazy_recall.py now calls is_noise() before returning memories
+- All 3 noise filtering scripts synced from lilu_core
