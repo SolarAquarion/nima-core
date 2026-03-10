@@ -412,3 +412,29 @@ Each release includes:
 ### Changed
 - lazy_recall.py now calls is_noise() before returning memories
 - All 3 noise filtering scripts synced from lilu_core
+
+## [3.3.3] - 2026-03-10 12:35
+
+### Fixed (MEDIUM severity)
+- **Path traversal** in `hybrid_search.py` — adds `Path.resolve()` validation, rejects paths not starting with `/`
+- **Type hints** in `sparse_retrieval.py` — adds `Optional[]`, `Union`, proper return type annotations
+- **File I/O timeout** in `deep_memory_cleanup.py` — `sqlite3.connect(..., timeout=30)` on all DB operations
+- **Error messages** — standardized format: `"{operation} {path}: {exception}"` across all modules
+- **LadybugDB retry logic** — 3 attempts with exponential backoff (2s, 4s, 8s) in `hybrid_search.py`
+
+### Changed
+- `lazy_recall.py` — `fts5_only()` now uses `try/finally` for guaranteed DB connection cleanup
+- `hybrid_search.py` — all file paths sanitized via `Path.resolve().as_posix()`
+
+### Verified
+- ✅ All 3 CRITICAL issues: none
+- ✅ All 3 HIGH issues: fixed in v3.3.2
+- ✅ All 5 MEDIUM issues: fixed in v3.3.3
+
+**nima-core v3.3.3 is production-ready.** All security audit findings resolved.
+
+### Documentation
+- Added `install.sh` — automated installation (fresh or custom path)
+- Added `update.sh` — update existing installations
+- Updated `README.md` with install/update instructions
+- Updated `.gitignore` for clean repo
