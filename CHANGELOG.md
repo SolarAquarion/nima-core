@@ -398,25 +398,21 @@ Each release includes:
 - **Fixed** — Bug fixes
 - **Security** — Security improvements
 
-## [3.3.2] - 2026-03-10
+## Release Notes Format
+
+Sections should follow this structure:
+
+### Fixed (severity)
+- **Component** — description (file:line)
 
 ### Added
-- **Noise filtering** in lazy_recall.py v5.1 — auto-filters 20+ system noise patterns:
-  - Exec logs: "process exited", "command still running", "background task"
-  - Heartbeat: "read heartbeat", "heartbeat.ok", "no action needed"
-  - Affect headers: "AFFECT STATE", "dynamic affect", "mood: balanced"
-  - Too short: <15 chars
-- **memory_audit.py** — memory quality scanner
-- **deep_memory_cleanup.py** — cleans 3 stores (NIMA DB, lilu DB, latest.pt)
+- Feature description
 
 ### Changed
-- lazy_recall.py now calls is_noise() before returning memories
-- All 3 noise filtering scripts synced from lilu_core
+- What changed
 
-## [3.3.3] - 2026-03-10 12:35
-
-### Fixed (MEDIUM severity)
-- **Path traversal** in `hybrid_search.py` — adds `Path.resolve()` validation, rejects paths not starting with `/`
+### Removed
+- What was removed
 - **Type hints** in `sparse_retrieval.py` — adds `Optional[]`, `Union`, proper return type annotations
 - **File I/O timeout** in `deep_memory_cleanup.py` — `sqlite3.connect(..., timeout=30)` on all DB operations
 - **Error messages** — standardized format: `"{operation} {path}: {exception}"` across all modules

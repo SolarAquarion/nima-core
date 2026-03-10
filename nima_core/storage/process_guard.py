@@ -102,6 +102,9 @@ def _signal_handler(signum, frame):
     """Handle termination signals gracefully."""
     logger.info("Gateway received signal %d, cleaning up...", signum)
     release_gateway_lock()
+    # MUST exit to prevent second writer
+    import sys
+    sys.exit(0)
 
 
 def release_gateway_lock():
@@ -160,29 +163,32 @@ def find_zombie_gateways() -> list:
     Find orphaned gateway processes (stale PIDs).
     
     Returns:
-        List of zombie PIDs
+        List of zombie PIDs (dead processes with PID files)
     """
-    zombies = []
+    if not PID_FILE.exists():
+        return []
     
-    if PID_FILE.exists():
+    try:
+        pid = int(PID_FILE.read_text().strip())
+        # Check if process is actually running
         try:
-            pid = int(PID_FILE.read_text().strip())
-            # Check if process is actually running
+            os.kill(pid, 0)
+            # Process is running - check if it's actually a gateway
             try:
-                os.kill(pid, 0)
-                # Process is running - check if it's actually a gateway
-                try:
-                    cmdline = Path(f"/proc/{pid}/cmdline").read_text().replace('\0', ' ')
-                    if 'openclaw' in cmdline or 'gateway' in cmdline:
-                        return [pid]  # Not a zombie, actually running
-                except:
-                    pass  # Can't read cmdline, assume zombie
-            except (ProcessLookupError, PermissionError):
-                pass  # Process dead - zombie
-        except:
-            pass
+                cmdline = Path(f"/proc/{pid}/cmdline").read_text().replace('\0', ' ')
+                if 'openclaw' in cmdline or 'gateway' in cmdline:
+                    return []  # Not a zombie - active gateway
+            except:
+                pass  # Can't read cmdline, treat as potential zombie
+            # Running but not a gateway - zombie PID file
+            return [pid]
+        except (ProcessLookupError, PermissionError):
+            # Process dead - definitely a zombie
+            return [pid]
+    except:
+        return []
     
-    return zombies
+    return []
 
 
 def cleanup_zombie_gateways():
