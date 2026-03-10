@@ -1,7 +1,7 @@
 ---
 name: nima-core
 description: "Noosphere Integrated Memory Architecture — Complete cognitive stack for AI agents: persistent memory, emotional intelligence, dream consolidation, hive mind, precognitive recall, and lucid moments. 4 embedding providers, LadybugDB graph backend, zero-config install. nima-core.ai"
-version: 3.2.0
+version: 3.3.3
 metadata:
   {
     "openclaw": {
