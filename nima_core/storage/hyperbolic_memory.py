@@ -562,7 +562,7 @@ class HyperbolicSemanticMemory:
         # Load embeddings
         embeddings_path = str(save_path) + "_embeddings.pt"
         if embeddings_path.exists():
-            self.embeddings = torch.load(embeddings_path, map_location=self.device)
+            self.embeddings = torch.load(embeddings_path, map_location=self.device, weights_only=True)
         
         print(f"💾 Loaded hyperbolic memory from {save_path}")
         return True
