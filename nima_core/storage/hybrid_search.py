@@ -200,7 +200,7 @@ class HybridSearcher:
                 db = lb.Database(str(self._ladybug_path))
                 conn = lb.Connection(db)
                 
-                # Try vector search first
+                # Try keyword search first (LIKE query on text field)
                 try:
                     results = conn.execute(f"""
                         SELECT id, text, who, what, timestamp, embedding
@@ -210,7 +210,7 @@ class HybridSearcher:
                     """, (f'%{query}%', limit)).fetch()
                     
                     return [{
-                        'source': 'ladybug_semantic',
+                        'source': 'ladybug_keyword',
                         'score': 0.8,  # Placeholder - real cosine sim requires embedding
                         'content': r[1] if r[1] else f"{r[2]}: {r[3]}",
                         'who': r[2] or '?',

@@ -82,7 +82,7 @@ def scan_memories(data_dir: str = DATA_DIR):
         print("No latest.pt found")
         return
     
-    data = torch.load(latest, map_location='cpu', weights_only=False)
+    data = torch.load(latest, map_location='cpu', weights_only=True)
     state = data.get('state', {})
     memories = state.get('metadata', [])
     
@@ -140,7 +140,7 @@ def clean_memories(data_dir: str = DATA_DIR, backup: bool = True):
         shutil.copy2(latest, backup_path)
         print(f"💾 Backup saved: {backup_path}")
     
-    data = torch.load(latest, map_location='cpu', weights_only=False)
+    data = torch.load(latest, map_location='cpu', weights_only=True)
     state = data.get('state', {})
     memories = state.get('metadata', [])
     
@@ -191,7 +191,7 @@ def quick_stats(data_dir: str = DATA_DIR):
         print("No latest.pt found")
         return
     
-    data = torch.load(latest, map_location='cpu', weights_only=False)
+    data = torch.load(latest, map_location='cpu', weights_only=True)
     state = data.get('state', {})
     memories = state.get('metadata', [])
     

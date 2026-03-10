@@ -40,13 +40,15 @@ def quick_recall(query: str, top_k: int = 3, compact: bool = False):
         
         if compact:
             for mem in memories[:top_k]:
-                text = mem[:200] + "..." if len(mem) > 200 else mem
+                content = mem.get('content', '')
+                text = content[:200] + "..." if len(content) > 200 else content
                 print(f"  ⭐ {text}")
         else:
             print(f"\n**Query:** {query}")
             print(f"**Results:** {len(memories)} found\n")
             for i, mem in enumerate(memories[:top_k], 1):
-                text = mem[:300] + "..." if len(mem) > 300 else mem
+                content = mem.get('content', '')
+                text = content[:300] + "..." if len(content) > 300 else content
                 print(f"{i}. {text}\n")
                         
     except Exception as e:

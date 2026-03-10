@@ -526,7 +526,7 @@ class SparseRetriever:
         signal.alarm(timeout)
         
         try:
-            state = torch.load(path, weights_only=False)
+            state = torch.load(path, weights_only=True)
         except TimeoutError as e:
             print(f"[sparse_retriever] File read timeout. Operation: load, Path: {path}, Exception: {type(e).__name__}: {e}", file=sys.stderr)
             raise
