@@ -126,6 +126,19 @@ except:
     pass
 conn.close()
 " 2>/dev/null
+    
+    # Check themes column (v3.3.3 schema)
+    python3 -c "
+import sqlite3
+conn = sqlite3.connect('$SQLITE_DB')
+cols = [c[1] for c in conn.execute('PRAGMA table_info(memory_nodes)').fetchall()]
+if 'themes' in cols:
+    print('   ✅ Schema: themes column present (v3.3.3)')
+else:
+    print('   ❌ Schema: themes column MISSING')
+    print('      FIX: python3 nima_core/scripts/migrate_themes.py')
+conn.close()
+" 2>/dev/null
 
 else
     echo "   ⚠️  SQLite not found at $SQLITE_DB"
@@ -136,6 +149,18 @@ LADYBUG_DB="$NIMA_HOME/memory/ladybug.lbug"
 if [ -f "$LADYBUG_DB" ]; then
     SIZE=$(du -h "$LADYBUG_DB" | cut -f1)
     echo "   ✅ LadybugDB: $LADYBUG_DB ($SIZE)"
+    
+    # Check themes column in ladybug too
+    python3 -c "
+import sqlite3
+conn = sqlite3.connect('$LADYBUG_DB')
+cols = [c[1] for c in conn.execute('PRAGMA table_info(memory_nodes)').fetchall()]
+if 'themes' in cols:
+    print('   ✅ Schema: themes column present')
+else:
+    print('   ❌ Schema: themes column MISSING (run migrate_themes.py)')
+conn.close()
+" 2>/dev/null
     
     # Test LOAD VECTOR
     python3 -c "
@@ -198,6 +223,70 @@ for hook in nima-memory nima-recall-live nima-affect; do
         ISSUES=$((ISSUES + 1))
     fi
 done
+echo ""
+
+# ── VSA / Sparse Retrieval (v3.3.3) ─────────────────────────────────────────
+echo "🧠 VSA / Sparse Retrieval"
+
+SPARSE_INDEX="$NIMA_HOME/storage/data/sparse_index.pt"
+if [ -f "$SPARSE_INDEX" ]; then
+    SIZE=$(du -h "$SPARSE_INDEX" | cut -f1)
+    echo "   ✅ Sparse index: $SPARSE_INDEX ($SIZE)"
+    
+    # Check if index is valid (has projections)
+    python3 -c "
+import torch
+try:
+    state = torch.load('$SPARSE_INDEX', map_location='cpu', weights_only=True)
+    dims = state.get('dimensions', 0)
+    active = state.get('active_dims', 0)
+    print(f'   ✅ Sparse VSA: {dims:,}D, {active:,} active dims ({100*active//max(dims,1)}%)')
+except Exception as e:
+    print(f'   ❌ Sparse index corrupted: {e}')
+    print('      FIX: python3 nima_core/cognition/sparse_retrieval.py --rebuild')
+" 2>/dev/null
+else
+    echo "   ⚠️  Sparse index not found (v3.3.3 feature)"
+    echo "      FIX: python3 nima_core/cognition/sparse_retrieval.py --rebuild"
+fi
+
+# Check FAISS semantic index
+FAISS_INDEX="$NIMA_HOME/memory/embedding_index.npy"
+if [ -f "$FAISS_INDEX" ]; then
+    SIZE=$(du -h "$FAISS_INDEX" | cut -f1)
+    echo "   ✅ FAISS index: $FAISS_INDEX ($SIZE)"
+    
+    # Verify FAISS index dimensions
+    python3 -c "
+import numpy as np
+try:
+    idx = np.load('$FAISS_INDEX')
+    print(f'   ✅ FAISS: {idx.shape[0]:,} vectors, {idx.shape[1]:,}D embeddings')
+except Exception as e:
+    print(f'   ❌ FAISS index corrupted: {e}')
+" 2>/dev/null
+else
+    echo "   ℹ️  FAISS index not found (build with build_embedding_index.py)"
+fi
+
+# Test hybrid search
+echo ""
+echo "🔍 Hybrid Search Test"
+python3 -c "
+import sys
+sys.path.insert(0, '$EXTENSIONS_DIR/nima-recall-live')
+try:
+    from lazy_recall import lazy_recall
+    result = lazy_recall('system check', max_results=1)
+    if result.get('memories'):
+        print('   ✅ Hybrid search working (keyword + semantic)')
+    else:
+        print('   ⚠️  Hybrid search returned no results (may be empty DB)')
+except Exception as e:
+    print(f'   ❌ Hybrid search failed: {e}')
+    print('      FIX: Check nima-recall-live hook installation')
+" 2>&1 | head -5
+
 echo ""
 
 # ── OpenClaw Config ──────────────────────────────────────────────────────────
