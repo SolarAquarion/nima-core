@@ -1,25 +1,25 @@
 {
   "active": true,
-  "spec": "006-decompose-dream-consolidation-py-1-289-lines-into-",
+  "spec": "011-per-text-sqlite-connections-in-voyagecachedclient-",
   "state": "building",
   "subtasks": {
-    "completed": 14,
-    "total": 17,
+    "completed": 3,
+    "total": 4,
     "in_progress": 1,
     "failed": 0
   },
   "phase": {
-    "current": "Cleanup and Documentation",
+    "current": "Verification",
     "id": null,
-    "total": 3
+    "total": 2
   },
   "workers": {
     "active": 0,
     "max": 1
   },
   "session": {
-    "number": 16,
-    "started_at": "2026-03-12T10:30:23.496249"
+    "number": 4,
+    "started_at": "2026-03-12T22:09:34.631660"
   },
-  "last_update": "2026-03-12T11:14:12.131386"
+  "last_update": "2026-03-12T22:30:44.699351"
 }
