@@ -29,8 +29,13 @@ import sqlite3
 import time
 import os
 import logging
+import threading
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
+from contextlib import contextmanager
+
+# Import connection pool components
+from nima_core.connection_pool import get_pool, SQLiteConnectionPool
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +82,7 @@ class HebbianGraphUpdater:
             max_weight:    Upper clamp on edge weight.
             min_weight:    Lower clamp (edges below 0.01 are pruned automatically).
         """
-        self.db_path = Path(db_path)
+        self.db_path = str(Path(db_path))  # Keep as string for pool compatibility
         self.learning_rate = learning_rate
         self.decay_rate = decay_rate
         self.max_weight = max_weight
@@ -91,8 +96,7 @@ class HebbianGraphUpdater:
 
     def _init_schema(self) -> None:
         """Create the ``hebbian_edges`` table and indexes if absent."""
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
+        with get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS hebbian_edges (
@@ -113,8 +117,6 @@ class HebbianGraphUpdater:
                 ON hebbian_edges (node_b)
             """)
             conn.commit()
-        finally:
-            conn.close()
 
     @staticmethod
     def _ordered(a: int, b: int) -> Tuple[int, int]:
@@ -172,8 +174,7 @@ class HebbianGraphUpdater:
             return 0
 
         t0 = time.time()
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
+        with get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             ts = self._now_ms()
             updated = 0
@@ -208,8 +209,6 @@ class HebbianGraphUpdater:
                 updated += 1
 
             conn.commit()
-        finally:
-            conn.close()
 
         elapsed_ms = (time.time() - t0) * 1_000
         if elapsed_ms > 50:
@@ -238,10 +237,9 @@ class HebbianGraphUpdater:
         if not candidate_node_ids or not top_results:
             return {}
 
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        boost_scores: Dict[int, float] = {}
+        with get_pool(self.db_path).get_connection() as conn:
+            boost_scores: Dict[int, float] = {}
 
-        try:
             n_top = len(top_results)
             for cand in candidate_node_ids:
                 total = 0.0
@@ -257,8 +255,6 @@ class HebbianGraphUpdater:
                     if row:
                         total += row[0]
                 boost_scores[cand] = total / n_top if n_top else 0.0
-        finally:
-            conn.close()
 
         return boost_scores
 
@@ -277,8 +273,7 @@ class HebbianGraphUpdater:
         pairs = self._gen_pairs(node_ids)
         ts = self._now_ms()
 
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
+        with get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             for node_a, node_b in pairs:
                 conn.execute(
@@ -288,8 +283,6 @@ class HebbianGraphUpdater:
                     (node_a, node_b, 0.0, 0, ts),
                 )
             conn.commit()
-        finally:
-            conn.close()
 
     def decay_unused_edges(self, activated_node_ids: Set[int]) -> int:
         """
@@ -308,8 +301,7 @@ class HebbianGraphUpdater:
         if not activated_node_ids:
             return 0
 
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
+        with get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
 
             # Identify active pairs (either endpoint in activated set).
@@ -358,8 +350,6 @@ class HebbianGraphUpdater:
 
             conn.commit()
             return decayed
-        finally:
-            conn.close()
 
     def get_edge_weight(self, node_a: int, node_b: int) -> float:
         """
@@ -373,15 +363,12 @@ class HebbianGraphUpdater:
             Weight (0.0–1.0), or 0.0 if no edge exists.
         """
         na, nb = self._ordered(node_a, node_b)
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
+        with get_pool(self.db_path).get_connection() as conn:
             row = conn.execute(
                 "SELECT weight FROM hebbian_edges WHERE node_a = ? AND node_b = ?",
                 (na, nb),
             ).fetchone()
             return row[0] if row else 0.0
-        finally:
-            conn.close()
 
     def stats(self) -> Dict:
         """
@@ -390,8 +377,7 @@ class HebbianGraphUpdater:
         Returns:
             Dict with keys: total_edges, avg_weight, max_weight, top_pairs.
         """
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
+        with get_pool(self.db_path).get_connection() as conn:
             row = conn.execute(
                 "SELECT COUNT(*), AVG(weight), MAX(weight) FROM hebbian_edges"
             ).fetchone()
@@ -413,8 +399,6 @@ class HebbianGraphUpdater:
                     (r[0], r[1], r[2], r[3]) for r in top_pairs
                 ],
             }
-        finally:
-            conn.close()
 
 
 # ---------------------------------------------------------------------------

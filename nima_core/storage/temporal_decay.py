@@ -32,6 +32,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime
+from nima_core.connection_pool import get_pool
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,9 @@ class ACTRDecayScorer:
         else:
             self.db_path = Path(db_path)
 
+        # Initialize connection pool
+        self._pool = get_pool(str(self.db_path))
+
         self._ensure_db()
 
     # ------------------------------------------------------------------
@@ -88,8 +92,7 @@ class ACTRDecayScorer:
         """Create database and tables if they do not exist."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
+        with self._pool.get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS actr_accesses (
@@ -106,8 +109,6 @@ class ACTRDecayScorer:
                 ON actr_accesses (access_time)
             """)
             conn.commit()
-        finally:
-            conn.close()
 
     # Maximum allowed length for a node_id string.
     # Prevents unbounded-storage DoS via very long identifiers.
@@ -165,18 +166,16 @@ class ACTRDecayScorer:
             return
 
         access_time = time.time()
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
-            conn.execute(
-                "INSERT INTO actr_accesses (node_id, access_time) VALUES (?, ?)",
-                (node_id, access_time),
-            )
-            conn.commit()
-        except sqlite3.Error as exc:
-            # Log but do not raise — callers should not crash on metric errors.
-            logger.warning("[ACTR] record_access error: %s", exc)
-        finally:
-            conn.close()
+        with self._pool.get_connection() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO actr_accesses (node_id, access_time) VALUES (?, ?)",
+                    (node_id, access_time),
+                )
+                conn.commit()
+            except sqlite3.Error as exc:
+                # Log but do not raise — callers should not crash on metric errors.
+                logger.warning("[ACTR] record_access error: %s", exc)
 
     def compute_activation(self, node_id: str) -> float:
         """
@@ -193,23 +192,21 @@ class ACTRDecayScorer:
         if not self._validate_node_id(node_id):
             return 0.0
 
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
-            cursor = conn.execute(
-                "SELECT access_time FROM actr_accesses WHERE node_id = ?",
-                (node_id,),
-            )
-            access_times = [row[0] for row in cursor.fetchall()]
-            if not access_times:
-                return 0.0  # Never accessed — structurally distinct from low activation
-            return self._normalise(
-                self._compute_raw_activation(access_times, self.decay_rate)
-            )
-        except sqlite3.Error as exc:
-            logger.warning("[ACTR] compute_activation error: %s", exc)
-            return 0.0
-        finally:
-            conn.close()
+        with self._pool.get_connection() as conn:
+            try:
+                cursor = conn.execute(
+                    "SELECT access_time FROM actr_accesses WHERE node_id = ?",
+                    (node_id,),
+                )
+                access_times = [row[0] for row in cursor.fetchall()]
+                if not access_times:
+                    return 0.0  # Never accessed — structurally distinct from low activation
+                return self._normalise(
+                    self._compute_raw_activation(access_times, self.decay_rate)
+                )
+            except sqlite3.Error as exc:
+                logger.warning("[ACTR] compute_activation error: %s", exc)
+                return 0.0
 
     def compute_batch(self, node_ids: List[str]) -> Dict[str, float]:
         """
@@ -231,35 +228,33 @@ class ACTRDecayScorer:
         if not unique_ids:
             return {}
 
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
-            placeholders = ",".join("?" * len(unique_ids))
-            cursor = conn.execute(
-                f"SELECT node_id, access_time FROM actr_accesses"
-                f" WHERE node_id IN ({placeholders})"
-                f" ORDER BY node_id, access_time DESC",
-                unique_ids,
-            )
-
-            # Group access times by node.
-            accesses: Dict[str, List[float]] = {}
-            for nid, ts in cursor.fetchall():
-                accesses.setdefault(nid, []).append(ts)
-
-            return {
-                nid: (
-                    self._normalise(
-                        self._compute_raw_activation(accesses[nid], self.decay_rate)
-                    )
-                    if nid in accesses else 0.0  # Never accessed → 0.0 exactly
+        with self._pool.get_connection() as conn:
+            try:
+                placeholders = ",".join("?" * len(unique_ids))
+                cursor = conn.execute(
+                    f"SELECT node_id, access_time FROM actr_accesses"
+                    f" WHERE node_id IN ({placeholders})"
+                    f" ORDER BY node_id, access_time DESC",
+                    unique_ids,
                 )
-                for nid in unique_ids
-            }
-        except sqlite3.Error as exc:
-            logger.warning("[ACTR] compute_batch error: %s", exc)
-            return {nid: 0.0 for nid in unique_ids}
-        finally:
-            conn.close()
+
+                # Group access times by node.
+                accesses: Dict[str, List[float]] = {}
+                for nid, ts in cursor.fetchall():
+                    accesses.setdefault(nid, []).append(ts)
+
+                return {
+                    nid: (
+                        self._normalise(
+                            self._compute_raw_activation(accesses[nid], self.decay_rate)
+                        )
+                        if nid in accesses else 0.0  # Never accessed → 0.0 exactly
+                    )
+                    for nid in unique_ids
+                }
+            except sqlite3.Error as exc:
+                logger.warning("[ACTR] compute_batch error: %s", exc)
+                return {nid: 0.0 for nid in unique_ids}
 
     def get_top_activated(
         self,
@@ -280,16 +275,14 @@ class ACTRDecayScorer:
         if node_ids is not None:
             scores = self.compute_batch(node_ids)
         else:
-            conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-            try:
-                cursor = conn.execute(
-                    "SELECT DISTINCT node_id FROM actr_accesses"
-                )
-                all_ids = [row[0] for row in cursor.fetchall()]
-            except sqlite3.Error:
-                return []
-            finally:
-                conn.close()
+            with self._pool.get_connection() as conn:
+                try:
+                    cursor = conn.execute(
+                        "SELECT DISTINCT node_id FROM actr_accesses"
+                    )
+                    all_ids = [row[0] for row in cursor.fetchall()]
+                except sqlite3.Error:
+                    return []
             scores = self.compute_batch(all_ids)
 
         return sorted(scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
@@ -305,20 +298,18 @@ class ACTRDecayScorer:
             Number of deleted rows.
         """
         cutoff = time.time() - (max_age_days * 86_400)
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        count = 0
-        try:
-            cursor = conn.execute(
-                "DELETE FROM actr_accesses WHERE access_time < ?",
-                (cutoff,),
-            )
-            # rowcount can be -1 on some SQLite builds — use a fallback.
-            count = cursor.rowcount if cursor.rowcount >= 0 else 0
-            conn.commit()
-        except sqlite3.Error as exc:
-            logger.warning("[ACTR] prune_old_accesses error: %s", exc)
-        finally:
-            conn.close()
+        with self._pool.get_connection() as conn:
+            count = 0
+            try:
+                cursor = conn.execute(
+                    "DELETE FROM actr_accesses WHERE access_time < ?",
+                    (cutoff,),
+                )
+                # rowcount can be -1 on some SQLite builds — use a fallback.
+                count = cursor.rowcount if cursor.rowcount >= 0 else 0
+                conn.commit()
+            except sqlite3.Error as exc:
+                logger.warning("[ACTR] prune_old_accesses error: %s", exc)
 
         # VACUUM reclaims disk space but requires an exclusive lock.
         # Attempt it best-effort; never raise on failure.
@@ -341,40 +332,38 @@ class ACTRDecayScorer:
         Returns:
             Dict with keys: total_accesses, unique_nodes, oldest, newest.
         """
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        try:
-            row = conn.execute(
-                "SELECT COUNT(*), MIN(access_time), MAX(access_time)"
-                " FROM actr_accesses"
-            ).fetchone()
-            total = row[0] or 0
-            oldest = row[1]
-            newest = row[2]
+        with self._pool.get_connection() as conn:
+            try:
+                row = conn.execute(
+                    "SELECT COUNT(*), MIN(access_time), MAX(access_time)"
+                    " FROM actr_accesses"
+                ).fetchone()
+                total = row[0] or 0
+                oldest = row[1]
+                newest = row[2]
 
-            unique = conn.execute(
-                "SELECT COUNT(DISTINCT node_id) FROM actr_accesses"
-            ).fetchone()[0] or 0
+                unique = conn.execute(
+                    "SELECT COUNT(DISTINCT node_id) FROM actr_accesses"
+                ).fetchone()[0] or 0
 
-            return {
-                "total_accesses": total,
-                "unique_nodes": unique,
-                "oldest": (
-                    datetime.fromtimestamp(oldest).isoformat() if oldest else None
-                ),
-                "newest": (
-                    datetime.fromtimestamp(newest).isoformat() if newest else None
-                ),
-            }
-        except sqlite3.Error as exc:
-            logger.warning("[ACTR] get_stats error: %s", exc)
-            return {
-                "total_accesses": 0,
-                "unique_nodes": 0,
-                "oldest": None,
-                "newest": None,
-            }
-        finally:
-            conn.close()
+                return {
+                    "total_accesses": total,
+                    "unique_nodes": unique,
+                    "oldest": (
+                        datetime.fromtimestamp(oldest).isoformat() if oldest else None
+                    ),
+                    "newest": (
+                        datetime.fromtimestamp(newest).isoformat() if newest else None
+                    ),
+                }
+            except sqlite3.Error as exc:
+                logger.warning("[ACTR] get_stats error: %s", exc)
+                return {
+                    "total_accesses": 0,
+                    "unique_nodes": 0,
+                    "oldest": None,
+                    "newest": None,
+                }
 
 
 # ---------------------------------------------------------------------------

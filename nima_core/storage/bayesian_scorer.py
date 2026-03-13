@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from nima_core.connection_pool import get_pool
+
 logger = logging.getLogger(__name__)
 
 MAX_NODE_ID_LEN = 256
@@ -57,20 +59,19 @@ class BayesianScorer:
 
         self.db_path = db_path
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._pool = get_pool(db_path)
         self._init_db()
 
     # ─── Internal ─────────────────────────────────────────────────────────────
 
-    def _connect(self) -> sqlite3.Connection:
-        """Return a context-managed SQLite connection."""
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _get_connection(self):
+        """Return a connection from the pool."""
+        return self._pool.get_connection()
 
     def _init_db(self) -> None:
         """Create bayes_scores table if not present."""
-        with self._connect() as conn:
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS bayes_scores (
                     node_id      TEXT PRIMARY KEY,
@@ -108,7 +109,8 @@ class BayesianScorer:
 
         now = datetime.now(timezone.utc).isoformat()
         try:
-            with self._connect() as conn:
+            with self._get_connection() as conn:
+                conn.row_factory = sqlite3.Row
                 # BEGIN IMMEDIATE serializes concurrent read-modify-write
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
@@ -151,7 +153,8 @@ class BayesianScorer:
         if not node_id or len(node_id) > MAX_NODE_ID_LEN:
             return 0.5
         try:
-            with self._connect() as conn:
+            with self._get_connection() as conn:
+                conn.row_factory = sqlite3.Row
                 row = conn.execute(
                     "SELECT confidence FROM bayes_scores WHERE node_id = ?",
                     (node_id,),
@@ -181,7 +184,8 @@ class BayesianScorer:
         # SQLite parameter limit — chunk to avoid SQLITE_LIMIT_VARIABLE_NUMBER
         SQLITE_MAX_VARS = 999
         try:
-            with self._connect() as conn:
+            with self._get_connection() as conn:
+                conn.row_factory = sqlite3.Row
                 for i in range(0, len(valid), SQLITE_MAX_VARS):
                     chunk = valid[i : i + SQLITE_MAX_VARS]
                     placeholders = ",".join("?" * len(chunk))
@@ -199,7 +203,8 @@ class BayesianScorer:
     def get_stats(self) -> dict:
         """Return aggregate statistics across all tracked nodes."""
         try:
-            with self._connect() as conn:
+            with self._get_connection() as conn:
+                conn.row_factory = sqlite3.Row
                 row = conn.execute("""
                     SELECT
                         COUNT(*)                        AS total_nodes,
@@ -222,7 +227,8 @@ class BayesianScorer:
         if not node_id or len(node_id) > MAX_NODE_ID_LEN:
             raise ValueError("invalid node_id")
         try:
-            with self._connect() as conn:
+            with self._get_connection() as conn:
+                conn.row_factory = sqlite3.Row
                 conn.execute(
                     "DELETE FROM bayes_scores WHERE node_id = ?", (node_id,)
                 )

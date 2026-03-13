@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from nima_core.connection_pool import get_pool
+
 logger = logging.getLogger(__name__)
 
 MAX_NODE_ID_LEN = 256
@@ -61,13 +63,21 @@ class ProtocolStore:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        """Return a context-managed SQLite connection."""
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self):
+        """Return a context-managed SQLite connection from the pool."""
+        pool_conn = get_pool(self.db_path).get_connection()
+
+        class ConfiguredConnection:
+            def __enter__(self):
+                self.conn = pool_conn.__enter__()
+                self.conn.row_factory = sqlite3.Row
+                self.conn.execute("PRAGMA foreign_keys=ON")
+                return self.conn
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return pool_conn.__exit__(exc_type, exc_val, exc_tb)
+
+        return ConfiguredConnection()
 
     def _init_db(self) -> None:
         """Create the protocols table if it does not already exist."""
