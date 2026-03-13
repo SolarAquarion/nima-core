@@ -35,25 +35,45 @@ logger = logging.getLogger("nima.dream_db_sync")
 # --- Security: Escape function for Cypher queries ---
 def _escape_cypher(s: str) -> str:
     """Escape strings for safe use in Cypher queries.
-    
+
     LadybugDB (Kùzu) does NOT support parameterized Cypher queries,
     so string escaping is the only defense against injection.
-    
+
     Backslashes MUST be escaped before single quotes to avoid
     double-escaping (e.g. \\' becoming \\\\' instead of \\').
-    
+
     Must be applied to ALL user-controlled or external data before
     embedding in Cypher query strings.
-    
+
     Args:
         s: String to escape
-        
+
     Returns:
         Escaped string safe for Cypher string literals
     """
     if not isinstance(s, str):
         s = str(s)
-    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+    # Remove null bytes (can terminate strings in some contexts)
+    s = s.replace('\x00', '')
+
+    # Escape backslashes first (order matters!)
+    s = s.replace("\\", "\\\\")
+
+    # Escape single quotes
+    s = s.replace("'", "\\'")
+
+    # Escape newlines and tabs to prevent query breaking
+    s = s.replace('\n', '\\n')
+    s = s.replace('\r', '\\r')
+    s = s.replace('\t', '\\t')
+
+    # Escape Cypher comment markers to prevent comment injection
+    s = s.replace('//', '\\/\\/')
+    s = s.replace('/*', '\\/\\*')
+    s = s.replace('*/', '\\*\\/')
+
+    return s
 
 
 # --- Config (all overridable via env vars) ---

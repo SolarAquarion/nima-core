@@ -60,7 +60,6 @@ tmp/
 temp/
 *.log
 logs/
-tests/
 examples/
 docs/_build/
 

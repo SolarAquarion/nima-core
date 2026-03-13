@@ -1,0 +1,39 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true
+  },
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "allow": [
+      "Read(./**)",
+      "Write(./**)",
+      "Edit(./**)",
+      "Glob(./**)",
+      "Grep(./**)",
+      "Read(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Write(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Edit(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Glob(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Grep(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Read(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu\\.auto-claude\\specs\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Write(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu\\.auto-claude\\specs\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Edit(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude\\worktrees\\tasks\\003-strengthen-cypher-injection-defense-in-hivemind-qu\\.auto-claude\\specs\\003-strengthen-cypher-injection-defense-in-hivemind-qu/**)",
+      "Read(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude/**)",
+      "Write(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude/**)",
+      "Edit(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude/**)",
+      "Glob(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude/**)",
+      "Grep(C:\\Users\\dmdor\\VsCode\\nima-core\\.auto-claude/**)",
+      "Bash(*)",
+      "WebFetch(*)",
+      "WebSearch(*)",
+      "mcp__context7__resolve-library-id(*)",
+      "mcp__context7__query-docs(*)",
+      "mcp__graphiti-memory__search_nodes(*)",
+      "mcp__graphiti-memory__search_facts(*)",
+      "mcp__graphiti-memory__add_episode(*)",
+      "mcp__graphiti-memory__get_episodes(*)",
+      "mcp__graphiti-memory__get_entity_edge(*)"
+    ]
+  }
+}
