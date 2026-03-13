@@ -178,14 +178,16 @@ def find_zombie_gateways() -> list:
                 cmdline = Path(f"/proc/{pid}/cmdline").read_text().replace('\0', ' ')
                 if 'openclaw' in cmdline or 'gateway' in cmdline:
                     return []  # Not a zombie - active gateway
-            except:
+            except Exception as exc:
+                logger.debug("Cannot read cmdline for PID %d: %s", pid, exc)
                 pass  # Can't read cmdline, treat as potential zombie
             # Running but not a gateway - zombie PID file
             return [pid]
         except (ProcessLookupError, PermissionError):
             # Process dead - definitely a zombie
             return [pid]
-    except:
+    except Exception as exc:
+        logger.debug("Error checking zombie gateways: %s", exc)
         return []
     
     return []

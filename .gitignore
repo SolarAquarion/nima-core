@@ -63,3 +63,6 @@ logs/
 tests/
 examples/
 docs/_build/
+
+# Auto Claude data directory
+.auto-claude/

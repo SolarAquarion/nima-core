@@ -15,6 +15,7 @@ Date: Feb 3, 2026
 import os
 import json
 import hashlib
+import logging
 import tempfile
 from pathlib import Path
 from datetime import datetime
@@ -28,6 +29,8 @@ try:
 except ImportError:
     torch = None  # type: ignore
     HAS_TORCH = False
+
+logger = logging.getLogger(__name__)
 
 WORKSPACE_DIR = Path(os.environ.get("LILU_WORKSPACE", str(Path.home() / ".openclaw" / "workspace")))
 NIMA_CORE_DIR = WORKSPACE_DIR / "nima-core"

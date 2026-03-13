@@ -16,11 +16,14 @@ Date: Feb 3, 2026
 
 import os
 import json
+import logging
 import shutil
 from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Dict
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 WORKSPACE_DIR = Path(os.environ.get("LILU_WORKSPACE", str(Path.home() / ".openclaw" / "workspace")))
 NIMA_CORE_DIR = WORKSPACE_DIR / "nima-core"
@@ -124,8 +127,8 @@ class MemoryManager:
                     stats["warnings"].append(
                         f"Experiences ({len(experiences)}) exceed limit ({self.limits.max_experiences})"
                     )
-            except (json.JSONDecodeError, FileNotFoundError, KeyError):
-                pass  # Skip malformed experiences file
+            except (json.JSONDecodeError, FileNotFoundError, KeyError) as exc:
+                logger.warning("MemoryManager.analyze error: %s", exc)
         
         # Dreams analysis
         dreams_dir = MEMORY_DIR / "dreams"

@@ -138,8 +138,8 @@ class HiveMind:
                 conn = lb.Connection(db)
                 try:
                     conn.execute("LOAD VECTOR")
-                except Exception:
-                    pass  # LOAD VECTOR may not be available in all versions
+                except Exception as exc:
+                    logger.debug(f"LOAD VECTOR not available: {exc}")  # LOAD VECTOR may not be available in all versions
 
                 # Strategy: per-keyword scans (no OR support in all LadybugDB versions)
                 for kw in keywords[:3]:
@@ -504,8 +504,8 @@ def capture_agent_result(
 
     try:
         conn.execute("LOAD VECTOR")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"LOAD VECTOR not available: {exc}")
 
     # Get next ID
     try:
@@ -560,14 +560,14 @@ def capture_agent_result(
                         MATCH (a:MemoryNode {id: $aid}), (b:MemoryNode {id: $bid})
                         CREATE (a)-[:relates_to {relation: 'co_occurrence', weight: 1.0}]->(b)
                     """, {"aid": new_id, "bid": prev_id})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(f"Edge creation failed for {new_id}->{prev_id}: {exc}")
 
         print(f"[nima-hive] ✅ Captured {agent_label} → node {new_id}", flush=True)
         return True
 
     except Exception as e:
-        print(f"[nima-hive] ❌ capture_agent_result failed: {e}", flush=True)
+        logger.error(f"capture_agent_result failed: {e}")
         return False
     finally:
         conn.close()
