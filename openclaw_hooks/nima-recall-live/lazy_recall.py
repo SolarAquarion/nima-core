@@ -9,7 +9,7 @@ Enterprise-grade recall with:
 - Noise filtering (auto-filters system output, exec logs, affect headers)
 - Metadata stripping
 
-Author: Extracted from lilu_core/cli/recall.py + memory_audit.py
+Author: Extracted from nima_core/cli/recall.py + memory_audit.py
 Ported: 2026-03-10
 Updated: v5.1 — noise filtering added
 """

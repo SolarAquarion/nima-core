@@ -297,7 +297,7 @@ def _shell(cmd: str, timeout: int = 10) -> str:
 
 def _recall(topic: str, top: int = 3) -> str:
     """Quick recall from NIMA."""
-    recall_script = WORKSPACE / "lilu_core" / "cli" / "quick_recall.py"
+    recall_script = WORKSPACE / "nima_core" / "cli" / "quick_recall.py"
     if not recall_script.exists():
         return ""
     try:

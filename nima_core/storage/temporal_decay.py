@@ -18,7 +18,7 @@ References:
     Erlbaum Associates, Mahwah, NJ.
 
 Usage:
-    from storage.temporal_decay import ACTRDecayScorer
+    from nima_core.storage.temporal_decay import ACTRDecayScorer
     scorer = ACTRDecayScorer()           # uses NIMA_HOME / ~/.nima
     scorer.record_access("memory_id")
     score = scorer.compute_activation("memory_id")  # 0.0–1.0

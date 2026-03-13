@@ -18,7 +18,7 @@ data is ever interpolated into SQL text, so SQL-injection is structurally
 impossible.
 
 Usage:
-    from storage.hebbian_updater import HebbianGraphUpdater
+    from nima_core.storage.hebbian_updater import HebbianGraphUpdater
 
     updater = HebbianGraphUpdater(db_path="/path/to/graph.sqlite")
     updater.update_from_query_result([node_id_1, node_id_2, node_id_3])

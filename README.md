@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.2.0-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/version-3.3.3-blue" alt="Version" />
   <img src="https://img.shields.io/badge/python-3.9%2B-green" alt="Python" />
   <img src="https://img.shields.io/badge/node-18%2B-green" alt="Node" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
@@ -210,6 +210,22 @@ pip install real-ladybug
 python -c "from nima_core.storage import migrate; migrate()"
 ```
 
+#### Vector Search Architecture
+
+NIMA uses **two complementary vector search systems** for different purposes:
+
+| System | Used By | Purpose | Technology | When Used |
+|--------|---------|---------|------------|-----------|
+| **FAISS Index** | `nima-memory` hook | Fast semantic search during memory capture & filtering | Facebook's FAISS library | Real-time indexing of new memories |
+| **HNSW Index** | LadybugDB core storage | Persistent vector search for recall & queries | Hierarchical Navigable Small World graphs (native to Kùzu) | Query-time semantic retrieval |
+
+**Key Differences:**
+
+- **FAISS** (`~/.nima/memory/faiss.index`) — 16MB in-memory index used by the OpenClaw hook for fast similarity checks during the 4-phase noise filtering process. Rebuilt on demand. Ephemeral.
+- **HNSW** (embedded in `ladybug.lbug`) — Native vector index within LadybugDB's graph structure. Persists with the database. Used for semantic recall queries via Cypher.
+
+Both serve **different parts of the pipeline**: FAISS accelerates hook-level filtering, while HNSW powers core storage-level retrieval. They are **not redundant** — one is for capture, one is for recall.
+
 #### LadybugDB Schema
 
 When using the recommended **LadybugDB** backend — a custom graph database (Kùzu-based) using Cypher query language (format: `.lbug` binary) — the schema is as follows.
@@ -399,7 +415,7 @@ RETURN m.layer, count(m) AS count ORDER BY count DESC;
 | `embedding_index.npy` | 478MB — NumPy vector index for semantic search |
 | `embedding_cache.db` | SQLite — Cached embeddings keyed by content hash |
 | `precognitions.sqlite` | SQLite — Predicted future session patterns |
-| `faiss.index` | 16MB — FAISS vector index (older, may be superseded) |
+| `faiss.index` | 16MB — FAISS vector index used by `nima-memory` hook for real-time semantic filtering during capture (distinct from LadybugDB's HNSW) |
 | `.nimaignore` | Ignore patterns for memory capture (see project root) |
 
 ### Environment Variables
@@ -597,7 +613,7 @@ Surfaces emotionally-resonant memories to your user at natural intervals.
   "sessionTarget": "isolated",
   "payload": {
     "kind": "agentTurn",
-    "message": "Run the lucid moments check:\n1. Run: cd ~/.openclaw/workspace && .venv/bin/python3 lilu_core/cognition/lucid_moments.py --status\n2. If timing is good (says 'Ready'), run: .venv/bin/python3 lilu_core/cognition/lucid_moments.py\n3. If a pending file was written, read: cat ~/.openclaw/workspace/memory/pending_lucid_moment.txt\n4. Send that exact text to the user via the message tool\n5. If timing wasn't right, do nothing silently\nSend the message as a natural surfaced memory — no framing or prefix.",
+    "message": "Run the lucid moments check:\n1. Run: cd ~/.openclaw/workspace && .venv/bin/python3 nima_core/cognition/lucid_moments.py --status\n2. If timing is good (says 'Ready'), run: .venv/bin/python3 nima_core/cognition/lucid_moments.py\n3. If a pending file was written, read: cat ~/.openclaw/workspace/memory/pending_lucid_moment.txt\n4. Send that exact text to the user via the message tool\n5. If timing wasn't right, do nothing silently\nSend the message as a natural surfaced memory — no framing or prefix.",
     "timeoutSeconds": 120
   },
   "delivery": { "mode": "none" }
@@ -610,12 +626,12 @@ Consolidates the last 24h of memories and extracts patterns.
 
 ```json
 {
-  "name": "lilu_dream_consolidation",
+  "name": "nima_dream_consolidation",
   "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
   "sessionTarget": "isolated",
   "payload": {
     "kind": "agentTurn",
-    "message": "cd ~/.openclaw/workspace && .venv/bin/python3 lilu_core/lilu.py dream --hours 24. Report what memories were consolidated and any patterns found.",
+    "message": "cd ~/.openclaw/workspace && .venv/bin/python3 nima_core/dream_consolidation.py --hours 24. Report what memories were consolidated and any patterns found.",
     "timeoutSeconds": 600
   },
   "delivery": { "mode": "announce" }
@@ -633,7 +649,7 @@ Distills old episodic turns into compact semantic memories.
   "sessionTarget": "isolated",
   "payload": {
     "kind": "agentTurn",
-    "message": "cd ~/.openclaw/workspace && .venv/bin/python3 lilu_core/cognition/memory_pruner.py --min-age 7 --live --max-sessions 10. Report sessions distilled and turns suppressed.",
+    "message": "cd ~/.openclaw/workspace && .venv/bin/python3 nima_core/memory_pruner.py --min-age 7 --live --max-sessions 10. Report sessions distilled and turns suppressed.",
     "timeoutSeconds": 300
   },
   "delivery": { "mode": "announce" }

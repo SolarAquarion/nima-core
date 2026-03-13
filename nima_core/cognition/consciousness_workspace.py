@@ -7,6 +7,11 @@ Integrates with NIMA's metacognitive layer and affective core.
 
 Author: Lilu (with David's consciousness architecture)
 Date: Feb 12, 2026
+
+STATUS: EXPERIMENTAL
+This module implements theoretical consciousness architecture based on Global Workspace
+Theory and Integrated Information Theory. It is under active research and development.
+The APIs and implementations may change significantly as the theory evolves.
 """
 
 import numpy as np

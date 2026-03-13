@@ -17,7 +17,7 @@ Architecture:
 3. Re-rank: Full cosine similarity on candidates only
 4. Schema matching: Compare query to consolidated schemas
 
-Author: Extracted from lilu_core/cli/recall.py
+Author: Extracted from nima_core/cli/recall.py
 Ported: 2026-03-10
 """
 

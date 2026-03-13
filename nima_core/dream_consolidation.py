@@ -96,7 +96,7 @@ STRONG_PATTERN  = 0.6    # strength threshold for deeper insights
 CROSS_DOMAIN_WINDOW_S = 3600  # 1 hour temporal proximity
 
 
-# ── Domain taxonomy (same as lilu_core) ──────────────────────────────────────
+# ── Domain taxonomy (same as nima_core) ──────────────────────────────────────
 DOMAINS: Dict[str, List[str]] = {
     "technical":     ["code", "system", "algorithm", "architecture", "api",
                       "database", "nima", "memory", "deploy", "server", "bug"],
@@ -514,7 +514,7 @@ class DreamConsolidator:
     """
     Full-featured nightly memory consolidation.
 
-    Matches the feature set of lilu_core's dream_engine.py:
+    Matches the feature set of nima_core's dream_engine.py:
     - Emotion pattern detection (from affect data)
     - Participant pattern detection (recurring people)
     - Cross-domain co-occurrence (temporal proximity)

@@ -87,7 +87,7 @@ DREAMS_DIR = Path(os.environ.get("NIMA_DREAMS_DIR", ""))
 if not DREAMS_DIR.name:
     # Try common locations
     for candidate in [
-        Path(NIMA_WORKSPACE) / "lilu_core" / "storage" / "data" / "dreams",
+        Path(NIMA_WORKSPACE) / "nima_core" / "storage" / "data" / "dreams",
         Path(NIMA_HOME) / "dreams",
         Path(NIMA_WORKSPACE) / "data" / "dreams",
     ]:

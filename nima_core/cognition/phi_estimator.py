@@ -5,12 +5,17 @@ Integrated Information (Φ) Estimator for NIMA's Global Workspace.
 Uses resonator network to decompose bound hypervectors and measure
 integration via slot lesioning.
 
-Key insight: Φ is not just complexity—it's the degree to which 
+Key insight: Φ is not just complexity—it's the degree to which
 information is irreducibly bound. We measure this by lesioning each
 slot and observing how much the whole representation degrades.
 
 Author: Lilu (with David's consciousness architecture)
 Date: Feb 12, 2026
+
+STATUS: EXPERIMENTAL
+This module provides experimental Φ (integrated information) measurement
+capabilities for consciousness research. The estimation methods are based on
+theoretical frameworks and are subject to ongoing validation and refinement.
 """
 
 import numpy as np

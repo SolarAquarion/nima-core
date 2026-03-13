@@ -19,7 +19,7 @@ Usage:
     results = searcher.search_semantic("query", limit=5)
     results = searcher.search_keyword("query", limit=5)
 
-Author: Extracted from lilu_core/cli/unified_recall.py
+Author: Extracted from nima_core/cli/unified_recall.py
 Ported: 2026-03-10
 """
 

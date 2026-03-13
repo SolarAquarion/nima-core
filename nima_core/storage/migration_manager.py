@@ -12,7 +12,7 @@ Features:
 - Rollback support
 
 Usage:
-    from storage.migration_manager import MigrationManager
+    from nima_core.storage.migration_manager import MigrationManager
     
     mm = MigrationManager(db_path)
     mm.initialize()  # Creates schema_version table

@@ -1,8 +1,8 @@
 # NIMA Core Ignore Patterns
 #
-# NOTE: This file is a specification. Pattern matching must be implemented
-# in the memory capture hook (openclaw_hooks/nima-memory/) for these
-# patterns to take effect. Currently only hardcoded filters are active.
+# Patterns in this file are actively enforced by the memory capture hook
+# (openclaw_hooks/nima-memory/). Memories matching these patterns will be
+# automatically filtered and not stored in the memory graph.
 #
 # Lines starting with # are comments
 # Empty lines are ignored
