@@ -289,7 +289,9 @@ class SparseRetriever:
             output_dim=output_dim,
             sparsity=index_sparsity
         )
-        
+
+        self._rerank_projector = None
+
         # Memory storage: index → (sparse_values, active_indices, metadata)
         self.memories: Dict[int, Tuple[np.ndarray, Set[int], Dict]] = {}
         
@@ -365,16 +367,18 @@ class SparseRetriever:
                use_rerank: bool = True) -> List[Tuple[int, float, Dict]]:
         """
         Search for similar memories.
-        
+
         Two-phase retrieval:
         1. Index scan (1% sparsity): Find all memories sharing ANY active dimension
         2. Re-rank (10% sparsity): Full cosine similarity on candidates
-        
+
+        Note: Rerank projector is cached after first use to avoid re-initialization overhead.
+
         Args:
             query_embedding: 384D query embedding
             top_k: Number of results to return
             use_rerank: If True, use two-phase retrieval; if False, just index scan
-            
+
         Returns:
             List of (index, score, metadata) tuples, sorted by score descending
         """
@@ -391,13 +395,14 @@ class SparseRetriever:
         
         # Phase 2: Re-rank with higher sparsity
         if use_rerank and len(candidate_indices) > top_k:
-            # Re-project query with higher sparsity for re-ranking
-            rerank_projector = LearnedProjector(
-                input_dim=self.input_dim,
-                output_dim=self.output_dim,
-                sparsity=self.rerank_sparsity
-            )
-            query_rerank, _ = rerank_projector.project(query_embedding)
+            # Lazy init: cache rerank projector (expensive to create)
+            if self._rerank_projector is None:
+                self._rerank_projector = LearnedProjector(
+                    input_dim=self.input_dim,
+                    output_dim=self.output_dim,
+                    sparsity=self.rerank_sparsity
+                )
+            query_rerank, _ = self._rerank_projector.project(query_embedding)
             
             # Score candidates
             scored = []
