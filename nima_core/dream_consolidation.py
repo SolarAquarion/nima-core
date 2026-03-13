@@ -385,17 +385,48 @@ def _extract_keywords(texts: List[str], top_n: int = 12) -> List[str]:
 
 
 def _find_temporal_overlap(mems1: List[Dict], mems2: List[Dict]) -> int:
-    """Count pairs from two sets that occurred within CROSS_DOMAIN_WINDOW_S."""
+    """Count pairs from two sets that occurred within CROSS_DOMAIN_WINDOW_S.
+
+    Optimized with sort + two-pointer sweep:
+    O(n log n + m log m + n*k) where k is avg overlaps per item << m.
+    """
+    if not mems1 or not mems2:
+        return 0
+
+    # Parse and sort both lists by timestamp
+    def parse_ts(m: Dict) -> float:
+        try:
+            dt = datetime.fromisoformat(str(m["timestamp"]).replace("Z", "+00:00"))
+            return dt.timestamp()
+        except (ValueError, KeyError, TypeError):
+            return 0.0
+
+    ts1 = [(parse_ts(m), i) for i, m in enumerate(mems1)]
+    ts2 = [(parse_ts(m), i) for i, m in enumerate(mems2)]
+
+    # Filter out invalid timestamps and sort
+    ts1 = sorted([(t, i) for t, i in ts1 if t > 0], key=lambda x: x[0])
+    ts2 = sorted([(t, i) for t, i in ts2 if t > 0], key=lambda x: x[0])
+
+    if not ts1 or not ts2:
+        return 0
+
+    # Two-pointer sweep with sliding window
     overlap = 0
-    for m1 in mems1:
-        for m2 in mems2:
-            try:
-                t1 = datetime.fromisoformat(str(m1["timestamp"]).replace("Z", "+00:00"))
-                t2 = datetime.fromisoformat(str(m2["timestamp"]).replace("Z", "+00:00"))
-                if abs((t1 - t2).total_seconds()) < CROSS_DOMAIN_WINDOW_S:
-                    overlap += 1
-            except (ValueError, KeyError, TypeError):
-                pass
+    j_start = 0
+
+    for t1, _ in ts1:
+        # Move j_start forward to first element within window
+        while j_start < len(ts2) and ts2[j_start][0] < t1 - CROSS_DOMAIN_WINDOW_S:
+            j_start += 1
+
+        # Count all elements in ts2 within the window [t1 - window, t1 + window]
+        j = j_start
+        while j < len(ts2) and ts2[j][0] <= t1 + CROSS_DOMAIN_WINDOW_S:
+            if abs(ts2[j][0] - t1) < CROSS_DOMAIN_WINDOW_S:
+                overlap += 1
+            j += 1
+
     return overlap
 
 
