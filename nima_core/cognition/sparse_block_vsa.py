@@ -121,6 +121,9 @@ class SparseBlockHDVector:
 
         This preserves the holographic property because the block selection
         pattern itself is a sparse, content-addressable key.
+
+        Uses vectorized numpy operations for efficiency, following patterns
+        from the reference implementation.
         """
         if self.block_dim != other.block_dim or self.num_blocks != other.num_blocks:
             raise ValueError("Dimension mismatch.")
@@ -129,17 +132,21 @@ class SparseBlockHDVector:
         if not common:
             return 0.0
 
-        dot = 0.0
-        norm_self = 0.0
-        norm_other = 0.0
+        # Stack common blocks into matrices for vectorized computation
+        common_list = list(common)
+        self_blocks = np.vstack([self.blocks[idx] for idx in common_list])
+        other_blocks = np.vstack([other.blocks[idx] for idx in common_list])
 
-        for idx in common:
-            dot += np.dot(self.blocks[idx], other.blocks[idx])
-            norm_self += np.dot(self.blocks[idx], self.blocks[idx])
-            norm_other += np.dot(other.blocks[idx], other.blocks[idx])
+        # Vectorized computation following reference pattern:
+        # Compute dot products and norms with epsilon for numerical stability
+        dot_products = np.sum(self_blocks * other_blocks, axis=1)
+        norm_self = np.sqrt(np.sum(self_blocks * self_blocks, axis=1)) + 1e-8
+        norm_other = np.sqrt(np.sum(other_blocks * other_blocks, axis=1)) + 1e-8
 
-        result = dot / (np.sqrt(norm_self) * np.sqrt(norm_other)) if (norm_self and norm_other) else 0.0
-        
+        # Compute cosine similarities and take mean
+        cosine_similarities = dot_products / (norm_self * norm_other)
+        result = np.mean(cosine_similarities)
+
         # Clip to [0, 1] to handle numerical precision issues
         return float(np.clip(result, 0.0, 1.0))
 
