@@ -30,6 +30,9 @@ class ExampleEmbedder(NIMAPlugin):
     name = "example_embedder"
     version = "1.0.0"
     
+    def __init__(self):
+        self.dimension = 128  # Default dimension
+    
     def initialize(self, config: Dict[str, Any]) -> None:
         self.dimension = config.get('dimension', 128)
     
@@ -37,18 +40,23 @@ class ExampleEmbedder(NIMAPlugin):
         pass
     
     def embed(self, text: str) -> list:
-        """Simple hash-based embedding."""
-        import hashlib
+        """Simple hash-based embedding with safety checks."""
+        if not text:
+            return [0.0] * self.dimension
         vec = [0.0] * self.dimension
-        for i, c in enumerate(text * (self.dimension // len(text) + 1)):
-            vec[i % self.dimension] += ord(c)
-        return [v / max(vec) for v in vec]
+        text_repeated = text * (self.dimension // len(text) + 1)
+        for i, c in enumerate(text_repeated[:self.dimension]):
+            vec[i] = ord(c)
+        max_val = max(vec) if vec else 1
+        if max_val == 0:
+            return [0.0] * self.dimension
+        return [v / max_val for v in vec]
     
     def get_dimension(self) -> int:
         return self.dimension
 
-# Register examples
 def register_examples():
+    """Register example plugins with the global registry."""
     from nima_core.plugin_registry import get_registry
     reg = get_registry()
     reg.register(ExampleScorer())

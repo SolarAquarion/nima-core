@@ -36,4 +36,5 @@ class PluginRegistry:
 _registry = PluginRegistry()
 
 def get_registry() -> PluginRegistry:
+    """Get the global plugin registry instance."""
     return _registry
