@@ -1,0 +1,46 @@
+# NIMA Core Ignore Patterns
+#
+# Patterns in this file are actively enforced by the memory capture hook
+# (openclaw_hooks/nima-memory/). Memories matching these patterns will be
+# automatically filtered and not stored in the memory graph.
+#
+# Lines starting with # are comments
+# Empty lines are ignored
+# Patterns use .gitignore-style globbing
+
+# System messages and internal prompts
+system:*
+*[SYSTEM]*
+
+# Heartbeat and cron-related noise
+*heartbeat*
+*cron*
+*HEARTBEAT*
+
+# Internal metadata and debugging
+*__pycache__*
+*.pyc
+*.log
+
+# Sensitive patterns (won't capture these in memory)
+password=*
+passwd=*
+api_key=*
+api-key=*
+secret=*
+token=*
+auth_token=*
+bearer_token=*
+credential=*
+private_key=*
+
+# Duplicate content (exact matches)
+# Add hashes here to skip: e.g., abc123def456
+
+# Session-specific noise
+*session_init*
+*hook_loaded*
+*plugin_enabled*
+
+# Empty or very short content (likely noise)
+# Less than 10 characters after trimming

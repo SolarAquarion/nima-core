@@ -24,11 +24,39 @@ from typing import Optional, List, Dict, Any
 try:
     import real_ladybug as lb
 except ImportError:
-    sys.path.insert(0, os.path.expanduser("~/.openclaw/workspace/.venv/lib/python3.13/site-packages"))
+    import glob as _glob
+    _venv_base = os.path.expanduser("~/.openclaw/workspace/.venv/lib")
+    _candidates = sorted(_glob.glob(os.path.join(_venv_base, "python3*/site-packages")), reverse=True)
+    for _candidate in _candidates:
+        sys.path.insert(0, _candidate)
     import real_ladybug as lb
 
 # Config
 LADYBUG_DB = os.path.expanduser("~/.nima/memory/ladybug.lbug")
+
+
+def _open_db_safe(path=None, max_retries=2):
+    """Open LadybugDB with WAL corruption auto-recovery."""
+    p        = path or LADYBUG_DB
+    wal_path = p + '.wal'
+    for _attempt in range(max_retries):
+        try:
+            db   = lb.Database(p)
+            conn = lb.Connection(db)
+            try:
+                conn.execute("LOAD VECTOR")
+            except Exception:
+                pass
+            return db, conn
+        except RuntimeError as e:
+            if any(k in str(e).lower() for k in ('wal', 'corrupted')) and os.path.exists(wal_path):
+                bak = wal_path + f'.bak_{int(time.time())}'
+                os.rename(wal_path, bak)
+                print(f"nima-recall: WAL corrupted — recovered (→ {os.path.basename(bak)})",
+                      file=sys.stderr)
+            else:
+                raise
+    raise RuntimeError(f"LadybugDB failed after {max_retries} recovery attempts")
 MAX_RESULTS = 7
 TIME_WINDOW_DAYS = 90
 EMBEDDING_THRESHOLD = 0.35
@@ -52,12 +80,7 @@ def connect():
     global _db, _conn
     
     if _conn is None:
-        _db = lb.Database(LADYBUG_DB)
-        _conn = lb.Connection(_db)
-        try:
-            _conn.execute("LOAD VECTOR")
-        except:
-            pass
+        _db, _conn = _open_db_safe(LADYBUG_DB)
     return _conn
 
 def disconnect():
@@ -137,8 +160,7 @@ def update_memory_stats(memory_ids: List[int]):
             MATCH (n:MemoryNode)
             WHERE n.id IN {ids_str}
             SET n.strength = CASE WHEN n.strength + 0.1 > 1.0 THEN 1.0 ELSE n.strength + 0.1 END,
-                n.decay_rate = CASE WHEN n.decay_rate * 0.9 < 0.001 THEN 0.001 ELSE n.decay_rate * 0.9 END,
-                n.last_accessed = {now}
+                n.decay_rate = CASE WHEN n.decay_rate * 0.9 < 0.001 THEN 0.001 ELSE n.decay_rate * 0.9 END
         """)
     except Exception as e:
         print(f"[ladybug_recall] Stats update warning: {e}", file=sys.stderr)
@@ -151,16 +173,31 @@ def text_search(query: str, limit: int = MAX_RESULTS) -> List[Dict]:
     conn = connect()
     start = time.time()
     min_timestamp = int((datetime.now() - timedelta(days=TIME_WINDOW_DAYS)).timestamp() * 1000)
-    
+
+    # Split multi-word queries — CONTAINS requires exact substring match
+    # so "EMJAC fabrication" would fail. Search each term separately with OR.
+    terms = [t.strip() for t in query.split() if len(t.strip()) >= 3][:6]
+    if not terms:
+        terms = [query]
+
+    # Build per-term conditions
+    params: Dict[str, Any] = {"min_ts": min_timestamp, "result_limit": limit * 3}
+    term_clauses = []
+    for i, term in enumerate(terms):
+        key = f"term{i}"
+        params[key] = term
+        term_clauses.append(f"(n.text CONTAINS ${key} OR n.summary CONTAINS ${key})")
+    where_terms = " OR ".join(term_clauses)
+
     try:
-        result = conn.execute("""
+        result = conn.execute(f"""
             MATCH (n:MemoryNode)
-            WHERE (n.text CONTAINS $query OR n.summary CONTAINS $query)
+            WHERE ({where_terms})
             AND n.timestamp >= $min_ts
-            RETURN n.id, n.text, n.summary, n.who, n.layer, n.timestamp, 
-                   n.strength, n.decay_rate, n.last_accessed, n.is_ghost, n.dismissal_count
+            RETURN n.id, n.text, n.summary, n.who, n.layer, n.timestamp,
+                   n.strength, n.decay_rate
             LIMIT $result_limit
-        """, {"query": query, "min_ts": min_timestamp, "result_limit": limit * 3})
+        """, params)
         
         memories = []
         for row in result:
@@ -173,9 +210,9 @@ def text_search(query: str, limit: int = MAX_RESULTS) -> List[Dict]:
                 'timestamp': row[5] or 0,
                 'strength': row[6] if row[6] is not None else 1.0,
                 'decay_rate': row[7] if row[7] is not None else 0.01,
-                'last_accessed': row[8] if row[8] is not None else 0,
-                'is_ghost': row[9] if row[9] is not None else False,
-                'dismissal_count': row[10] if row[10] is not None else 0,
+                'last_accessed': 0,
+                'is_ghost': False,
+                'dismissal_count': 0,
                 'fts_score': 1.0
             })
         
@@ -196,7 +233,7 @@ def vector_search(query_embedding: List[float], limit: int = MAX_RESULTS) -> Lis
         result = conn.execute("""
             CALL QUERY_VECTOR_INDEX('MemoryNode', 'embedding_idx', $embedding, $top_k)
             RETURN node.id, node.text, node.summary, node.who, node.layer, node.timestamp, distance,
-                   node.strength, node.decay_rate, node.last_accessed, node.is_ghost, node.dismissal_count
+                   node.strength, node.decay_rate
             ORDER BY distance
         """, {"embedding": query_embedding, "top_k": limit * 4})
         
@@ -219,9 +256,9 @@ def vector_search(query_embedding: List[float], limit: int = MAX_RESULTS) -> Lis
                 'emb_score': score,
                 'strength': row[7] if row[7] is not None else 1.0,
                 'decay_rate': row[8] if row[8] is not None else 0.01,
-                'last_accessed': row[9] if row[9] is not None else 0,
-                'is_ghost': row[10] if row[10] is not None else False,
-                'dismissal_count': row[11] if row[11] is not None else 0
+                'last_accessed': 0,
+                'is_ghost': False,
+                'dismissal_count': 0
             })
         
         return memories, (time.time() - start) * 1000
@@ -307,6 +344,50 @@ def hybrid_search(query: str, query_embedding: List[float],
 # COMPATIBILITY LAYER
 # =============================================================================
 
+def get_voyage_embedding(text: str, verbose: bool = False) -> Optional[List[float]]:
+    """Generate query embedding via Voyage AI — uses disk cache for speed."""
+    # Try voyage_cache first (SQLite-backed LRU — same-session repeat = instant)
+    try:
+        _this_dir = os.path.dirname(os.path.abspath(__file__))
+        import sys as _sys
+        if _this_dir not in _sys.path:
+            _sys.path.insert(0, _this_dir)
+        from voyage_cache import embed_cached
+        emb = embed_cached(text[:500])
+        if emb is not None:
+            emb_list = emb.tolist() if hasattr(emb, 'tolist') else list(emb)
+            if verbose: print(f"[ladybug_recall] ✅ Voyage embedding (cached): {len(emb_list)}D", file=sys.stderr)
+            return emb_list
+    except Exception:
+        pass  # Fall through to direct API call
+
+    # Direct API call fallback
+    import urllib.request, json as _json
+    api_key = os.environ.get("VOYAGE_API_KEY")
+    if not api_key:
+        return None
+    try:
+        payload = _json.dumps({
+            "input": [text[:500]],
+            "model": "voyage-3-lite",  # matches stored 512D embeddings
+            "input_type": "query"
+        }).encode()
+        req = urllib.request.Request(
+            "https://api.voyageai.com/v1/embeddings",
+            data=payload,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = _json.loads(resp.read())
+            emb = data["data"][0]["embedding"]
+            if verbose: print(f"[ladybug_recall] ✅ Voyage embedding (API): {len(emb)}D", file=sys.stderr)
+            return emb
+    except Exception as e:
+        if verbose: print(f"[ladybug_recall] Voyage embedding failed: {e}", file=sys.stderr)
+        return None
+
+
 def lazy_recall(query: str, 
                  query_embedding: Optional[List[float]] = None,
                  who: Optional[str] = None,
@@ -314,7 +395,11 @@ def lazy_recall(query: str,
                  verbose: bool = False) -> List[Dict]:
     start = time.time()
     if verbose: print(f"[ladybug_recall] Query: '{query[:50]}...'", file=sys.stderr)
-    
+
+    # Auto-generate embedding if not provided (enables semantic search)
+    if not query_embedding:
+        query_embedding = get_voyage_embedding(query, verbose=verbose)
+
     if query_embedding:
         results = hybrid_search(query, query_embedding, limit=top_k)
     else:

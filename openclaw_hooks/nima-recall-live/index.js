@@ -14,13 +14,20 @@
 import { execFileSync } from "node:child_process";
 import { execPython } from "../utils/async-python.js"; // Async wrapper
 import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdtempSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 
-// Debug flag - gate ALL verbose logging behind this
-const DEBUG_RECALL = process.env.NIMA_DEBUG_RECALL === "1";
+// Process guard - prevent multiple gateways
+import { acquireGatewayLock } from "./process_guard.js";
+acquireGatewayLock();
+
+// ESM __dirname polyfill
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
 const GRAPH_DB = join(os.homedir(), ".nima", "memory", "graph.sqlite");
+const DEBUG_RECALL = process.env.NIMA_DEBUG_RECALL === "1" || process.env.NIMA_DEBUG_RECALL === "true";
 const LADYBUG_DB = join(os.homedir(), ".nima", "memory", "ladybug.lbug");
 const MAX_RESULTS = 7; // Increased from 3 for richer context
 const QUERY_TIMEOUT = 10000; // 10s max — includes Voyage embedding call
@@ -28,10 +35,39 @@ const MIN_QUERY_LENGTH = 3; // Skip very short messages (was 10, lowered for tes
 const COOLDOWN_MS = 10000; // Reduced from 30s for more responsive conversations
 const MAX_QUERY_CHARS = 300;
 const FTS_ONLY_MODE = false; // Hybrid mode: FTS first, then Voyage if needed (uses pre-computed index)
-const USE_LADYBUG = true; // Use LadybugDB backend (default: true)
+const USE_LADYBUG = true; // LadybugDB backend (13K+ memories) — multi-word CONTAINS bug fixed
+
+// ─── Adaptive Threshold (Trajectory Engineering) ──────────────────────────
+// As context fills toward compaction ("dumb zone"), lower the push trigger
+// threshold so relevant memories surface more aggressively.
+// Inspired by: "The 3 Levels of Context Engineering" (Roman, 2026)
+
+/**
+ * Compute effective push-trigger threshold based on context fill level.
+ * @param {number} base      - Configured base threshold (default 0.72)
+ * @param {number|null} pct  - Context fill 0–1 (null = unknown → use base)
+ */
+function adaptiveThreshold(base, pct) {
+  if (pct == null || pct < 0.50) return base;
+  if (pct >= 0.85) return Math.max(0.45, base - 0.27);
+  if (pct >= 0.70) return Math.max(0.52, base - 0.18);
+  if (pct >= 0.55) return Math.max(0.58, base - 0.12);
+  return base;
+}
+
+/**
+ * Compute effective max_surfaces based on context fill level.
+ * More surfaces as context approaches compaction.
+ */
+function adaptiveMaxSurfaces(base, pct) {
+  if (pct == null || pct < 0.70) return base;
+  if (pct >= 0.85) return base + 2;
+  return base + 1;
+}
 
 // Session-level memory tracking for deduplication and budget
 const SESSION_MEMORY_IDS = new Set();
+let recallCounter = 0; // Cycles for dedup reset
 const SESSION_TOKEN_BUDGET = 3000; // Max memory tokens per session (increased from 500)
 const USE_COMPRESSED_FORMAT = true; // Compressed format saves ~80% tokens
 let sessionTokensUsed = 0;
@@ -139,14 +175,30 @@ function extractUserMessage(prompt) {
     if (line.startsWith("🎭")) continue;
     if (line.length < 10) continue;
     if (line.startsWith("[message_id:")) continue;
-    if (line.startsWith("<media:")) continue;
+    if (line.startsWith("<media:") && !line.includes("<media:audio>")) continue;
     if (line.startsWith("{") || line.startsWith("}")) continue; // JSON fragments
     if (line.startsWith('"') && line.endsWith(',')) continue; // JSON fields
     if (line.includes("doctorHint") || line.includes("sessionKey")) continue;
     if (line.includes("[NIMA RECALL")) continue; // Don't re-query our own output
+    // Strip metadata injection lines
+    if (line.includes("Conversation info (untrusted metadata)")) continue;
+    if (line.includes('"sender"') || line.includes('"message_id"')) continue;
+    if (line.startsWith("```json") || line.startsWith("```")) continue;
+    if (line.includes("gateway-client")) continue;
     
+    // Extract transcript from audio messages: "[Audio] User text: [...] <media:audio> Transcript: [ts] actual text"
+    let cleaned = line;
+    if (line.startsWith("[Audio]") || line.includes("<media:audio>")) {
+      const transcriptMatch = line.match(/Transcript:\s*(?:\[\d{2}:\d{2}[^\]]*\]\s*)+(.*)/i);
+      if (transcriptMatch) {
+        cleaned = transcriptMatch[1].trim();
+      } else {
+        continue; // No transcript found — skip audio line
+      }
+    }
+
     // Strip channel prefix to get actual message content
-    let cleaned = stripChannelPrefix(line);
+    cleaned = stripChannelPrefix(cleaned);
     // Also strip timestamp prefix (e.g., [Mon 2026-02-16 21:16 EST])
     cleaned = stripTimestampPrefix(cleaned);
     if (cleaned.length > 5) {
@@ -450,6 +502,66 @@ function formatMemories(memories) {
 }
 
 /**
+ * Get active precognitions (predictions) for injection into recall context.
+ * 
+ * OPTIMIZATIONS (v2):
+ * 1. Dedup: Hash-checks output, skips if identical to last injection
+ * 2. Inject-once: Only injects on first message per session (or when predictions change)
+ * 3. Compact format: Short tag format instead of full sentences
+ */
+let _lastPrecogHash = null;
+let _precogInjectCount = 0;
+
+async function getPrecognitions(queryText) {
+  try {
+    // Use standalone Python script — no inline code, no query injection
+    const scriptPath = join(__dirname, "query_precognitions.py");
+    if (!existsSync(scriptPath)) {
+      return "";
+    }
+    
+    // Pass query as argument (execPython uses execFile, not shell)
+    const rawResult = await execPython(scriptPath, [queryText, "--limit", "3"], {
+      timeout: 5000,
+      breakerId: "recall-precog"
+    });
+    const trimmed = rawResult.trim();
+    if (!trimmed) return "";
+    
+    // Parse JSON output from standalone script
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return "";
+    }
+    
+    const { parts, hash } = parsed;
+    if (!parts || !parts.length) return "";
+    
+    // Dedup — skip if hash matches last injection
+    if (hash === _lastPrecogHash) {
+      return "";
+    }
+    
+    _lastPrecogHash = hash;
+    _precogInjectCount++;
+    
+    // Compact format
+    const compact = "🔮 " + parts.join(" | ");
+    if (DEBUG_RECALL) {
+      console.error(`[nima-recall-live] Precog injected (${compact.length} chars, hash=${hash})`);
+    }
+    return compact;
+  } catch (e) {
+    if (DEBUG_RECALL) {
+      console.error(`[nima-recall-live] Precognition query failed: ${e.message}`);
+    }
+    return "";
+  }
+}
+
+/**
  * Apply affect bleed from recalled memories to current affect state.
  * Memories nudge emotions - not displayed as tags, just transferred.
  */
@@ -543,34 +655,33 @@ export default function nimaRecallLivePlugin(api, config) {
     }
     
     // TRACE: Log full context to find conversation ID
-    if (DEBUG_RECALL) {
-      console.error(`[nima-recall-live] 🔍 CTX: conversationId=${conversationId}, ctx.conversationId=${ctx?.conversationId}`);
-    }
+    console.error(`[nima-recall-live] 🔍 CTX: conversationId=${conversationId}, ctx.conversationId=${ctx?.conversationId}`);
     
     // Reset session state if conversation changed
     resetSessionIfNeeded(conversationId);
     
+    // Fix: Clear dedup set every 5 cycles to prevent aggressive blocking
+    recallCounter++;
+    if (recallCounter % 5 === 0) {
+      console.error(`[nima-recall-live] 🔄 Cycle ${recallCounter}: Clearing dedup cache`);
+      SESSION_MEMORY_IDS.clear();
+    }
+    
     try {
       // Debug: log that we fired
-      if (DEBUG_RECALL) {
-        console.error(`[nima-recall-live] FIRED. event keys: ${Object.keys(event || {}).join(",")}, ctx keys: ${Object.keys(ctx || {}).join(",")}`);
-        console.error(`[nima-recall-live] event.prompt type: ${typeof event?.prompt}, length: ${event?.prompt?.length || 0}`);
-        console.error(`[nima-recall-live] event.prompt first 200: ${String(event?.prompt || "").substring(0, 200)}`);
-      }
+      console.error(`[nima-recall-live] FIRED. event keys: ${Object.keys(event || {}).join(",")}, ctx keys: ${Object.keys(ctx || {}).join(",")}`);
+      console.error(`[nima-recall-live] event.prompt type: ${typeof event?.prompt}, length: ${event?.prompt?.length || 0}`);
+      console.error(`[nima-recall-live] event.prompt first 200: ${String(event?.prompt || "").substring(0, 200)}`);
       
       // Skip subagents and heartbeats
       if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
       if (ctx.sessionKey?.includes("heartbeat")) return;
       
       const userMessage = extractUserMessage(event.prompt);
-      if (DEBUG_RECALL) {
-        console.error(`[nima-recall-live] extracted userMessage (${userMessage.length}): ${userMessage.substring(0, 100)}`);
-        console.error(`[nima-recall-live] 🚀 Running ${FTS_ONLY_MODE ? 'FTS-only' : 'HYBRID'} recall (max ${MAX_RESULTS} results)`);
-      }
+      console.error(`[nima-recall-live] extracted userMessage (${userMessage.length}): ${userMessage.substring(0, 100)}`);
+      console.error(`[nima-recall-live] 🚀 Running ${FTS_ONLY_MODE ? 'FTS-only' : 'HYBRID'} recall (max ${MAX_RESULTS} results)`);
       if (!userMessage || userMessage.length < MIN_QUERY_LENGTH) {
-        if (DEBUG_RECALL) {
-          console.error(`[nima-recall-live] SKIP: too short (${userMessage.length} < ${MIN_QUERY_LENGTH})`);
-        }
+        console.error(`[nima-recall-live] SKIP: too short (${userMessage.length} < ${MIN_QUERY_LENGTH})`);
         return;
       }
       
@@ -580,7 +691,7 @@ export default function nimaRecallLivePlugin(api, config) {
       if (queryKey === lastQuery && (now - lastQueryTime) < COOLDOWN_MS) {
         // Return cached result, but still apply bleed
         if (lastBleed && Object.keys(lastBleed).length > 0) {
-          const conversationId = ctx.conversationId || ctx.chatId || ctx.channelId || null;
+          const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
           const identityName = config?.identity_name || "agent";
           applyAffectBleed(lastBleed, identityName, conversationId);
         }
@@ -588,41 +699,43 @@ export default function nimaRecallLivePlugin(api, config) {
         return;
       }
       
-      if (DEBUG_RECALL) {
-        console.error(`[nima-recall-live] 🚀 About to call quickRecall with: "${userMessage.substring(0,30)}"`);
-      }
+      console.error(`[nima-recall-live] 🚀 About to call quickRecall with: "${userMessage.substring(0,30)}"`);
       const result = await quickRecall(userMessage);
-      if (DEBUG_RECALL) {
-        console.error(`[nima-recall-live] ✅ Recall complete: ${result?.memories?.length || 0} memories returned`);
-      }
+      console.error(`[nima-recall-live] ✅ Recall complete: ${result?.memories?.length || 0} memories returned`);
       
       // Handle both old array format and new {memories, affect_bleed} format
       const memories = Array.isArray(result) ? result : (result?.memories || []);
       const affectBleed = result?.affect_bleed || null;
-      const formatted = formatMemories(memories);
+      let formatted = formatMemories(memories);
       
-      // Debug: ONLY write to file when debug is enabled
-      if (DEBUG_RECALL) {
-        const debugPath = join(os.homedir(), ".nima", "recall_trace.log");
-        try {
-          writeFileSync(debugPath, JSON.stringify({
-            timestamp: new Date().toISOString(),
-            userMessage: userMessage.substring(0, 50),
-            hasResult: !!result,
-            memoriesCount: memories?.length || 0,
-            affectBleed: affectBleed,
-          }, null, 2) + "\n", { flag: "a" });
-        } catch (e) {}
+      // Inject precognitions (predictions based on patterns)
+      try {
+        const precogText = await getPrecognitions(userMessage);
+        if (precogText) {
+          formatted = precogText + "\n" + formatted;
+        }
+      } catch (e) {
+        // Silent fail - don't break recall if precog fails
       }
+      
+      // Debug: ALWAYS write to file to trace execution
+      const debugPath = join(os.homedir(), ".nima", "recall_trace.log");
+      try {
+        writeFileSync(debugPath, JSON.stringify({
+          timestamp: new Date().toISOString(),
+          userMessage: userMessage.substring(0, 50),
+          hasResult: !!result,
+          memoriesCount: memories?.length || 0,
+          affectBleed: affectBleed,
+        }, null, 2) + "\n", { flag: "a" });
+      } catch (e) {}
       
       // Apply affect bleed if present (memories nudge current emotional state)
       if (affectBleed && Object.keys(affectBleed).length > 0) {
         const identityName = config?.identity_name || "agent";  // Match nima-affect default
         
         // Use conversationId extracted from prompt at top of hook
-        if (DEBUG_RECALL) {
-          console.error(`[nima-recall-live] 🎭 Applying bleed: identity=${identityName}, convId=${conversationId}`);
-        }
+        console.error(`[nima-recall-live] 🎭 Applying bleed: identity=${identityName}, convId=${conversationId}`);
         applyAffectBleed(affectBleed, identityName, conversationId);
       }
       
@@ -641,17 +754,122 @@ export default function nimaRecallLivePlugin(api, config) {
       return undefined;
     }
   }, { priority: 15 }); // After nima-affect (priority 10)
+
+  // ─── Push Trigger: Proactive Memory Surfacing ──────────────────────────────
+  // Surfaces memories proactively when semantic similarity is high enough,
+  // even when the user hasn't asked for them. Runs AFTER recall (priority 16)
+  // so it can read from ctx.recentRecalls set by the recall hook above.
+
+  api.on("before_agent_start", async (event, ctx) => {
+    try {
+      const pushCfg = config?.push_triggers || {};
+      if (pushCfg.enabled === false) return;
+
+      const baseThreshold   = typeof pushCfg.threshold    === 'number' ? pushCfg.threshold    : 0.72;
+      const baseMaxSurfaces = typeof pushCfg.max_surfaces === 'number' ? pushCfg.max_surfaces : 2;
+      const minAgeMs        = (typeof pushCfg.min_age_hours === 'number' ? pushCfg.min_age_hours : 1) * 60 * 60 * 1000;
+
+      // Adaptive: lower threshold + raise surface count as context fills
+      const contextPct = event.contextPercent ?? event.context_percent ??
+        (event.tokenCount && event.maxTokens ? event.tokenCount / event.maxTokens : null);
+      const threshold   = adaptiveThreshold(baseThreshold, contextPct);
+      const maxSurfaces = adaptiveMaxSurfaces(baseMaxSurfaces, contextPct);
+
+      if (contextPct != null && threshold !== baseThreshold) {
+        console.error(`[nima-recall-live] 📈 Adaptive threshold: ${baseThreshold} → ${threshold.toFixed(2)} (context ${(contextPct*100).toFixed(0)}%)`);
+      }
+
+      // Skip subagents and heartbeats
+      if (ctx.sessionKey?.includes(":subagent:")) return;
+      if (ctx.sessionKey?.includes("heartbeat")) return;
+
+      const userMessage = extractUserMessage(event.prompt);
+      if (!userMessage || userMessage.length < 20) return;
+
+      // Use the same quickRecall pipeline — get raw memories with scores
+      const result = await quickRecall(userMessage);
+      const memories = Array.isArray(result) ? result : (result?.memories || []);
+      if (!memories.length) return;
+
+      const now = Date.now();
+      const surfaces = [];
+
+      for (const mem of memories) {
+        if (surfaces.length >= maxSurfaces) break;
+
+        // fe_score (free energy / embedding similarity) is our best proxy
+        const feScore   = typeof mem.fe_score   === 'number' ? mem.fe_score   : 0;
+        // Use 0 fallback (not feScore) to avoid double-counting when similarity is missing
+        const similarity = typeof mem.similarity === 'number' ? mem.similarity : 0;
+        const surfaceScore = (similarity + feScore) / 2;
+
+        if (surfaceScore < threshold) continue;
+
+        // Age check — only surface memories older than minAgeMs
+        const memTs = mem.timestamp ? new Date(mem.timestamp).getTime() : 0;
+        if (memTs && (now - memTs) < minAgeMs) continue;
+
+        // Format age
+        const ageMs = memTs ? now - memTs : 0;
+        const ageDays = Math.floor(ageMs / 86400000);
+        const ageHours = Math.floor((ageMs % 86400000) / 3600000);
+        const ageStr = ageDays > 0 ? `${ageDays}d ago` : `${ageHours}h ago`;
+
+        const summary = (mem.content || mem.text || mem.summary || '').substring(0, 150).trim();
+        if (summary) {
+          surfaces.push(`[NIMA SURFACE — ${ageStr}] ${summary}`);
+        }
+      }
+
+      if (surfaces.length > 0) {
+        const surfaceBlock = surfaces.join("\n");
+        log.info?.(`[nima-recall-live] Push-surfaced ${surfaces.length} memory/memories`);
+        // Append to existing prependContext if present, otherwise set it
+        const existing = ctx.prependContext || '';
+        const newContext = existing
+          ? `${existing}\n\n${surfaceBlock}`
+          : surfaceBlock;
+        return { prependContext: newContext };
+      }
+    } catch (err) {
+      // Silent fail — never break the agent turn
+      console.error(`[nima-recall-live] push-trigger error (non-fatal): ${err.message}`);
+    }
+  }, { priority: 16 }); // Runs right after recall hook (priority 15)
   
-  // Register before_compaction handler for memory flush
+  // Register before_compaction handler for memory flush + trajectory checkpoint
   api.on("before_compaction", async (event, ctx) => {
     console.error(`[nima-recall-live] 🔄 PRE-COMPACTION HOOK FIRED`);
-    console.error(`[nima-recall-live] event: ${JSON.stringify(event || {})}`);
-    
-    // Signal that the hook fired successfully
-    // The actual memory flush is handled by the HEARTBEAT.md workflow
-    // This hook ensures we have a chance to preserve context before compaction
-    return { 
-      message: "Pre-compaction memory flush. Store durable memories now (use memory/YYYY-MM-DD.md; create memory/ if needed). If nothing to store, reply with NO_REPLY."
+
+    // Build trajectory checkpoint: surface top memories for current topic
+    // so the model picks up with direction, not just history
+    let trajectoryBlock = '';
+    try {
+      const promptText = typeof event?.prompt === 'string' ? event.prompt : '';
+      const topic = extractUserMessage(promptText);
+
+      if (topic && topic.length > 15) {
+        const result = await quickRecall(topic);
+        const mems = Array.isArray(result) ? result : (result?.memories || []);
+        if (mems.length > 0) {
+          const topSnippets = mems.slice(0, 3)
+            .map(m => (m.content || m.text || m.summary || '').slice(0, 100).trim())
+            .filter(Boolean)
+            .join(' | ');
+          trajectoryBlock =
+            `\n\n[TRAJECTORY CHECKPOINT — pre-compaction]\n` +
+            `Current focus: ${topic.slice(0, 150)}\n` +
+            `Relevant memory: ${topSnippets}\n` +
+            `[Resume from this trajectory after compaction]`;
+        }
+      }
+    } catch (e) {
+      // Silent fail — never block compaction
+      console.error(`[nima-recall-live] trajectory checkpoint error (non-fatal): ${e.message}`);
+    }
+
+    return {
+      message: `Pre-compaction memory flush. Store durable memories now (use memory/YYYY-MM-DD.md; create memory/ if needed). IMPORTANT: If the file already exists, APPEND new content only and do not overwrite existing entries. If nothing to store, reply with NO_REPLY.${trajectoryBlock}`
     };
   }, { priority: 10 });
 }

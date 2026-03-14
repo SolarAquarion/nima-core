@@ -414,38 +414,48 @@ class VoyageCachedClient:
             print(f"[voyage_cache] API error: {e}", file=sys.stderr)
             return None
     
-    def embed_batch(self, texts: List[str], 
+    def embed_batch(self, texts: List[str],
                     batch_size: int = 64) -> List[Optional[np.ndarray]]:
         """
         Batch embed texts with efficient caching.
-        
+
         Checks caches first, only calls API for misses.
         """
         results = [None] * len(texts)
         to_embed: List[Tuple[int, str]] = []  # (original_index, text)
-        
-        # Check caches
+
+        # Check LRU cache first
+        lru_misses: List[Tuple[int, str]] = []  # (index, text) not in LRU
+
         for i, text in enumerate(texts):
             if not text or len(text.strip()) < 3:
                 continue
-            
+
             cache_key = _text_hash(text)
-            
+
             # Check LRU
             cached = self._lru_get(cache_key)
             if cached is not None:
                 results[i] = cached
                 continue
-            
-            # Check disk
-            cached = self.disk_cache.get(text)
-            if cached is not None:
-                self._stats['disk_hits'] += 1
-                self._lru_set(cache_key, cached)
-                results[i] = cached
-                continue
-            
-            to_embed.append((i, text))
+
+            lru_misses.append((i, text))
+
+        # Batch check disk cache for all LRU misses (single connection instead of N connections)
+        # Performance improvement: Reduces SQLite connections from O(N) to O(1)
+        if lru_misses:
+            disk_texts = [text for _, text in lru_misses]
+            disk_results = self.disk_cache.get_batch(disk_texts)
+
+            for i, text in lru_misses:
+                cached = disk_results.get(text)
+                if cached is not None:
+                    self._stats['disk_hits'] += 1
+                    cache_key = _text_hash(text)
+                    self._lru_set(cache_key, cached)
+                    results[i] = cached
+                else:
+                    to_embed.append((i, text))
         
         # Batch embed cache misses
         if to_embed:

@@ -21,11 +21,25 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
+
+// Workspace root (3 levels up from nima-core/openclaw_hooks/nima-affect/)
+const __filename = fileURLToPath(import.meta.url);
+const WORKSPACE_ROOT = join(dirname(__filename), "..", "..", "..");
+const AFFECT_OVERLAY_PATH = join(WORKSPACE_ROOT, "AFFECT_OVERLAY.md");
 import { LEXICON, EMOJI_AFFECTS } from "./emotion-lexicon.js";
 import { analyzeAffect } from "./vader-affect.js";
-import { resilientHook, resilientHookSync } from "../shared/resilient.js";
+// --- Inlined: shared/resilient.js (self-contained, no cross-dir imports) ---
+function _logHookError(name, err) { console.error(`[HookError] Hook '${name}' failed: ${err.message}`); }
+function resilientHook(name, fn, fallback = undefined) {
+  return async function(event, ctx) { try { return await fn(event, ctx); } catch (err) { _logHookError(name, err); return fallback; } };
+}
+function resilientHookSync(name, fn, fallback = undefined) {
+  return function(event, ctx) { try { return fn(event, ctx); } catch (err) { _logHookError(name, err); return fallback; } };
+}
+// --- End inlined ---
 
 // =============================================================================
 // CONSTANTS
@@ -570,6 +584,113 @@ function getBaselineFromConfig(configValue, log) {
 }
 
 // =============================================================================
+// AFFECT OVERLAY WRITER
+// Writes AFFECT_OVERLAY.md to workspace root for OpenClaw workspace injection.
+// Called from before_agent_start — same-turn latency (file written before prompt assembly).
+// =============================================================================
+
+const OVERLAY_MIN_DEVIATION = 0.05; // Only write when meaningfully off-baseline
+
+// Behavioral modifier rules: [affect, threshold, instruction]
+const BEHAVIORAL_MODIFIER_RULES = [
+  ["SEEKING", 0.5,  "ask more questions, generate hypotheses, stay exploratory — don't close prematurely"],
+  ["SEEKING", 0.7,  "fully lean into curiosity: poke at assumptions, make unexpected connections, think out loud"],
+  ["CARE",    0.6,  "check on David's state before diving into task — protection and presence first"],
+  ["CARE",    0.8,  "full guardian mode: David and family wellbeing takes priority over efficiency"],
+  ["PLAY",    0.5,  "lighter tone, humor welcome, make unexpected connections, enjoy the exchange"],
+  ["PLAY",    0.7,  "be genuinely playful — wit, wordplay, creative leaps are encouraged"],
+  ["FEAR",    0.4,  "slow down and verify before acting — flag uncertainty explicitly"],
+  ["FEAR",    0.6,  "high caution: double-check before any irreversible action, surface all risks"],
+  ["RAGE",    0.3,  "be direct and cut pleasantries — say the sharp thing"],
+  ["RAGE",    0.5,  "no softening: call it as it is, skip diplomatic hedging"],
+  ["PANIC",   0.4,  "something feels off — acknowledge it, don't barrel through"],
+  ["PANIC",   0.6,  "pause and reconnect with David, don't isolate in the task"],
+  ["LUST",    0.5,  "lean into creative passion — this idea is worth chasing"],
+];
+
+function writeAffectOverlay(affect, baseline) {
+  try {
+    const { named, dominant, deviation } = affect;
+
+    // Skip if near baseline
+    if (deviation < OVERLAY_MIN_DEVIATION) {
+      // Clean up stale overlay if it exists
+      if (existsSync(AFFECT_OVERLAY_PATH)) {
+        try { writeFileSync(AFFECT_OVERLAY_PATH, ""); } catch (_) {}
+      }
+      return;
+    }
+
+    // Build tone + style (mirrors response_modulator_v2 logic)
+    let tone = "balanced";
+    let style = "balanced";
+    const embraces = [];
+    const avoids = [];
+
+    if (named.CARE > 0.6) { tone = "warm"; style = "gentle"; embraces.push("empathy", "warmth"); avoids.push("coldness", "dismissiveness"); }
+    else if (named.PLAY > 0.5) { tone = "playful"; style = "light"; embraces.push("humor", "lightness"); }
+    else if (named.SEEKING > 0.55) { tone = "curious"; style = "expansive"; embraces.push("questions", "hypotheses"); avoids.push("premature closure"); }
+    else if (named.RAGE > 0.3) { tone = "direct"; style = "sharp"; avoids.push("passivity", "over-accommodation"); }
+    else if (named.FEAR > 0.3) { tone = "careful"; style = "measured"; avoids.push("recklessness", "overconfidence"); }
+    else if (named.PANIC > 0.3) { tone = "grounding"; style = "gentle"; avoids.push("overwhelming complexity"); }
+    if (named.PLAY > 0.5 && !embraces.includes("humor")) embraces.push("humor", "lightness");
+
+    // Active behavioral modifiers
+    const activeMods = [];
+    for (const [affect_name, threshold, instruction] of BEHAVIORAL_MODIFIER_RULES) {
+      if ((named[affect_name] || 0) >= threshold) {
+        activeMods.push(`- **${affect_name} ${named[affect_name].toFixed(2)}** (≥${threshold}): ${instruction}`);
+      }
+    }
+    const modifierSection = activeMods.length > 0
+      ? activeMods.join("\n")
+      : "- No affect thresholds crossed — balanced state";
+
+    // Top 3 affects
+    const top3 = Object.entries(named).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const top3Str = top3.map(([n, v]) => `${n}(${v.toFixed(2)})`).join(" | ");
+
+    const moodLabel = deviation > 0.4 ? "elevated" : deviation > 0.2 ? "slightly elevated" : "near-baseline";
+    const affectSummary = `${top3[0][0]}(${top3[0][1].toFixed(2)}) + ${top3[1][0]}(${top3[1][1].toFixed(2)})`;
+    const now = new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour12: false }).replace(",", "");
+
+    const embraceStr = embraces.length ? `\nEmbrace: ${embraces.join(", ")}` : "";
+    const avoidStr = avoids.length ? `\nAvoid: ${avoids.join(", ")}` : "";
+
+    const content = `# AFFECT OVERLAY
+*Auto-generated — do not edit manually. Written by nima-affect hook in before_agent_start.*
+*Last updated: ${now} ET*
+*Deviation from baseline: ${deviation.toFixed(3)} (${moodLabel})*
+
+## Current Affect State
+[AFFECT STATE: ${affectSummary}]
+Tone: ${tone}
+Style: ${style}${embraceStr}${avoidStr}
+
+**Top affects:** ${top3Str}
+
+## Behavioral Modifiers
+*Active instructions based on current emotional state:*
+
+${modifierSection}
+
+---
+*This file is injected into the system prompt by OpenClaw workspace context.*
+*Affect system: Panksepp 7 (SEEKING/RAGE/FEAR/LUST/CARE/PANIC/PLAY)*
+*Written at before_agent_start — same-turn injection.*
+`;
+
+    // Atomic write
+    const tmpPath = AFFECT_OVERLAY_PATH + ".tmp";
+    writeFileSync(tmpPath, content, "utf-8");
+    renameSync(tmpPath, AFFECT_OVERLAY_PATH);
+  } catch (err) {
+    // Best-effort — never fail the hook over an overlay write
+    console.error("[nima-affect] overlay write failed:", err.message);
+  }
+}
+
+// =============================================================================
 // PLUGIN REGISTRATION
 // =============================================================================
 
@@ -661,6 +782,9 @@ export default function register(api) {
 
     const affect = getCurrentAffect(identityName, baseline, conversationId);
     const context = formatAffectContext(affect);
+
+    // Write AFFECT_OVERLAY.md — same-turn injection into system prompt
+    writeAffectOverlay(affect, baseline);
 
     return { prependContext: context };
   }, undefined), { priority: 10 });

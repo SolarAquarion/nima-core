@@ -11,13 +11,15 @@ Author: NIMA Core Team
 Date: Feb 13, 2026
 """
 
-import math
 import threading
 from collections import deque
 import numpy as np
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple, Any
+from dataclasses import dataclass
+from typing import Dict, List, Tuple, Any, TYPE_CHECKING
 from time import time as get_time
+
+if TYPE_CHECKING:
+    from .affect_history import AffectHistory
 
 
 # Panksepp 7-affect order
