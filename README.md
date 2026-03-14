@@ -5,7 +5,7 @@
 <h1 align="center">NIMA Core</h1>
 
 <p align="center">
-  <strong>Noosphere Integrated Memory Architecture</strong><br/>
+  <strong>Neural Integrated Memory Architecture</strong><br/>
   Persistent memory, emotional intelligence, and semantic recall for AI agents.
 </p>
 
@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.3.3-blue" alt="Version" />
-  <img src="https://img.shields.io/badge/python-3.9%2B-green" alt="Python" />
+  <img src="https://img.shields.io/badge/version-2.3.0-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/python-3.8%2B-green" alt="Python" />
   <img src="https://img.shields.io/badge/node-18%2B-green" alt="Node" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
 </p>
@@ -58,36 +58,40 @@ Your bot now has persistent memory. Every conversation is captured, indexed, and
 
 ---
 
-## 🆕 What's New in v3.0
+## 🆕 What's New in v2.3.0
 
-### Complete Cognitive Architecture
+### Memory Pruner — Forgetting as a Feature
+Old conversations pile up. The new **memory pruner** automatically distills aging transcripts into compact semantic summaries, then suppresses the raw noise. Your bot's memory gets *smarter*, not just *bigger*.
 
-NIMA is no longer just memory — it's a **full cognitive stack** for AI agents:
+```bash
+# Run manually
+python -m nima_core.memory_pruner --min-age 14 --live
 
-| Module | What It Does | Since |
-|--------|-------------|-------|
-| **Memory Capture** | 3-layer capture (input/contemplation/output) with 4-phase noise filtering | v2.0 |
-| **Semantic Recall** | Vector + text hybrid search, ecology scoring, token-budgeted injection | v2.0 |
-| **Dynamic Affect** | Panksepp 7-affect emotional state tracking (SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY) | v2.1 |
-| **Memory Pruner** | LLM distillation of old conversations into semantic gists, 30-day suppression limbo | v2.3 |
-| **Dream Consolidation** | Nightly synthesis — extracts insights and patterns from episodic memory via LLM | v2.4 |
-| **Hive Mind** | Multi-agent memory sharing via shared LadybugDB + optional Redis pub/sub | v2.5 |
-| **Precognition** | Temporal pattern mining → predictive memory pre-loading | v2.5 |
-| **Lucid Moments** | Spontaneous surfacing of emotionally-resonant memories | v2.5 |
+# Or let the nightly cron handle it
+```
 
-### v3.0.2 Bug Fixes
-- **Fixed:** ClawHub package was missing `nima_core/cognition/` directory and all OpenClaw hook files due to `.clawhubignore` glob pattern bug
-- **Fixed:** All subdirectories now correctly included in published package
+- LLM distillation via Anthropic API (stdlib only — no `anthropic` package needed)
+- Extractive fallback when no API key
+- 30-day suppression limbo (restorable if needed)
+- Configurable: `NIMA_DISTILL_MODEL`, `NIMA_DB_PATH`, `NIMA_DATA_DIR`
 
-### v3.0.0 Highlights
-- Version alignment across all modules
-- Full package audit and dependency cleanup
+### Infrastructure Modules
+Production-ready internals:
+- **`logging_config.py`** — Singleton logger, file + console, `NIMA_LOG_LEVEL` env var
+- **`metrics.py`** — Thread-safe counters, timings, gauges with `Timer` context manager
+- **`connection_pool.py`** — SQLite connection pool, WAL mode, max 5 connections
+
+### v2.2.0 Highlights
+- **VADER Affect Analyzer** — Contextual sentiment with caps boost, negation, idiom recognition
+- **4-Phase Noise Remediation** — Empty validation → heartbeat filter → dedup → metrics
+- **3000-token recall budget** (was 500) — 6x more context per response
+- **Resilient hook wrappers** — Auto-retry with exponential backoff, no more crash loops
 
 ---
 
 ## 🧠 How It Works
 
-```text
+```
   User message arrives
          │
          ▼
@@ -122,379 +126,224 @@ NIMA is no longer just memory — it's a **full cognitive stack** for AI agents:
 
 ---
 
-## 📦 Package Contents
-
-```text
-nima-core/
-├── SKILL.md                          # ClawHub skill definition
-├── README.md                         # This file
-├── CHANGELOG.md                      # Full version history
-├── install.sh                        # One-command installer
-├── setup.py                          # pip install support
-├── requirements.txt                  # Core dependencies
-│
-├── nima_core/                        # Python core library
-│   ├── __init__.py                   # Lazy imports, version, public API
-│   ├── connection_pool.py            # SQLite connection pool (WAL, thread-safe)
-│   ├── logging_config.py             # Singleton logger
-│   ├── metrics.py                    # Thread-safe counters/timings
-│   ├── memory_pruner.py              # Episodic distillation engine
-│   ├── dream_consolidation.py        # Nightly memory synthesis
-│   ├── hive_mind.py                  # Multi-agent memory sharing
-│   ├── precognition.py               # Temporal pattern mining
-│   ├── lucid_moments.py              # Spontaneous memory surfacing
-│   └── cognition/                    # Emotional intelligence
-│       ├── dynamic_affect.py         # Panksepp 7-affect system
-│       ├── emotion_detection.py      # Text emotion extraction
-│       ├── affect_correlation.py     # Cross-affect analysis
-│       ├── affect_history.py         # Temporal affect tracking
-│       ├── affect_interactions.py    # Affect coupling dynamics
-│       ├── archetypes.py             # Personality baselines
-│       ├── personality_profiles.py   # JSON personality configs
-│       ├── response_modulator_v2.py  # Affect → response modulation
-│       └── exceptions.py             # Custom exceptions
-│
-├── openclaw_hooks/                   # OpenClaw plugin hooks
-│   ├── nima-memory/                  # Capture hook
-│   │   ├── index.js                  # Hook entry point
-│   │   ├── openclaw.plugin.json      # Plugin manifest
-│   │   ├── ladybug_store.py          # LadybugDB storage backend
-│   │   ├── embeddings.py             # Multi-provider embedding
-│   │   ├── backfill.py               # Historical transcript import
-│   │   ├── health_check.py           # DB integrity checks
-│   │   └── ...                       # Migration, benchmarks, docs
-│   ├── nima-recall-live/             # Recall hook
-│   │   ├── index.js                  # Hook entry point
-│   │   ├── lazy_recall.py            # Current recall engine
-│   │   ├── ladybug_recall.py         # LadybugDB-native recall
-│   │   └── build_embedding_index.py  # Offline index builder
-│   ├── nima-affect/                  # Affect hook
-│   │   ├── index.js                  # Hook entry point
-│   │   ├── vader-affect.js           # VADER sentiment analyzer
-│   │   └── emotion-lexicon.js        # Emotion keyword lexicon
-│   └── shared/                       # Shared utilities
-│       ├── resilient.js              # Auto-retry with backoff
-│       └── error-handling.js         # Graceful error wrappers
-```
-
----
-
 ## 🔧 Configuration
 
 ### Embedding Providers
 
 NIMA needs an embedding model to create searchable memory vectors. **Pick one:**
 
-| Provider | Setup | Dims | Cost | Best For |
-|----------|-------|------|------|----------|
-| **🏠 Local** (default) | `NIMA_EMBEDDER=local` + `pip install sentence-transformers` | 384 | Free | Privacy, offline, dev |
-| **🚀 Voyage AI** | `NIMA_EMBEDDER=voyage` + `VOYAGE_API_KEY` | 1024 | $0.12/1M tok | Production (best quality/cost) |
-| **🤖 OpenAI** | `NIMA_EMBEDDER=openai` + `OPENAI_API_KEY` | 1536 | $0.13/1M tok | If you already use OpenAI |
-| **🦙 Ollama** | `NIMA_EMBEDDER=ollama` + `NIMA_OLLAMA_MODEL` | 768 | Free | Local GPU |
+<table>
+<tr><th>Provider</th><th>Setup</th><th>Dims</th><th>Cost</th><th>Quality</th><th>Best For</th></tr>
+<tr>
+<td><b>🏠 Local (default)</b></td>
+<td>
 
-> **Don't have a preference?** Leave `NIMA_EMBEDDER` unset — defaults to `local` with `all-MiniLM-L6-v2`. Free, offline, no API keys.
+```bash
+export NIMA_EMBEDDER=local
+pip install sentence-transformers
+```
+
+</td>
+<td>384</td><td>Free</td><td>Good</td><td>Privacy-first, offline, dev</td>
+</tr>
+<tr>
+<td><b>🚀 Voyage AI</b></td>
+<td>
+
+```bash
+export NIMA_EMBEDDER=voyage
+export VOYAGE_API_KEY=pa-xxx
+```
+
+</td>
+<td>1024</td><td>$0.12/1M tokens</td><td>Excellent</td><td>Production, best quality/cost</td>
+</tr>
+<tr>
+<td><b>🤖 OpenAI</b></td>
+<td>
+
+```bash
+export NIMA_EMBEDDER=openai
+export OPENAI_API_KEY=sk-xxx
+```
+
+</td>
+<td>1536</td><td>$0.13/1M tokens</td><td>Excellent</td><td>If you already use OpenAI</td>
+</tr>
+<tr>
+<td><b>🦙 Ollama</b></td>
+<td>
+
+```bash
+export NIMA_EMBEDDER=ollama
+export NIMA_OLLAMA_MODEL=nomic-embed-text
+# Ollama must be running locally
+```
+
+</td>
+<td>768</td><td>Free</td><td>Good</td><td>Local GPU, custom models</td>
+</tr>
+<tr>
+<td><b>💡 Custom Local Model</b></td>
+<td>
+
+```bash
+export NIMA_EMBEDDER=local
+export NIMA_LOCAL_MODEL=all-mpnet-base-v2  # or any sentence-transformers model
+pip install sentence-transformers
+```
+
+</td>
+<td>384-768</td><td>Free</td><td>Good</td><td>Custom embedding model</td>
+</tr>
+</table>
+
+> **Don't have a preference?** Leave `NIMA_EMBEDDER` unset — it defaults to `local` with `all-MiniLM-L6-v2`. Free, works offline, no API keys. Upgrade to Voyage later when you want better recall quality.
 
 ### Database Backend
 
-| | SQLite (default) | LadybugDB (recommended) |
-|--|-----------------|------------------------|
-| **Setup** | Zero config | `pip install real-ladybug` |
-| **Text Search** | 31ms | **9ms** (3.4x faster) |
-| **Vector Search** | External only | **Native HNSW** (18ms) |
-| **Graph Queries** | SQL JOINs | **Native Cypher** |
-| **DB Size** | ~91 MB | **~50 MB** (44% smaller) |
+<table>
+<tr><th></th><th>SQLite (default)</th><th>LadybugDB (recommended)</th></tr>
+<tr><td><b>Setup</b></td><td>Zero config</td><td><code>pip install real-ladybug</code></td></tr>
+<tr><td><b>Text Search</b></td><td>31ms</td><td>9ms (3.4x faster)</td></tr>
+<tr><td><b>Vector Search</b></td><td>External only</td><td>Native HNSW (18ms)</td></tr>
+<tr><td><b>Graph Queries</b></td><td>SQL JOINs</td><td>Native Cypher</td></tr>
+<tr><td><b>DB Size</b></td><td>~91 MB</td><td>~50 MB (44% smaller)</td></tr>
+<tr><td><b>Best For</b></td><td>Getting started</td><td>Production</td></tr>
+</table>
 
 ```bash
+# Start with SQLite (automatic, nothing to do)
+
 # Upgrade to LadybugDB when ready:
 pip install real-ladybug
-python -c "from nima_core.storage import migrate; migrate()"
+python scripts/ladybug_parallel.py --migrate
 ```
 
-#### Vector Search Architecture
-
-NIMA uses **two complementary vector search systems** for different purposes:
-
-| System | Used By | Purpose | Technology | When Used |
-|--------|---------|---------|------------|-----------|
-| **FAISS Index** | `nima-memory` hook | Fast semantic search during memory capture & filtering | Facebook's FAISS library | Real-time indexing of new memories |
-| **HNSW Index** | LadybugDB core storage | Persistent vector search for recall & queries | Hierarchical Navigable Small World graphs (native to Kùzu) | Query-time semantic retrieval |
-
-**Key Differences:**
-
-- **FAISS** (`~/.nima/memory/faiss.index`) — 16MB in-memory index used by the OpenClaw hook for fast similarity checks during the 4-phase noise filtering process. Rebuilt on demand. Ephemeral.
-- **HNSW** (embedded in `ladybug.lbug`) — Native vector index within LadybugDB's graph structure. Persists with the database. Used for semantic recall queries via Cypher.
-
-Both serve **different parts of the pipeline**: FAISS accelerates hook-level filtering, while HNSW powers core storage-level retrieval. They are **not redundant** — one is for capture, one is for recall.
-
-#### LadybugDB Schema
-
-When using the recommended **LadybugDB** backend — a custom graph database (Kùzu-based) using Cypher query language (format: `.lbug` binary) — the schema is as follows.
-
-> **v3.2.0:** Schema now includes `DreamNode`, `InsightNode`, `PatternNode` node types and the `derived_from` relationship.  Run `python scripts/init_ladybug.py` to initialize a fresh database with the complete schema.
-
-**Node Tables:**
-
-| Table | Description |
-|-------|-------------|
-| **MemoryNode** | Primary memory storage |
-| | `id INT64 PRIMARY KEY` |
-| | `timestamp INT64` — Unix ms |
-| | `layer STRING` — Memory type (see Layer Types below) |
-| | `text STRING` — Full memory content |
-| | `summary STRING` — Truncated to 200 chars |
-| | `who STRING` — Person associated (David, Lilu, etc.) |
-| | `affect_json STRING` — Emotion state at capture (JSON) |
-| | `session_key STRING` — Source session |
-| | `conversation_id STRING` — Conversation context |
-| | `turn_id STRING` — Turn within conversation |
-| | `fe_score DOUBLE` — Free Energy score (importance proxy) |
-| | `embedding FLOAT[512]` — Voyage AI semantic embedding |
-| | `strength FLOAT` — Decay strength (default 1.0) |
-| | `decay_rate FLOAT` — Forgetting rate (default 0.01) |
-| | `last_accessed INT64` — Unix ms of last recall (ACT-R) |
-| | `is_ghost BOOL` — Soft-deleted / suppressed flag |
-| | `dismissal_count INT64` — Times dismissed by pruner |
-| | `memory_type STRING` — Semantic category (e.g. `fact`, `event`) |
-| | `importance DOUBLE` — Importance score for ranking |
-| | `emotions STRING` — JSON array of detected emotion tags |
-| | `themes STRING` — JSON array of topic/theme tags |
-| | `source_agent STRING` — Hive bot that stored this memory |
-| | `model STRING` — LLM model used during capture |
-| **Turn** | Conversation turn structure |
-| | `id INT64 PRIMARY KEY` |
-| | `turn_id STRING` |
-| | `timestamp INT64` |
-| | `affect_json STRING` |
-| **DreamNode** | Nightly dream consolidation narratives *(v3.2.0+)* |
-| | `id STRING PRIMARY KEY` |
-| | `date STRING` — Date of dream run (ISO 8601) |
-| | `narrative STRING` — Full narrative markdown |
-| | `source_count INT64` — Number of memories processed |
-| | `created_at STRING` |
-| **InsightNode** | Extracted insights from dream consolidation *(v3.2.0+)* |
-| | `id STRING PRIMARY KEY` |
-| | `content STRING` |
-| | `type STRING` — `insight`, `pattern`, `synthesis`, etc. |
-| | `confidence FLOAT` — 0.0–1.0 |
-| | `sources STRING` — JSON array of source memory IDs |
-| | `domains STRING` — JSON array of topic domains |
-| | `timestamp STRING` |
-| | `importance FLOAT` |
-| | `validated BOOL` — Human-reviewed flag |
-| **PatternNode** | Recurring patterns across memories *(v3.2.0+)* |
-| | `id STRING PRIMARY KEY` |
-| | `name STRING` |
-| | `description STRING` |
-| | `occurrences INT64` |
-| | `domains STRING` — JSON array |
-| | `examples STRING` — JSON array of example memory IDs |
-| | `first_seen STRING` |
-| | `last_seen STRING` |
-| | `strength DOUBLE` — 0.0–1.0 |
-
-**Relationship Tables:**
-
-| Relationship | From → To | Properties |
-|--------------|-----------|------------|
-| `relates_to` | MemoryNode → MemoryNode | `relation STRING`, `weight DOUBLE` |
-| `has_input` | Turn → MemoryNode | — |
-| `has_contemplation` | Turn → MemoryNode | — |
-| `has_output` | Turn → MemoryNode | — |
-| `derived_from` | InsightNode → MemoryNode, DreamNode → MemoryNode | — |
-
-##### Layer Types (valid `layer` values)
-
-| Layer | Description |
-|-------|-------------|
-| `episodic` | Raw conversation turns (input/output) |
-| `semantic` | Extracted facts, preferences, knowledge |
-| `dream` | Consolidated insights from nightly synthesis |
-| `insight` | Key realization or connection |
-| `pattern` | Recurring behavioral pattern |
-| `synthesis` | Cross-domain connection |
-| `consolidation` | Memory pruner output (distilled) |
-| `precognition` | Predicted future session |
-| `lucid` | Spontaneously surfaced memory |
-| `input` | User input from a conversation turn |
-| `output` | Agent output from a conversation turn |
-| `contemplation` | Agent's internal thought process |
-| `legacy_vsa` | Older memory type from VSA-based systems |
-
-##### Relation Types (valid `relation` values in `relates_to`)
-
-| Relation | Meaning |
-|----------|---------|
-| `related_to` | General association |
-| `caused_by` | Causal chain |
-| `reminds_of` | Analogy or similarity |
-| `contradicts` | Opposing view |
-| `supports` | Reinforcing evidence |
-| `elicits` | Emotion trigger |
-| `refers_to` | Topic reference |
-| `part_of` | Compositional hierarchy |
-| `triggered` | An input that triggered a contemplation |
-| `produced` | A contemplation that produced an output |
-| `responded_to` | An output that responded to an input |
-
-##### Indexes (for performance)
-
-```cypher
-// Recommended indexes
-CREATE INDEX idx_memory_node_layer ON MemoryNode(layer);
-CREATE INDEX idx_memory_node_who ON MemoryNode(who);
-CREATE INDEX idx_memory_node_timestamp ON MemoryNode(timestamp);
-CREATE INDEX idx_memory_node_session ON MemoryNode(session_key);
-CREATE INDEX idx_turn_timestamp ON Turn(timestamp);
-```
-
-##### Schema Version Tracking
-
-Schema migrations are tracked in the database:
-
-```cypher
-// Create schema-version tracking table
-CREATE NODE TABLE IF NOT EXISTS _nima_schema (
-    version INT64 PRIMARY KEY,
-    applied_at INT64,
-    description STRING
-);
-```
-
-```cypher
-// Check current schema version
-MATCH (s:_nima_schema)
-RETURN s.version, s.description ORDER BY s.version DESC LIMIT 1;
-// Current version: 003
-```
-
-##### Example Cypher Queries
-
-```cypher
-// Get recent memories for a person
-MATCH (t:Turn)-[:has_input|has_output]->(m:MemoryNode {who: 'David'})
-WHERE t.timestamp > 1700000000000
-RETURN m ORDER BY m.timestamp DESC LIMIT 10;
-
-// Find memories related to a topic
-MATCH (m:MemoryNode)
-WHERE m.text CONTAINS 'consciousness' OR m.summary CONTAINS 'consciousness'
-RETURN m ORDER BY m.fe_score DESC LIMIT 5;
-
-// Get conversation thread
-MATCH (t:Turn)-[:has_input|has_output]->(m:MemoryNode {conversation_id: 'abc123'})
-RETURN m ORDER BY t.timestamp;
-
-// Find emotionally significant memories
-MATCH (m:MemoryNode)
-WHERE m.fe_score > 0.7
-RETURN m ORDER BY m.fe_score DESC LIMIT 10;
-
-// Get all related memories (graph traversal)
-MATCH (m1:MemoryNode {id: 123})-[:relates_to]->(m2:MemoryNode)
-RETURN m2;
-
-// Find dream consolidations
-MATCH (m:MemoryNode {layer: 'dream'})
-RETURN m ORDER BY m.timestamp DESC LIMIT 5;
-
-// Memories by time range
-MATCH (m:MemoryNode)
-WHERE m.timestamp >= 1704067200000 AND m.timestamp < 1704153600000
-RETURN m ORDER BY m.timestamp;
-
-// Get memory counts by layer
-MATCH (m:MemoryNode)
-RETURN m.layer, count(m) AS count ORDER BY count DESC;
-```
-
-**Supporting Files** (same `~/.nima/memory/` directory):
-
-| File | What it is |
-|------|------------|
-| `graph.sqlite` | 50MB — Graphiti temporal knowledge graph (separate system) |
-| `embedding_index.npy` | 478MB — NumPy vector index for semantic search |
-| `embedding_cache.db` | SQLite — Cached embeddings keyed by content hash |
-| `precognitions.sqlite` | SQLite — Predicted future session patterns |
-| `faiss.index` | 16MB — FAISS vector index used by `nima-memory` hook for real-time semantic filtering during capture (distinct from LadybugDB's HNSW) |
-| `.nimaignore` | Ignore patterns for memory capture (see project root) |
-
-### Environment Variables
+### Full Environment Variables
 
 ```bash
-# Embedding (default: local — no keys needed)
+# Required: none! Defaults work out of the box.
+
+# Embedding provider (default: local)
 NIMA_EMBEDDER=local|voyage|openai|ollama
-VOYAGE_API_KEY=pa-xxx
-OPENAI_API_KEY=sk-xxx
-NIMA_OLLAMA_MODEL=nomic-embed-text
 
-# Data paths
-NIMA_DATA_DIR=~/.nima/memory
-NIMA_DB_PATH=~/.nima/memory/ladybug.lbug
+# Provider-specific keys
+VOYAGE_API_KEY=pa-xxx                    # For voyage
+OPENAI_API_KEY=sk-xxx                    # For openai
+NIMA_OLLAMA_MODEL=nomic-embed-text       # For ollama
+NIMA_LOCAL_MODEL=all-MiniLM-L6-v2       # For local/sentence-transformers
 
-# Memory pruner (optional)
-NIMA_DISTILL_MODEL=claude-haiku-4-5
-ANTHROPIC_API_KEY=sk-ant-xxx
+# Data paths (defaults shown)
+NIMA_DATA_DIR=~/.nima/memory             # Where memories live
+NIMA_DB_PATH=~/.nima/memory/ladybug.lbug # LadybugDB path
+
+# Memory pruner
+NIMA_DISTILL_MODEL=claude-haiku-4-5      # LLM model for distillation (any Anthropic model)
+ANTHROPIC_API_KEY=sk-ant-xxx             # For LLM distillation (optional)
+NIMA_CAPTURE_CLI=/path/to/capture        # Custom capture CLI
 
 # Logging
-NIMA_LOG_LEVEL=INFO
-NIMA_DEBUG_RECALL=1
+NIMA_LOG_LEVEL=INFO                      # DEBUG, INFO, WARNING, ERROR
+
+# Debug
+NIMA_DEBUG_RECALL=1                      # Verbose recall logging
 ```
 
 ---
 
-## 🔌 Hook Installation
+## 🔌 Hook Setup for Bots
 
-### Quick Install
+### Automatic (recommended)
+
 ```bash
 ./install.sh
 openclaw gateway restart
 ```
 
-### Manual Install
+### Manual
+
+**1. Copy hooks to extensions:**
 ```bash
-# Copy hooks to extensions
 cp -r openclaw_hooks/nima-memory ~/.openclaw/extensions/
 cp -r openclaw_hooks/nima-recall-live ~/.openclaw/extensions/
 cp -r openclaw_hooks/nima-affect ~/.openclaw/extensions/
+```
 
-# Add to openclaw.json
+**2. Add to `openclaw.json`:**
+```json
 {
   "plugins": {
-    "allow": ["nima-memory", "nima-recall-live", "nima-affect"]
+    "allow": ["nima-memory", "nima-recall-live", "nima-affect"],
+    "entries": {
+      "nima-memory": {
+        "enabled": true,
+        "skip_subagents": true,
+        "skip_heartbeats": true,
+        "noise_filtering": {
+          "filter_heartbeat_mechanics": true,
+          "filter_system_noise": true
+        }
+      },
+      "nima-recall-live": {
+        "enabled": true,
+        "max_results": 7,
+        "token_budget": 3000,
+        "use_ladybug": true,
+        "compressed_format": true
+      },
+      "nima-affect": {
+        "enabled": true,
+        "identity_name": "my_bot",
+        "baseline": "guardian"
+      }
+    }
   }
 }
+```
 
-# Restart
+**3. Restart:**
+```bash
 openclaw gateway restart
 ```
 
-### Verify
+### Verify It's Working
+
 ```bash
-openclaw status          # Hooks loaded?
-ls ~/.nima/memory/       # Memories captured?
-cat ~/.nima/affect/affect_state.json  # Affect state?
+# Check hooks are loaded
+openclaw status
+
+# Send a test message and check memory was captured
+ls ~/.nima/memory/
+
+# Check affect state
+cat ~/.nima/affect/affect_state.json
 ```
 
 ---
 
 ## 🎭 Affect System
 
-Tracks emotional state using **Panksepp's 7 primary affects**:
+NIMA tracks emotional state across conversations using **Panksepp's 7 primary affects** — the neurobiological basis of mammalian emotions:
 
-| Affect | Feels Like | Triggers |
-|--------|-----------|----------|
-| **SEEKING** | Curiosity, anticipation | Questions, new topics |
-| **RAGE** | Frustration, boundaries | Conflict, demands |
-| **FEAR** | Caution, vigilance | Threats, uncertainty |
-| **LUST** | Desire, motivation | Goals, enthusiasm |
-| **CARE** | Nurturing, empathy | Sharing, vulnerability |
-| **PANIC** | Distress, sensitivity | Loss, rejection |
-| **PLAY** | Joy, humor, bonding | Jokes, creativity |
+| Affect | What It Feels Like | Triggers |
+|--------|-------------------|----------|
+| **SEEKING** | Curiosity, excitement, anticipation | Questions, exploration, new topics |
+| **RAGE** | Frustration, assertion, boundaries | Conflict, demands, criticism |
+| **FEAR** | Caution, vigilance, protection | Threats, uncertainty, risk |
+| **LUST** | Desire, attraction, motivation | Goals, wants, enthusiasm |
+| **CARE** | Nurturing, empathy, connection | Sharing, vulnerability, support |
+| **PANIC** | Separation distress, sensitivity | Loss, rejection, loneliness |
+| **PLAY** | Joy, humor, social bonding | Jokes, creativity, fun |
 
 ### Archetype Presets
 
+Your bot's emotional personality:
+
 ```python
 from nima_core import DynamicAffectSystem
+
+# Pick a personality
 affect = DynamicAffectSystem(identity_name="my_bot", baseline="guardian")
 ```
 
@@ -506,175 +355,68 @@ affect = DynamicAffectSystem(identity_name="my_bot", baseline="guardian")
 | **Empath** | Deeply feeling | CARE, PANIC | RAGE |
 | **Sage** | Balanced, wise | SEEKING | All balanced |
 
----
-
-## 🌙 Dream Consolidation
-
-Nightly synthesis extracts insights and patterns from recent memories:
-
-```bash
-# Run manually
-python -m nima_core.dream_consolidation
-
-# Or schedule via OpenClaw cron (runs at 2 AM)
-```
-
-### How It Works
-1. Pulls recent episodic memories from LadybugDB
-2. LLM extracts `Insight` and `Pattern` objects
-3. VSA-style vector blending compresses semantics
-4. Stores consolidated dream memories back to DB
-5. Prunes raw material after successful consolidation
-
----
-
-## 🐝 Hive Mind
-
-Share memory across multiple agents:
-
-```python
-from nima_core import HiveMind
-
-hive = HiveMind(db_path="~/.nima/memory/ladybug.lbug")
-
-# Inject context into a sub-agent's prompt
-context = hive.build_agent_context("research quantum computing", max_memories=8)
-
-# Capture results back
-hive.capture_agent_result("researcher-1", "Found 3 key papers...", "claude-sonnet-4-5")
-```
-
-Optional Redis pub/sub for real-time agent communication:
-```bash
-pip install nima-core[hive]
-```
-
----
-
-## 🔮 Precognition
-
-Mine temporal patterns and pre-load relevant memories before the user asks:
-
-```python
-from nima_core import NimaPrecognition
-
-precog = NimaPrecognition(db_path="~/.nima/memory/ladybug.lbug")
-precog.run_mining_cycle()  # Extract patterns → generate predictions → store
-```
-
----
-
-## 💡 Lucid Moments
-
-Spontaneously surface emotionally-resonant memories:
-
-```python
-from nima_core import LucidMoments
-
-lucid = LucidMoments(db_path="~/.nima/memory/ladybug.lbug")
-moment = lucid.surface_moment()  # Returns a natural "this just came to me..." message
-```
-
-Safety: trauma keyword filtering, quiet hours, daily caps, minimum gap enforcement.
+See [docs/AFFECTIVE_CORE_PROFILES_GUIDE.md](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md) for the full guide.
 
 ---
 
 ## 🧹 Memory Pruner
 
-Distill old conversations into compact semantic summaries:
+Over time, raw conversation transcripts pile up. The pruner distills them into compact summaries:
+
+```
+Before: 829 raw turns taking up space
+After:  5 semantic summaries + 829 turns suppressed (30-day limbo)
+```
+
+### Usage
 
 ```bash
-# Preview
+# Dry run (preview what would be pruned)
 python -m nima_core.memory_pruner --min-age 14
 
 # Live run
 python -m nima_core.memory_pruner --min-age 14 --live
 
-# Restore from suppression
+# Process up to 10 sessions
+python -m nima_core.memory_pruner --min-age 7 --max-sessions 10 --live
+
+# Check suppression status
+python -m nima_core.memory_pruner --status
+
+# Restore a memory from suppression
 python -m nima_core.memory_pruner --restore 12345
 ```
 
-No database writes — suppression is file-based, fully reversible within 30 days.
+### How It Works
 
----
+1. Finds conversation turns older than `--min-age` days
+2. Groups them into sessions (4-hour gap heuristic)
+3. Sends each session to Claude Haiku for semantic distillation
+4. Stores the compact gist as a new "contemplation" memory
+5. Suppresses original turn IDs in a registry (30-day limbo, restorable)
+6. Recall automatically surfaces distillates instead of raw turns
 
-## ⏰ Scheduling Setup (OpenClaw Cron)
+**No database writes.** Suppression is file-based — zero risk of LadybugDB issues.
 
-NIMA's autonomous features — Lucid Moments, Dream Consolidation, Memory Pruner, and Embedding Index — are designed to run on a schedule. Here's the recommended cron configuration for OpenClaw.
+### Automate It
 
-### Lucid Moments — 4× daily
-
-Surfaces emotionally-resonant memories to your user at natural intervals.
-
-```json
-{
-  "name": "lucid-memory-moments",
-  "schedule": { "kind": "cron", "expr": "0 10,14,18,20 * * *", "tz": "America/New_York" },
-  "sessionTarget": "isolated",
-  "payload": {
-    "kind": "agentTurn",
-    "message": "Run the lucid moments check:\n1. Run: cd ~/.openclaw/workspace && .venv/bin/python3 nima_core/cognition/lucid_moments.py --status\n2. If timing is good (says 'Ready'), run: .venv/bin/python3 nima_core/cognition/lucid_moments.py\n3. If a pending file was written, read: cat ~/.openclaw/workspace/memory/pending_lucid_moment.txt\n4. Send that exact text to the user via the message tool\n5. If timing wasn't right, do nothing silently\nSend the message as a natural surfaced memory — no framing or prefix.",
-    "timeoutSeconds": 120
-  },
-  "delivery": { "mode": "none" }
-}
+```bash
+# Cron job example (nightly at 2 AM)
+0 2 * * * cd $HOME/.openclaw/workspace/nima-core && python -m nima_core.memory_pruner --min-age 7 --live --max-sessions 10  # adjust path to your nima-core install
 ```
 
-### Dream Consolidation — nightly at 2 AM
-
-Consolidates the last 24h of memories and extracts patterns.
-
-```json
-{
-  "name": "nima_dream_consolidation",
-  "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
-  "sessionTarget": "isolated",
-  "payload": {
-    "kind": "agentTurn",
-    "message": "cd ~/.openclaw/workspace && .venv/bin/python3 nima_core/dream_consolidation.py --hours 24. Report what memories were consolidated and any patterns found.",
-    "timeoutSeconds": 600
-  },
-  "delivery": { "mode": "announce" }
-}
-```
-
-### Memory Pruner — nightly at 2 AM
-
-Distills old episodic turns into compact semantic memories.
-
+Or use OpenClaw cron:
 ```json
 {
   "name": "nima-memory-pruner",
   "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
-  "sessionTarget": "isolated",
   "payload": {
     "kind": "agentTurn",
-    "message": "cd ~/.openclaw/workspace && .venv/bin/python3 nima_core/memory_pruner.py --min-age 7 --live --max-sessions 10. Report sessions distilled and turns suppressed.",
-    "timeoutSeconds": 300
+    "message": "Run: python -m nima_core.memory_pruner --min-age 7 --live --max-sessions 10"
   },
-  "delivery": { "mode": "announce" }
+  "sessionTarget": "isolated"
 }
 ```
-
-### Embedding Index Rebuild — nightly at 3 AM
-
-Keeps vector recall indexes fresh.
-
-```json
-{
-  "name": "nima-embedding-index",
-  "schedule": { "kind": "cron", "expr": "0 3 * * *" },
-  "sessionTarget": "main",
-  "payload": {
-    "kind": "systemEvent",
-    "text": "Rebuild embedding index for NIMA memory recall"
-  }
-}
-```
-
-### Precognition
-
-Precognition runs automatically on every incoming message via the `nima-affect` OpenClaw plugin — no separate cron needed. The predicted session patterns it generates are injected into context before each agent response.
 
 ---
 
@@ -682,52 +424,97 @@ Precognition runs automatically on every incoming message via the `nima-affect` 
 
 | Operation | SQLite | LadybugDB |
 |-----------|--------|-----------|
-| Text search | 31ms | **9ms** |
-| Vector search | — | **18ms** |
-| Full recall cycle | ~50ms | **~30ms** |
-| Context overhead | ~180 tokens | **~30 tokens** |
+| Text search | 31ms | 9ms |
+| Vector search | — | 18ms |
+| Full recall cycle | ~50ms | ~30ms |
+| Recall context overhead | ~180 tokens | ~30 tokens |
+| Database size (10K memories) | ~91 MB | ~50 MB |
 
 ---
 
 ## 🔒 Privacy
 
-- ✅ All data stored locally in `~/.nima/`
-- ✅ Local embedding mode = **zero external calls**
-- ✅ No NIMA-owned servers, no proprietary tracking, no analytics to external services
-- ⚠️ Opt-in: HiveMind (Redis), Precognition (LLM), cloud embeddings — see SKILL.md for details
-- 🔒 Embedding API calls only when explicitly enabling via env vars
+**What NIMA accesses:**
+- ✅ Conversation transcripts → stored locally in `~/.nima/`
+- ✅ Embedding API (only when using Voyage/OpenAI) → sends text for vectorization
+- 🔒 **Local embedding mode** → zero external network calls
+
+**What NIMA never does:**
+- ❌ Send data to NIMA servers (there are none)
+- ❌ Track usage or analytics
+- ❌ Phone home
+
+**Your data stays on your machine.** The only external calls are to your chosen embedding provider, and you can avoid even that by using local embeddings.
+
+**Fine-grained controls:**
+```json
+{
+  "nima-memory": {
+    "skip_subagents": true,
+    "skip_heartbeats": true,
+    "noise_filtering": { "filter_system_noise": true }
+  }
+}
+```
 
 ---
 
 ## 🔄 Upgrading
 
-### From v2.x → v3.x
+### From v2.2.x → v2.3.x
 
 ```bash
 git pull origin main
 pip install -e .  # or: pip install nima-core --upgrade
+
+# New modules are automatic — no config changes needed
 openclaw gateway restart
 ```
-
-No breaking changes — v3.0 is a package consolidation release. All v2.x configs continue to work.
 
 ### From v1.x → v2.x
 
 ```bash
+# Backup first
 cp -r ~/.nima ~/.nima.backup
+
+# Update hooks
 rm -rf ~/.openclaw/extensions/nima-*
 cp -r openclaw_hooks/* ~/.openclaw/extensions/
-pip install real-ladybug  # optional
+
+# Optional: Migrate to LadybugDB
+pip install real-ladybug
+python scripts/ladybug_parallel.py --migrate
+
 openclaw gateway restart
 ```
+
+See [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md) for the full guide.
+
+---
+
+## 📚 Documentation
+
+| Guide | What's in it |
+|-------|-------------|
+| [SETUP_GUIDE.md](./SETUP_GUIDE.md) | Detailed step-by-step installation |
+| [QUICK_REFERENCE.md](./QUICK_REFERENCE.md) | Common commands cheat sheet |
+| [docs/DATABASE_OPTIONS.md](./docs/DATABASE_OPTIONS.md) | SQLite vs LadybugDB deep dive |
+| [docs/EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) | All embedding options explained |
+| [docs/AFFECTIVE_CORE_PROFILES_GUIDE.md](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md) | Personality archetypes guide |
+| [docs/DYNAMIC_AFFECT.md](./docs/DYNAMIC_AFFECT.md) | Full affect system documentation |
+| [CHANGELOG.md](./CHANGELOG.md) | Version history |
 
 ---
 
 ## 🤝 Contributing
 
-PRs welcome. Python 3.9+ compatibility, conventional commits.
+PRs welcome. The repo uses:
+- **CodeRabbit** and **Gemini Code Assist** for automated review
+- Python 3.8+ compatibility (no walrus operators)
+- Conventional commits
 
 ```bash
+# Dev setup
 git clone https://github.com/lilubot/nima-core.git
 cd nima-core
 pip install -e ".[vector]"
@@ -738,7 +525,7 @@ python -m pytest tests/
 
 ## License
 
-MIT License — free for any AI agent, commercial or personal.
+MIT License — free to use for any AI agent, commercial or personal.
 
 ---
 
