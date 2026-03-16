@@ -65,3 +65,7 @@ docs/_build/
 
 # Auto Claude data directory
 .auto-claude/
+
+# auto-claude artifacts
+.auto-claude*
+.claude_settings.json
