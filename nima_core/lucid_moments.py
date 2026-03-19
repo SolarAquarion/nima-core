@@ -299,7 +299,8 @@ class LucidMoments:
             result = llm_complete(user_prompt, max_tokens=150, system=self.persona_prompt)
             return result or memory.get("text", "")[:300]
         except ImportError:
-            pass
+            logger.info("LLM enrichment disabled: failed to import LLM client")
+            return memory.get("text", "")[:300]
         except Exception as e:
             logger.error(f"Enrichment failed: {e}")
         return memory.get("text", "")[:300]

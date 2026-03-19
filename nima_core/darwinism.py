@@ -104,17 +104,19 @@ Return ONLY the JSON, no explanation."""
         if not content:
             logger.warning("No LLM provider configured — using cosine-only grouping")
             return [[m["id"] for m in memories]]
-        if True:  # Preserve indentation for the JSON parsing below
-            # Strip markdown code fences if present
-            if "```" in content:
-                content = content.split("```")[1]
-                if content.startswith("json"):
-                    content = content[4:]
-                content = content.strip()
-            groups = json.loads(content)
-            if isinstance(groups, list):
-                return [g for g in groups if isinstance(g, list) and len(g) > 1]
-            return []
+        # Strip markdown code fences if present
+        if "```" in content:
+            content = content.split("```")[1]
+            if content.startswith("json"):
+                content = content[4:]
+            content = content.strip()
+        groups = json.loads(content)
+        if isinstance(groups, list):
+            return [g for g in groups if isinstance(g, list) and len(g) > 1]
+        return []
+    except ImportError:
+        logger.warning("llm_client not available — using cosine-only grouping")
+        return [[m["id"] for m in memories]]
     except Exception as e:
         logger.warning(f"LLM verification failed ({e}) — falling back to cosine-only")
         return [[m["id"] for m in memories]]

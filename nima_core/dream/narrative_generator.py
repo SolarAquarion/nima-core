@@ -77,7 +77,8 @@ def generate_dream_narrative(memories: List[Dict], theme: str) -> Optional[str]:
         from nima_core.llm_client import llm_complete
         return llm_complete(prompt, max_tokens=250)
     except ImportError:
-        logger.debug("llm_client not available, falling back to direct API")
+        logger.debug("llm_client not available; no fallback implemented, returning None")
+        return None
     except Exception as e:
         logger.debug(f"Dream narrative generation failed: {e}")
         return None

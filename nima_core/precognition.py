@@ -219,7 +219,7 @@ class NimaPrecognition:
             from nima_core.llm_client import llm_complete
             content = llm_complete(prompt, max_tokens=1000, timeout=60)
             if not content:
-                logger.error("No LLM provider configured — cannot generate precognitions")
+                logger.error("LLM unavailable or misconfigured — cannot generate precognitions")
                 return []
             if "```json" in content:
                 content = content.split("```json")[1].split("```")[0].strip()

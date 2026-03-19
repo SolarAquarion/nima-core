@@ -271,16 +271,12 @@ Summary:""".format(date_str=date_str, full_text=full_text)
         if gist and len(gist) > 15:
             return gist
         print("  Warning: LLM returned empty/short — using extractive fallback")
-        return _extractive_distill(session, date_str)
+        return _ext_distill([m['text'] for m in session], date_str)
     except ImportError:
         print("  Warning: llm_client not available — using extractive fallback")
         return _extractive_distill(session, date_str)
     except Exception as e:
         print("  Warning: LLM error ({err}) — using extractive fallback".format(err=e))
-        return _extractive_distill(session, date_str)
-    except Exception as e:
-        err_name = e.__class__.__name__
-        print("  Warning: LLM distill error ({err}) — using extractive fallback".format(err=err_name))
         return _extractive_distill(session, date_str)
 
 

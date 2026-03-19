@@ -54,6 +54,11 @@ def load_nima_env():
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     key, val = line.split("=", 1)
+                    val = val.strip()
+                    # Strip surrounding quotes if present
+                    if len(val) >= 2:
+                        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                            val = val[1:-1]
                     os.environ[key] = val  # Force override
 
 load_nima_env()
@@ -193,10 +198,7 @@ def llm_complete(
             # Navigate response path
             value = result
             for key in config["response_path"]:
-                if isinstance(key, int):
-                    value = value[key]
-                else:
-                    value = value[key]
+                value = value[key]
             text = value.strip() if isinstance(value, str) else str(value)
             return text if text and len(text) > 5 else None
 
@@ -229,15 +231,23 @@ def llm_complete_with_fallback(
         return result
 
     # Try remaining providers explicitly
-    for provider_env in [
-        ("NIMA_LLM_BASE", "NIMA_LLM_KEY"),
-        ("ANTHROPIC_API_KEY",),
-        ("OPENAI_API_KEY",),
-    ]:
-        # Check if this provider has keys
-        if all(os.environ.get(k) for k in provider_env):
-            # Already tried via auto-detect, skip
+    providers = [
+        ("nima", "NIMA_LLM_BASE", "NIMA_LLM_KEY"),
+        ("anthropic", "ANTHROPIC_API_KEY", None),
+        ("openai", "OPENAI_API_KEY", None),
+    ]
+    
+    for provider_name, key1, key2 in providers:
+        # Skip if this provider was already tried (has keys)
+        if key1 and os.environ.get(key1):
             continue
+        if key2 and os.environ.get(key2):
+            continue
+        
+        # Try this provider
+        result = llm_complete(prompt, model=provider_name, max_tokens=max_tokens, timeout=timeout, system=system)
+        if result:
+            return result
 
     return None
 
