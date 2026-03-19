@@ -223,6 +223,16 @@ for hook in nima-memory nima-recall-live nima-affect; do
         ISSUES=$((ISSUES + 1))
     fi
 done
+
+# Check shared utils directory (required by nima-recall-live)
+UTILS_DIR="$EXTENSIONS_DIR/utils"
+if [ -d "$UTILS_DIR" ] && [ -f "$UTILS_DIR/async-python.js" ]; then
+    echo "   ✅ utils/async-python.js — present"
+else
+    echo "   ❌ utils/async-python.js — MISSING (nima-recall-live will crash!)"
+    echo "      FIX: cp -r openclaw_hooks/utils $EXTENSIONS_DIR/"
+    ISSUES=$((ISSUES + 1))
+fi
 echo ""
 
 # ── VSA / Sparse Retrieval (v3.3.3) ─────────────────────────────────────────
