@@ -1090,7 +1090,7 @@ class SparseBlockMemory:
             if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
-                except:
+                except OSError:
                     pass
             raise IOError(
                 f"Failed to write memory file to {filepath}: {e}\n"
@@ -1101,7 +1101,7 @@ class SparseBlockMemory:
             if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
-                except:
+                except OSError:
                     pass
             raise ValueError(
                 f"Failed to serialize memory state to JSON: {e}\n"
@@ -1155,7 +1155,7 @@ class SparseBlockMemory:
             if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
-                except:
+                except OSError:
                     pass
             raise IOError(f"Failed to save memory file: {e}")
 
