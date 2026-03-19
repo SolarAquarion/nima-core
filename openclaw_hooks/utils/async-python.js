@@ -2,11 +2,10 @@
  * Async Python Executor
  * Supports both execFile-style (path, args, opts) and inline script modes.
  */
-import { execFile, exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFilePromise = promisify(execFile);
-const execPromise = promisify(exec);
 
 /**
  * Execute a Python script or command.
@@ -26,7 +25,6 @@ export async function execPython(scriptOrCommand, args = [], options = {}) {
 
   try {
     if (scriptOrCommand === "python3" || scriptOrCommand === "python") {
-      // Direct python invocation: execPython("python3", ["-c", script, ...])
       const { stdout, stderr } = await execFilePromise(scriptOrCommand, args, {
         timeout,
         env: mergedEnv,
@@ -35,7 +33,6 @@ export async function execPython(scriptOrCommand, args = [], options = {}) {
       });
       return { stdout: stdout || "", stderr: stderr || "" };
     } else {
-      // Script path mode: execPython("/path/to/script.py", ["arg1", "arg2"])
       const { stdout, stderr } = await execFilePromise("python3", [scriptOrCommand, ...args], {
         timeout,
         env: mergedEnv,

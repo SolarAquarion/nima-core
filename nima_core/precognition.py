@@ -200,12 +200,7 @@ class NimaPrecognition:
 
     def generate_precognitions(self, patterns: List[Dict]) -> List[Dict]:
         """Call LLM to generate predictions from mined patterns."""
-        import urllib.request
-
         if not patterns:
-            return []
-        if not self.llm_api_key:
-            logger.error("No LLM API key — cannot generate precognitions")
             return []
 
         top = sorted(patterns, key=lambda x: x["frequency"], reverse=True)[:10]
@@ -220,32 +215,26 @@ class NimaPrecognition:
             "Only predict neutral or positive events. Timestamps within 7 days."
         )
 
-        payload = json.dumps(
-            {"model": self.llm_model, "messages": [{"role": "user", "content": prompt}]}
-        ).encode()
-        req = urllib.request.Request(
-            f"{self.llm_base_url}/chat/completions",
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.llm_api_key}",
-            },
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                content = json.loads(resp.read())["choices"][0]["message"]["content"].strip()
-                if "```json" in content:
-                    content = content.split("```json")[1].split("```")[0].strip()
-                elif "```" in content:
-                    content = content.split("```")[1].split("```")[0].strip()
-                result = json.loads(content)
-                if isinstance(result, dict):
-                    for key in ("predictions", "precognitions", "results"):
-                        if key in result:
-                            result = result[key]
-                            break
-                return result if isinstance(result, list) else []
+            from nima_core.llm_client import llm_complete
+            content = llm_complete(prompt, max_tokens=1000, timeout=60)
+            if not content:
+                logger.error("LLM unavailable or misconfigured — cannot generate precognitions")
+                return []
+            if "```json" in content:
+                content = content.split("```json")[1].split("```")[0].strip()
+            elif "```" in content:
+                content = content.split("```")[1].split("```")[0].strip()
+            result = json.loads(content)
+            if isinstance(result, dict):
+                for key in ("predictions", "precognitions", "results"):
+                    if key in result:
+                        result = result[key]
+                        break
+            return result if isinstance(result, list) else []
+        except ImportError:
+            logger.error("llm_client not available")
+            return []
         except Exception as e:
             logger.error(f"LLM precognition generation failed: {e}")
             return []
