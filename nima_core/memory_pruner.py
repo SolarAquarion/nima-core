@@ -281,8 +281,10 @@ Summary:""".format(date_str=date_str, full_text=full_text)
             "messages": [{"role": "user", "content": prompt}]
         }).encode('utf-8')
 
+        anthropic_base = os.environ.get('ANTHROPIC_BASE_URL', 'https://api.anthropic.com')
+        anthropic_url = anthropic_base.rstrip('/') + '/v1/messages' if '/v1' not in anthropic_base else anthropic_base.rstrip('/') + '/messages'
         http_req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
+            anthropic_url,
             data=payload,
             headers={
                 "x-api-key": api_key,
