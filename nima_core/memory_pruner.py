@@ -264,16 +264,43 @@ Conversation:
 
 Summary:""".format(date_str=date_str, full_text=full_text)
 
-    # Try LLM distillation first
+    # Try LLM distillation: Ollama Cloud (OpenAI-compatible) → Anthropic → extractive
+    import urllib.request
+    import urllib.error
+
+    llm_base = os.environ.get('NIMA_LLM_BASE', '')
+    llm_key = os.environ.get('NIMA_LLM_KEY', '')
+    llm_model = os.environ.get('NIMA_LLM_MODEL', '')
+
+    if llm_base and llm_key:
+        # OpenAI-compatible path (Ollama Cloud, etc.)
+        try:
+            url = llm_base.rstrip('/') + '/chat/completions'
+            payload = json.dumps({
+                "model": llm_model or 'qwen3.5:cloud',
+                "max_tokens": 200,
+                "messages": [{"role": "user", "content": prompt}]
+            }).encode('utf-8')
+            http_req = urllib.request.Request(url, data=payload, headers={
+                "Authorization": "Bearer " + llm_key,
+                "Content-Type": "application/json",
+            })
+            with urllib.request.urlopen(http_req, timeout=30) as r:
+                data = json.loads(r.read())
+                gist = data["choices"][0]["message"]["content"].strip()
+                return gist if gist and len(gist) > 15 else _extractive_distill(session, date_str)
+        except urllib.error.HTTPError as e:
+            print("  Warning: HTTP {code} from {base} — trying Anthropic fallback".format(code=e.code, base=llm_base))
+        except Exception as e:
+            print("  Warning: {err} — trying Anthropic fallback".format(err=e))
+
+    # Anthropic fallback
     api_key = _get_anthropic_key()
     if not api_key:
-        print("  Warning: No ANTHROPIC_API_KEY found — using extractive fallback")
+        print("  Warning: No LLM config found — using extractive fallback")
         return _extractive_distill(session, date_str)
 
     try:
-        import urllib.request
-        import urllib.error
-
         distill_model = os.environ.get('NIMA_DISTILL_MODEL', 'claude-haiku-4-5')
         payload = json.dumps({
             "model": distill_model,
