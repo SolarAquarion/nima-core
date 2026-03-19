@@ -58,13 +58,6 @@ def generate_dream_narrative(memories: List[Dict], theme: str) -> Optional[str]:
         NIMA_LLM_BASE: API base URL (default: https://api.openai.com/v1)
         NIMA_LLM_MODEL: Model name (default: gpt-4o-mini)
     """
-    api_key = os.environ.get("NIMA_LLM_KEY") or os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        return None
-
-    base_url = os.environ.get("NIMA_LLM_BASE", "https://api.openai.com/v1")
-    model    = os.environ.get("NIMA_LLM_MODEL", "gpt-4o-mini")
-
     snippets = [
         (m.get("text") or m.get("summary") or "")[:200]
         for m in memories[:10]
@@ -80,25 +73,11 @@ def generate_dream_narrative(memories: List[Dict], theme: str) -> Optional[str]:
         "non-linear time. Output only the dream narrative — no explanation."
     )
 
-    payload = json.dumps({
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 250,
-    }).encode()
-
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/chat/completions",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode())
-            return data["choices"][0]["message"]["content"].strip()
+        from nima_core.llm_client import llm_complete
+        return llm_complete(prompt, max_tokens=250)
+    except ImportError:
+        logger.debug("llm_client not available, falling back to direct API")
     except Exception as e:
         logger.debug(f"Dream narrative generation failed: {e}")
         return None

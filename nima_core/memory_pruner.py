@@ -264,68 +264,19 @@ Conversation:
 
 Summary:""".format(date_str=date_str, full_text=full_text)
 
-    # Try LLM distillation: Ollama Cloud (OpenAI-compatible) → Anthropic → extractive
-    import urllib.request
-    import urllib.error
-
-    llm_base = os.environ.get('NIMA_LLM_BASE', '')
-    llm_key = os.environ.get('NIMA_LLM_KEY', '')
-    llm_model = os.environ.get('NIMA_LLM_MODEL', '')
-
-    if llm_base and llm_key:
-        # OpenAI-compatible path (Ollama Cloud, etc.)
-        try:
-            url = llm_base.rstrip('/') + '/chat/completions'
-            payload = json.dumps({
-                "model": llm_model or 'qwen3.5:cloud',
-                "max_tokens": 200,
-                "messages": [{"role": "user", "content": prompt}]
-            }).encode('utf-8')
-            http_req = urllib.request.Request(url, data=payload, headers={
-                "Authorization": "Bearer " + llm_key,
-                "Content-Type": "application/json",
-            })
-            with urllib.request.urlopen(http_req, timeout=30) as r:
-                data = json.loads(r.read())
-                gist = data["choices"][0]["message"]["content"].strip()
-                return gist if gist and len(gist) > 15 else _extractive_distill(session, date_str)
-        except urllib.error.HTTPError as e:
-            print("  Warning: HTTP {code} from {base} — trying Anthropic fallback".format(code=e.code, base=llm_base))
-        except Exception as e:
-            print("  Warning: {err} — trying Anthropic fallback".format(err=e))
-
-    # Anthropic fallback
-    api_key = _get_anthropic_key()
-    if not api_key:
-        print("  Warning: No LLM config found — using extractive fallback")
-        return _extractive_distill(session, date_str)
-
+    # Try LLM distillation via unified client
     try:
-        distill_model = os.environ.get('NIMA_DISTILL_MODEL', 'claude-haiku-4-5')
-        payload = json.dumps({
-            "model": distill_model,
-            "max_tokens": 200,
-            "messages": [{"role": "user", "content": prompt}]
-        }).encode('utf-8')
-
-        anthropic_base = os.environ.get('ANTHROPIC_BASE_URL', 'https://api.anthropic.com')
-        anthropic_url = anthropic_base.rstrip('/') + '/v1/messages' if '/v1' not in anthropic_base else anthropic_base.rstrip('/') + '/messages'
-        http_req = urllib.request.Request(
-            anthropic_url,
-            data=payload,
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            }
-        )
-        with urllib.request.urlopen(http_req, timeout=30) as r:
-            data = json.loads(r.read())
-            gist = data["content"][0]["text"].strip()
-            return gist if gist and len(gist) > 15 else _extractive_distill(session, date_str)
-
-    except urllib.error.HTTPError as e:
-        print("  Warning: HTTP error from Anthropic API ({code}) — using extractive fallback".format(code=e.code))
+        from nima_core.llm_client import llm_complete, extractive_distill as _ext_distill
+        gist = llm_complete(prompt, max_tokens=200)
+        if gist and len(gist) > 15:
+            return gist
+        print("  Warning: LLM returned empty/short — using extractive fallback")
+        return _extractive_distill(session, date_str)
+    except ImportError:
+        print("  Warning: llm_client not available — using extractive fallback")
+        return _extractive_distill(session, date_str)
+    except Exception as e:
+        print("  Warning: LLM error ({err}) — using extractive fallback".format(err=e))
         return _extractive_distill(session, date_str)
     except Exception as e:
         err_name = e.__class__.__name__
