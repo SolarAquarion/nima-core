@@ -156,6 +156,7 @@ logger = logging.getLogger(__name__)
 
 try:
     import real_ladybug as lb
+
     HAS_LADYBUG = True
 except ImportError:
     HAS_LADYBUG = False
@@ -164,13 +165,76 @@ except ImportError:
 # ── Stop words for keyword extraction ─────────────────────────────────────────
 
 _STOPWORDS = {
-    "i", "me", "my", "we", "our", "you", "your", "he", "him", "his", "she",
-    "her", "it", "its", "they", "them", "their", "what", "which", "who",
-    "this", "that", "these", "those", "am", "is", "are", "was", "were", "be",
-    "been", "being", "have", "has", "had", "do", "does", "did", "a", "an",
-    "the", "and", "but", "if", "or", "as", "at", "by", "for", "with", "into",
-    "to", "from", "in", "on", "up", "not", "so", "can", "will", "just",
-    "build", "please", "task", "test", "also", "some", "all", "then", "than",
+    "i",
+    "me",
+    "my",
+    "we",
+    "our",
+    "you",
+    "your",
+    "he",
+    "him",
+    "his",
+    "she",
+    "her",
+    "it",
+    "its",
+    "they",
+    "them",
+    "their",
+    "what",
+    "which",
+    "who",
+    "this",
+    "that",
+    "these",
+    "those",
+    "am",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "have",
+    "has",
+    "had",
+    "do",
+    "does",
+    "did",
+    "a",
+    "an",
+    "the",
+    "and",
+    "but",
+    "if",
+    "or",
+    "as",
+    "at",
+    "by",
+    "for",
+    "with",
+    "into",
+    "to",
+    "from",
+    "in",
+    "on",
+    "up",
+    "not",
+    "so",
+    "can",
+    "will",
+    "just",
+    "build",
+    "please",
+    "task",
+    "test",
+    "also",
+    "some",
+    "all",
+    "then",
+    "than",
 }
 
 
@@ -180,7 +244,9 @@ def _extract_keywords(text: str, top_n: int = 5) -> List[str]:
     counts: Dict[str, int] = {}
     for w in filtered:
         counts[w] = counts.get(w, 0) + 1
-    return [k for k, _ in sorted(counts.items(), key=lambda x: x[1], reverse=True)[:top_n]]
+    return [
+        k for k, _ in sorted(counts.items(), key=lambda x: x[1], reverse=True)[:top_n]
+    ]
 
 
 def _escape(s: str) -> str:
@@ -205,7 +271,7 @@ def _escape(s: str) -> str:
         s = str(s)
 
     # Remove null bytes (can terminate strings in some contexts)
-    s = s.replace('\x00', '')
+    s = s.replace("\x00", "")
 
     # Escape backslashes first (order matters!)
     s = s.replace("\\", "\\\\")
@@ -214,14 +280,14 @@ def _escape(s: str) -> str:
     s = s.replace("'", "\\'")
 
     # Escape newlines and tabs to prevent query breaking
-    s = s.replace('\n', '\\n')
-    s = s.replace('\r', '\\r')
-    s = s.replace('\t', '\\t')
+    s = s.replace("\n", "\\n")
+    s = s.replace("\r", "\\r")
+    s = s.replace("\t", "\\t")
 
     # Escape Cypher comment markers to prevent comment injection
-    s = s.replace('//', '\\/\\/')
-    s = s.replace('/*', '\\/\\*')
-    s = s.replace('*/', '\\*\\/')
+    s = s.replace("//", "\\/\\/")
+    s = s.replace("/*", "\\/\\*")
+    s = s.replace("*/", "\\*\\/")
 
     return s
 
@@ -250,7 +316,7 @@ def _validate_and_escape_layers(layers: List[str]) -> List[str]:
         "legacy_vsa",
         "procedural",
         "working",
-        "sensory"
+        "sensory",
     }
 
     validated_layers = []
@@ -259,7 +325,7 @@ def _validate_and_escape_layers(layers: List[str]) -> List[str]:
             raise ValueError(f"Layer name must be string, got {type(layer).__name__}")
 
         # Remove null bytes and whitespace
-        layer = layer.replace('\x00', '').strip()
+        layer = layer.replace("\x00", "").strip()
 
         if not layer:
             raise ValueError("Layer name cannot be empty")
@@ -270,7 +336,7 @@ def _validate_and_escape_layers(layers: List[str]) -> List[str]:
             continue
 
         # Fallback: validate against alphanumeric + underscore pattern
-        if not re.match(r'^[a-zA-Z][a-zA-Z0-9_]{0,31}$', layer):
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$", layer):
             raise ValueError(
                 f"Invalid layer name '{layer}': must start with letter, "
                 f"contain only alphanumeric/underscore, max 32 chars"
@@ -313,7 +379,10 @@ class HiveMind:
 
         # Validate and store memory layer types
         layers_input = memory_types_to_query or [
-            "contemplation", "episodic", "semantic", "legacy_vsa"
+            "contemplation",
+            "episodic",
+            "semantic",
+            "legacy_vsa",
         ]
         self.memory_types_to_query = _validate_and_escape_layers(layers_input)
 
@@ -332,7 +401,9 @@ class HiveMind:
 
         # Build layer filter string for Cypher
         # Note: layers are already validated and escaped in __init__
-        layers_str = "[" + ",".join(f"'{layer}'" for layer in self.memory_types_to_query) + "]"
+        layers_str = (
+            "[" + ",".join(f"'{layer}'" for layer in self.memory_types_to_query) + "]"
+        )
 
         # Try LadybugDB first
         if HAS_LADYBUG:
@@ -342,7 +413,9 @@ class HiveMind:
                 try:
                     conn.execute("LOAD VECTOR")
                 except Exception as exc:
-                    logger.debug(f"LOAD VECTOR not available: {exc}")  # LOAD VECTOR may not be available in all versions
+                    logger.debug(
+                        f"LOAD VECTOR not available: {exc}"
+                    )  # LOAD VECTOR may not be available in all versions
 
                 # Strategy: per-keyword scans (no OR support in all LadybugDB versions)
                 for kw in keywords[:3]:
@@ -383,13 +456,15 @@ class HiveMind:
 
         # SQLite fallback if no results from LadybugDB
         if not memories:
-            sqlite_path = os.path.join(os.path.dirname(self.db_path or ""), "graph.sqlite")
+            sqlite_path = os.path.join(
+                os.path.dirname(self.db_path or ""), "graph.sqlite"
+            )
             if os.path.exists(sqlite_path):
                 try:
                     conn = sqlite3.connect(sqlite_path)
                     for kw in keywords[:3]:
                         # Sanitize keyword for SQLite FTS5
-                        kw_safe = kw.replace("'", "").replace('"', '')[:50]
+                        kw_safe = kw.replace("'", "").replace('"', "")[:50]
                         if not kw_safe:
                             continue
                         try:
@@ -399,24 +474,30 @@ class HiveMind:
                                    WHERE id IN (
                                        SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?
                                    ) LIMIT 5""",
-                                (kw_safe,)
+                                (kw_safe,),
                             ).fetchall()
                             for row in rows:
                                 rid = int(row[0])
                                 if rid in seen_ids:
                                     continue
                                 seen_ids.add(rid)
-                                memories.append({
-                                    "id": rid,
-                                    "text": str(row[1] or ""),
-                                    "summary": str(row[2] or ""),
-                                    "who": str(row[3] or ""),
-                                    "timestamp": float(row[4] or 0) if row[4] else 0,
-                                    "importance": 0.5,
-                                    "layer": "unknown",
-                                })
+                                memories.append(
+                                    {
+                                        "id": rid,
+                                        "text": str(row[1] or ""),
+                                        "summary": str(row[2] or ""),
+                                        "who": str(row[3] or ""),
+                                        "timestamp": float(row[4] or 0)
+                                        if row[4]
+                                        else 0,
+                                        "importance": 0.5,
+                                        "layer": "unknown",
+                                    }
+                                )
                         except sqlite3.Error as e:
-                            logger.debug(f"SQLite FTS query failed for '{kw_safe}': {e}")
+                            logger.debug(
+                                f"SQLite FTS query failed for '{kw_safe}': {e}"
+                            )
                             continue
                     conn.close()
                 except Exception as e:
@@ -437,7 +518,8 @@ class HiveMind:
             if ts:
                 try:
                     date = datetime.fromtimestamp(float(ts) / 1000).strftime("%Y-%m-%d")
-                except Exception:
+                except (ValueError, OSError, OverflowError) as e:
+                    logger.debug("Timestamp conversion failed: %s", e)
                     date = "?"
             else:
                 date = "?"
@@ -511,17 +593,18 @@ class HiveMind:
         """
         text = (
             f"[Agent result: {agent_label}] [{model}] "
-            f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] "
-            + result_summary[:800]
+            f"[{datetime.now().strftime('%Y-%m-%d %H:%M')}] " + result_summary[:800]
         )
         if extra:
             text += " | " + json.dumps(extra)[:200]
 
         from nima_core.hive_mind import capture_agent_result as _capture
+
         return _capture(agent_label, text, model, db_path=self.db_path)
 
 
 # ── HiveBus (Redis pub/sub) — optional extra ──────────────────────────────────
+
 
 class HiveBus:
     """
@@ -557,17 +640,17 @@ class HiveBus:
         if self._r is None:
             try:
                 import redis
+
                 self._r = redis.from_url(self.redis_url, decode_responses=True)
             except ImportError:
-                raise RuntimeError(
-                    "redis-py not installed. Run: pip install redis"
-                )
+                raise RuntimeError("redis-py not installed. Run: pip install redis")
         return self._r
 
     def ping(self) -> bool:
         try:
             return self._redis().ping()
-        except Exception:
+        except (ConnectionError, OSError) as e:
+            logger.debug("Redis ping failed: %s", e)
             return False
 
     def _publish(self, channel: str, payload: dict):
@@ -579,21 +662,28 @@ class HiveBus:
 
     def broadcast(self, content: str, msg_type: str = "broadcast"):
         try:
-            self._publish(self.CHANNEL_BROADCAST, {"type": msg_type, "content": content})
+            self._publish(
+                self.CHANNEL_BROADCAST, {"type": msg_type, "content": content}
+            )
         except ConnectionError as e:
             logger.warning(f"Redis broadcast failed: {e}")
             return False
 
     def send_to_role(self, role: str, content: str, msg_type: str = "direct"):
         try:
-            self._publish(f"role:{role}", {"type": msg_type, "content": content, "to_role": role})
+            self._publish(
+                f"role:{role}", {"type": msg_type, "content": content, "to_role": role}
+            )
         except ConnectionError as e:
             logger.warning(f"Redis send_to_role failed: {e}")
             return False
 
     def send_to_agent(self, agent_id: str, content: str, msg_type: str = "direct"):
         try:
-            self._publish(f"agent:{agent_id}", {"type": msg_type, "content": content, "to_agent": agent_id})
+            self._publish(
+                f"agent:{agent_id}",
+                {"type": msg_type, "content": content, "to_agent": agent_id},
+            )
         except ConnectionError as e:
             logger.warning(f"Redis send_to_agent failed: {e}")
             return False
@@ -603,7 +693,9 @@ class HiveBus:
         if not self.swarm_id:
             raise ValueError("swarm_id required for send_result")
         try:
-            self._publish(f"results:{self.swarm_id}", {"type": "result", "content": content})
+            self._publish(
+                f"results:{self.swarm_id}", {"type": "result", "content": content}
+            )
         except ConnectionError as e:
             logger.warning(f"Redis send_result failed: {e}")
             return False
@@ -614,12 +706,13 @@ class HiveBus:
         Default channels: hive broadcast + this agent's role + agent-direct.
         """
         import time
+
         try:
             r = self._redis()
         except (ConnectionError, Exception) as e:
             logger.warning(f"Redis connection failed in listen: {e}")
             return
-        
+
         subs = channels or [
             self.CHANNEL_BROADCAST,
             f"role:{self.role}",
@@ -631,7 +724,7 @@ class HiveBus:
         except ConnectionError as e:
             logger.warning(f"Redis subscribe failed: {e}")
             return
-            
+
         deadline = time.time() + timeout
         try:
             for message in ps.listen():
@@ -665,6 +758,7 @@ class HiveBus:
 
 # ── Standalone Hive Utilities (Proposal 07: Memory Entanglement) ──────────────
 
+
 def capture_agent_result(
     agent_label: str,
     result_summary: str,
@@ -683,7 +777,7 @@ def capture_agent_result(
         result_summary: The agent's output (truncated to 2000 chars)
         model_used:     Model that produced the result (e.g. "gemini-3-flash")
         db_path:        Path to LadybugDB (default: NIMA_HOME/memory/ladybug.lbug)
-    
+
     Returns:
         True if stored successfully, False otherwise.
     """
@@ -692,7 +786,10 @@ def capture_agent_result(
     try:
         import real_ladybug as lb
     except ImportError:
-        print("[nima-hive] real_ladybug not available — cannot capture agent result", flush=True)
+        print(
+            "[nima-hive] real_ladybug not available — cannot capture agent result",
+            flush=True,
+        )
         return False
 
     nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
@@ -728,7 +825,8 @@ def capture_agent_result(
     try:
         # Note: embedding is NOT included here — real embeddings get added
         # by the backfill script later
-        conn.execute("""
+        conn.execute(
+            """
             CREATE (n:MemoryNode {
                 id:           $id,
                 who:          $who,
@@ -742,29 +840,34 @@ def capture_agent_result(
                 strength:     $strength,
                 is_ghost:     $is_ghost
             })
-        """, {
-            "id":           new_id,
-            "who":          f"agent:{agent_label}",
-            "text":         content,
-            "summary":      result_summary[:200],
-            "layer":        "output",
-            "fe_score":     0.7,
-            "source_agent": agent_label,
-            "model":        model_used,
-            "timestamp":    now_ms,
-            "strength":     1.0,
-            "is_ghost":     False,
-        })
+        """,
+            {
+                "id": new_id,
+                "who": f"agent:{agent_label}",
+                "text": content,
+                "summary": result_summary[:200],
+                "layer": "output",
+                "fe_score": 0.7,
+                "source_agent": agent_label,
+                "model": model_used,
+                "timestamp": now_ms,
+                "strength": 1.0,
+                "is_ghost": False,
+            },
+        )
 
         # Link to 3 most recent memories (co-occurrence edges)
         for offset in range(3):
             prev_id = int(max_id) - offset
             if prev_id > 0:
                 try:
-                    conn.execute("""
+                    conn.execute(
+                        """
                         MATCH (a:MemoryNode {id: $aid}), (b:MemoryNode {id: $bid})
                         CREATE (a)-[:relates_to {relation: 'co_occurrence', weight: 1.0}]->(b)
-                    """, {"aid": new_id, "bid": prev_id})
+                    """,
+                        {"aid": new_id, "bid": prev_id},
+                    )
                 except Exception as exc:
                     logger.debug(f"Edge creation failed for {new_id}->{prev_id}: {exc}")
 
@@ -790,6 +893,7 @@ def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
         return {"error": "real_ladybug not available", "count": 0}
 
     import time
+
     nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
     db_path = db_path or os.path.join(nima_home, "memory", "ladybug.lbug")
 
@@ -828,14 +932,13 @@ def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
         res = conn.execute(query)
 
         results = [
-            {"who": row[0], "source_agent": row[1], "timestamp": row[2]}
-            for row in res
+            {"who": row[0], "source_agent": row[1], "timestamp": row[2]} for row in res
         ]
         agents = sorted(set(r["who"] for r in results))
 
         return {
-            "count":           len(results),
-            "agent_labels":    agents,
+            "count": len(results),
+            "agent_labels": agents,
             "recent_activity": results[:10],
         }
     except Exception as e:
@@ -851,11 +954,16 @@ def _swarm_cli():
     """CLI: nima-swarm — show swarm status or capture a test result."""
     import argparse
     import json as _json
+
     parser = argparse.ArgumentParser(description="NIMA Swarm Status (Proposal 07)")
-    parser.add_argument("--hours",   type=int,   default=24,  help="Lookback hours")
-    parser.add_argument("--capture", nargs=3, metavar=("AGENT", "SUMMARY", "MODEL"),
-                        help="Capture agent result: agent summary model")
-    parser.add_argument("--db",      default=None, help="Path to LadybugDB")
+    parser.add_argument("--hours", type=int, default=24, help="Lookback hours")
+    parser.add_argument(
+        "--capture",
+        nargs=3,
+        metavar=("AGENT", "SUMMARY", "MODEL"),
+        help="Capture agent result: agent summary model",
+    )
+    parser.add_argument("--db", default=None, help="Path to LadybugDB")
     args = parser.parse_args()
 
     if args.capture:
@@ -863,4 +971,4 @@ def _swarm_cli():
         capture_agent_result(agent, summary, model, db_path=args.db)
     else:
         status = get_swarm_status(db_path=args.db, hours=args.hours)
-        print(_json.dumps(status, indent=2, default=str))
+        logger.info(_json.dumps(status, indent=2, default=str))

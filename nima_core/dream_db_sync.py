@@ -150,8 +150,8 @@ def _get_ladybug_conn():
         conn = lb.Connection(db)
         try:
             conn.execute("LOAD VECTOR")
-        except Exception:
-            pass  # Extension may not exist yet (read-only is fine)
+        except (OSError, RuntimeError) as e:
+            logger.debug("DB operation skipped (Extension may not exist yet (read-only is fine)): %s", e)
         return conn
     except RuntimeError as e:
         logger.warning(f"LadybugDB connection failed: {e}")
@@ -416,9 +416,8 @@ def sync_patterns_to_ladybug(conn, patterns: List[Dict]) -> int:
                 PRIMARY KEY (id)
             )
         """)
-    except Exception:
-        pass
-    
+    except (OSError, RuntimeError) as e:
+        logger.debug("Sync operation failed silently: %s", e)
     for pat in patterns:
         try:
             # SECURITY: Escape all external data before embedding in Cypher
@@ -442,10 +441,8 @@ def sync_patterns_to_ladybug(conn, patterns: List[Dict]) -> int:
                     """)
                     count += 1
                     continue
-            except Exception:
-                pass
-            
-            # SECURITY: Escape all fields for CREATE
+            except (OSError, RuntimeError) as e:
+                logger.debug("DB operation skipped (SECURITY: Escape all fields for CREATE): %s", e)
             name = _escape_cypher(pat.get('name', ''))
             desc = _escape_cypher(pat.get('description', ''))[:2000]
             domains = _escape_cypher(json.dumps(pat.get('domains', [])))
@@ -489,9 +486,8 @@ def sync_dream_narratives_to_ladybug(conn, dream_files: List[Path]) -> int:
                 PRIMARY KEY (id)
             )
         """)
-    except Exception:
-        pass
-    
+    except (OSError, RuntimeError) as e:
+        logger.debug("Sync operation failed silently: %s", e)
     for dream_file in dream_files:
         try:
             # SECURITY: Escape filename-derived IDs
@@ -504,10 +500,8 @@ def sync_dream_narratives_to_ladybug(conn, dream_files: List[Path]) -> int:
                 )
                 if r.get_next()[0] > 0:
                     continue
-            except Exception:
-                pass
-            
-            # SECURITY: Escape all external content
+            except (OSError, RuntimeError) as e:
+                logger.debug("DB operation skipped (SECURITY: Escape all external content): %s", e)
             content = dream_file.read_text()
             narrative = content.split("## Source Memories")[0].strip()
             narrative = _escape_cypher(narrative)[:2000]
@@ -649,7 +643,7 @@ def sync_all(verbose: bool = True) -> Dict:
         finally:
             sqlite_conn.close()
     elif verbose:
-        print("⚠️ SQLite not available")
+        logger.info("⚠️ SQLite not available")
     
     # Sync to LadybugDB
     lb_conn = _get_ladybug_conn()
@@ -667,22 +661,21 @@ def sync_all(verbose: bool = True) -> Dict:
                       f"{lb['dreams']} dreams, {lb['ghosted']} ghosted")
         except Exception as e:
             if verbose:
-                print(f"⚠️ LadybugDB sync error: {e}")
+                logger.info(f"⚠️ LadybugDB sync error: {e}")
         finally:
             try:
                 lb_conn.close()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as e:
+                logger.debug("Sync operation failed silently: %s", e)
     elif verbose:
-        print("⚠️ LadybugDB not available")
+        logger.info("⚠️ LadybugDB not available")
     
     # Auto-commit memory changes after sync completes
     try:
         from nima_core.memory_git import commit_memory
         commit_memory("dream", f"Synced {results['sqlite']['insights']} insights, {results['sqlite']['patterns']} patterns to databases")
-    except Exception:
-        pass
-    
+    except (OSError, RuntimeError) as e:
+        logger.debug("Sync operation failed silently: %s", e)
     return results
 
 
@@ -693,4 +686,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     results = sync_all(verbose=not args.quiet)
     if not args.quiet:
-        print("\n🌙 Dream DB sync complete")
+        logger.info("\n🌙 Dream DB sync complete")

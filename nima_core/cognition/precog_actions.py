@@ -31,6 +31,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import logging
+logger = logging.getLogger(__name__)
+
 # ─── Config ───────────────────────────────────────────────────────────────────
 
 from nima_core.config import NIMA_HOME, OPENCLAW_WORKSPACE, OPENCLAW_CONFIG  # noqa: F401
@@ -102,7 +105,8 @@ def get_available_models() -> List[Dict]:
                     "cost_out": model.get("cost", {}).get("output", 0),
                 })
         return available
-    except Exception:
+    except (ValueError, KeyError, RuntimeError) as e:
+        logger.warning("Operation failed, returning empty list: %s", e)
         return []
 
 
@@ -283,7 +287,8 @@ def _run(cmd: List[str], timeout: int = 10) -> str:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r.stdout.strip()[:500]  # Cap output
-    except Exception:
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError, FileNotFoundError) as e:
+        logger.warning("Command failed: %s", e)
         return ""
 
 
@@ -292,7 +297,8 @@ def _shell(cmd: str, timeout: int = 10) -> str:
     try:
         r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=timeout)
         return r.stdout.strip()[:500]
-    except Exception:
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError, FileNotFoundError) as e:
+        logger.warning("Command failed: %s", e)
         return ""
 
 
@@ -310,7 +316,8 @@ def _recall(topic: str, top: int = 3) -> str:
         lines = r.stdout.strip().split("\n")
         results = [line for line in lines if line.strip() and not line.startswith("#") and not line.startswith("=")]
         return "\n".join(results[:top])[:500]
-    except Exception:
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError, FileNotFoundError) as e:
+        logger.warning("Command failed: %s", e)
         return ""
 
 
@@ -420,7 +427,8 @@ def recent_errors() -> str:
                     errors.append(line.strip()[:100])
                     if len(errors) >= 3:
                         break
-        except Exception:
+        except (ValueError, KeyError, TypeError) as e:
+            logger.debug("Skipping item due to error: %s", e)
             continue
         if len(errors) >= 3:
             break
@@ -619,7 +627,8 @@ def get_active_precognitions() -> List[Dict]:
         """).fetchall()
         conn.close()
         return [dict(r) for r in rows]
-    except Exception:
+    except (ValueError, KeyError, RuntimeError) as e:
+        logger.warning("Operation failed, returning empty list: %s", e)
         return []
 
 
@@ -702,7 +711,8 @@ def get_prep_context() -> Optional[str]:
     
     try:
         prep = json.loads(cache_path.read_text())
-    except Exception:
+    except (ValueError, KeyError, RuntimeError) as e:
+        logger.warning("Operation failed: %s", e)
         return None
     
     # Check TTL
@@ -765,6 +775,7 @@ def clear():
 # ─── CLI ──────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     cmd = sys.argv[1] if len(sys.argv) > 1 else "prepare"
     
     if cmd == "prepare":
