@@ -64,7 +64,8 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
             decay_rate REAL DEFAULT 0.01,
             last_accessed INTEGER DEFAULT 0,
             is_ghost INTEGER DEFAULT 0,
-            dismissal_count INTEGER DEFAULT 0
+            dismissal_count INTEGER DEFAULT 0,
+            themes TEXT DEFAULT '[]'
         );
 
         -- Memory relationships (graph edges)

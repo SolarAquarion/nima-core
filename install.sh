@@ -134,7 +134,6 @@ REQUIRED_FILES=(
     "nima_core/__init__.py"
     "nima_core/cognition/sparse_retrieval.py"
     "nima_core/storage/hybrid_search.py"
-    "nima_core/scripts/migrate_themes.py"
     "openclaw_hooks/nima-recall-live/lazy_recall.py"
     "CHANGELOG.md"
     "doctor.sh"
@@ -152,10 +151,9 @@ echo "🐍 Verifying Python syntax..."
 python3 -m py_compile nima_core/cognition/sparse_retrieval.py || exit 1
 python3 -m py_compile nima_core/storage/hybrid_search.py || exit 1
 python3 -m py_compile openclaw_hooks/nima-recall-live/lazy_recall.py || exit 1
-python3 -m py_compile nima_core/scripts/migrate_themes.py || exit 1
 
 # Make scripts executable
-chmod +x doctor.sh install.sh update.sh migrate_themes.py 2>/dev/null
+chmod +x install.sh upgrade.sh 2>/dev/null
 
 # Check version
 VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "3.3.3")
@@ -199,7 +197,6 @@ echo "  ./doctor.sh  # Full diagnostic"
 echo ""
 echo "Next steps:"
 echo "  1. Run doctor.sh to verify installation"
-echo "  2. Install migrations: python3 nima_core/scripts/migrate_themes.py"
 echo "  3. Rebuild VSA: python3 nima_core/cognition/sparse_retrieval.py --rebuild"
 echo "  4. Restart OpenClaw: openclaw gateway restart"
 echo ""

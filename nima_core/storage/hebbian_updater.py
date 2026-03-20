@@ -429,7 +429,7 @@ if __name__ == "__main__":
         # Bootstrap minimal schema that HebbianGraphUpdater depends on.
         conn = sqlite3.connect(tmp_db)
         conn.execute(
-            "CREATE TABLE memory_nodes (id INTEGER PRIMARY KEY, turn_id TEXT)"
+            "CREATE TABLE memory_nodes (id INTEGER PRIMARY KEY, turn_id TEXT, themes TEXT DEFAULT '[]')"
         )
         conn.commit()
         conn.close()
