@@ -48,6 +48,7 @@ class NimaPrecognition:
     """
 
     DEFAULT_PRECOG_DB = "~/.nima/memory/precognitions.sqlite"
+    DEFAULT_DB = "~/.nima/memory/ladybug.lbug"
 
     def __init__(
         self,
@@ -61,8 +62,8 @@ class NimaPrecognition:
     ):
         """
         Args:
-            db_path:         Path to LadybugDB (.lbug file). If None, precognition
-                             is disabled (LadybugDB unavailable).
+            db_path:         Path to LadybugDB (.lbug file). If None, auto-discovers
+                             from $NIMA_HOME/memory/ladybug.lbug. Precognition disabled if auto-discovery fails.
             precog_db_path:  Path to SQLite DB for storing predictions.
                              Defaults to ~/.nima/memory/precognitions.sqlite
             llm_base_url:    OpenAI-compatible API base URL for LLM calls.
@@ -72,6 +73,11 @@ class NimaPrecognition:
                              Falls back to VOYAGE_API_KEY env var.
             lookback_days:   How many days of history to mine for patterns.
         """
+        # Auto-discover LadybugDB from NIMA_HOME if not provided
+        if db_path is None:
+            nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
+            candidate = nima_home / Path(self.DEFAULT_DB).expanduser().name
+            db_path = str(candidate) if candidate.exists() else None
         self.db_path = str(Path(db_path).expanduser()) if db_path else None
         self.precog_db_path = Path(
             precog_db_path or self.DEFAULT_PRECOG_DB
@@ -386,3 +392,38 @@ class NimaPrecognition:
 
 
 __all__ = ["NimaPrecognition"]
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import sys
+
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "mine"
+
+    pc = NimaPrecognition()
+
+    if cmd == "mine":
+        result = pc.run_mining_cycle()
+        print(f"Mining complete: {result['patterns']} patterns → "
+              f"{result['generated']} predictions generated, "
+              f"{result['stored']} stored.")
+        print(json.dumps(result))
+    elif cmd == "status":
+        conn = pc._get_conn()
+        total = conn.execute("SELECT COUNT(*) FROM precognitions").fetchone()[0]
+        active = conn.execute(
+            "SELECT COUNT(*) FROM precognitions WHERE status IN ('active','pending')"
+        ).fetchone()[0]
+        print(f"Precognitions: {total} total, {active} active/pending")
+        rows = conn.execute(
+            "SELECT what, confidence, status FROM precognitions ORDER BY rowid DESC LIMIT 5"
+        ).fetchall()
+        for r in rows:
+            print(f"  [{r[2]}] {r[0][:70]} ({r[1]:.0%})")
+    elif cmd == "cleanup":
+        n = pc.cleanup_expired()
+        print(f"Expired {n} precognitions.")
+    else:
+        print("Usage: python3 -m nima_core.precognition [mine|status|cleanup]")
+        sys.exit(1)

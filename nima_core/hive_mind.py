@@ -717,7 +717,9 @@ def capture_agent_result(
         for row in res:
             max_id = row[0] or 0
         new_id = int(max_id) + 1
-    except Exception:
+    except (RuntimeError, ValueError) as e:
+        logger.warning("Failed to get max node ID from graph, using timestamp: %s", e)
+        max_id = 0
         new_id = int(time.time())
 
     now_ms = int(time.time() * 1000)
