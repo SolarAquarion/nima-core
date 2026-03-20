@@ -69,3 +69,6 @@ docs/_build/
 # auto-claude artifacts
 .auto-claude*
 .claude_settings.json
+lilu_core/
+lilu_core/
+scripts/notion_link_curator.py
