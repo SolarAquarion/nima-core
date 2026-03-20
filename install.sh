@@ -115,9 +115,11 @@ if [ -f "requirements.txt" ]; then
     elif python3 -m pip install -r requirements.txt --quiet --break-system-packages 2>/dev/null; then
         echo "✅ Python dependencies installed (--break-system-packages)"
     else
-        echo "⚠️  pip install failed — trying apt fallback for numpy/scipy..."
-        sudo apt-get install -y python3-numpy python3-scipy 2>/dev/null || true
-        echo "   Run manually: pip install -r requirements.txt"
+        echo "❌ pip install failed. Please install dependencies manually:"
+        echo "   pip install -r requirements.txt"
+        echo "   On Debian/Ubuntu: sudo apt-get install python3-numpy python3-scipy python3-pip"
+        echo "   On macOS: brew install numpy scipy"
+        exit 1
     fi
 else
     echo "⚠️  No requirements.txt found, skipping dependency install"

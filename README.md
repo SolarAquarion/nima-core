@@ -142,7 +142,7 @@ Raw transcripts pile up. Old conversations become noise. The Memory Pruner solve
 
 Every conversation older than N days gets sent through an LLM, compressed into a compact semantic gist, and the raw transcript enters a 30-day suppression limbo. **Restorable if you need it. Gone from active recall if you don't.**
 
-```
+```text
 Before: 829 raw conversation turns
 After:  5 compact distillations + originals in limbo
 ```

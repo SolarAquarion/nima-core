@@ -149,7 +149,7 @@ HYPERBOLIC_CURVATURE = 1.0
 
 ## Files to Create/Modify
 
-```
+```text
 nima_core/
   constants.py          # NEW - central constants
   plugin_registry.py    # NEW - simple registry
