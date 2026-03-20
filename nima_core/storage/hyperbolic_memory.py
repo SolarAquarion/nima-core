@@ -310,89 +310,97 @@ class HyperbolicSemanticMemory:
             
             self.stats["relationships_learned"] += 1
     
-    def train_step(self, 
+    def _collect_pair_concepts(
+        self,
+        positive_pairs: List[Tuple[str, str]],
+        negative_pairs: List[Tuple[str, str]] = None,
+    ) -> Tuple[list, dict, "torch.Tensor"]:
+        """Build concept list, index map and embedding slice for the given pairs."""
+        all_concepts: set = set()
+        for a, b in positive_pairs:
+            all_concepts.update([a, b])
+        if negative_pairs:
+            for a, b in negative_pairs:
+                all_concepts.update([a, b])
+        concept_list = list(all_concepts)
+        indices = [self._get_index(c) for c in concept_list]
+        embeds = self.embeddings[indices]
+        idx_map = {c: i for i, c in enumerate(concept_list)}
+        return concept_list, idx_map, embeds
+
+    def _compute_pair_distances(
+        self,
+        pairs: List[Tuple[str, str]],
+        idx_map: dict,
+        embeds: "torch.Tensor",
+    ) -> List:
+        """Compute hyperbolic distances for a list of concept pairs."""
+        distances = []
+        for a, b in pairs:
+            if a in idx_map and b in idx_map:
+                dist = self.hyperbolic.distance(
+                    embeds[idx_map[a]].unsqueeze(0),
+                    embeds[idx_map[b]].unsqueeze(0),
+                )
+                distances.append(dist)
+        return distances
+
+    def _compute_contrastive_loss(
+        self,
+        pos_dist: "torch.Tensor",
+        negative_pairs: List[Tuple[str, str]],
+        idx_map: dict,
+        embeds: "torch.Tensor",
+        margin: float,
+    ) -> "torch.Tensor":
+        """Compute margin ranking loss when negative pairs are provided."""
+        if not negative_pairs:
+            return pos_dist
+        neg_distances = self._compute_pair_distances(negative_pairs, idx_map, embeds)
+        if not neg_distances:
+            return pos_dist
+        neg_dist = torch.stack(neg_distances).mean()
+        return F.margin_ranking_loss(
+            pos_dist.unsqueeze(0),
+            neg_dist.unsqueeze(0),
+            torch.ones(1, device=self.device),
+            margin=margin,
+        )
+
+    def train_step(self,
                    positive_pairs: List[Tuple[str, str]],
                    negative_pairs: List[Tuple[str, str]] = None,
                    margin: float = 0.1) -> float:
         """
         Train embeddings using contrastive loss.
-        
+
         Args:
             positive_pairs: Pairs that should be close
             negative_pairs: Pairs that should be far
             margin: Margin for margin ranking loss
-            
+
         Returns:
             Loss value
         """
         if self.embeddings is None or len(self.nodes) < 2:
             return 0.0
-        
-        # Get indices for all concepts
-        all_concepts = set()
-        for pair in positive_pairs:
-            all_concepts.add(pair[0])
-            all_concepts.add(pair[1])
-        if negative_pairs:
-            for pair in negative_pairs:
-                all_concepts.add(pair[0])
-                all_concepts.add(pair[1])
-        
-        concept_list = list(all_concepts)
-        indices = [self._get_index(c) for c in concept_list]
-        embeds = self.embeddings[indices]
-        
-        # Build index map
-        idx_map = {c: i for i, c in enumerate(concept_list)}
-        
-        # Compute positive distances
-        pos_distances = []
-        for a, b in positive_pairs:
-            if a in idx_map and b in idx_map:
-                dist = self.hyperbolic.distance(
-                    embeds[idx_map[a]].unsqueeze(0),
-                    embeds[idx_map[b]].unsqueeze(0)
-                )
-                pos_distances.append(dist)
-        
-        if pos_distances:
-            pos_dist = torch.stack(pos_distances).mean()
-        else:
+
+        _concept_list, idx_map, embeds = self._collect_pair_concepts(positive_pairs, negative_pairs)
+
+        pos_distances = self._compute_pair_distances(positive_pairs, idx_map, embeds)
+        if not pos_distances:
             return 0.0
-        
-        # Negative distances
-        if negative_pairs:
-            neg_distances = []
-            for a, b in negative_pairs:
-                if a in idx_map and b in idx_map:
-                    dist = self.hyperbolic.distance(
-                        embeds[idx_map[a]].unsqueeze(0),
-                        embeds[idx_map[b]].unsqueeze(0)
-                    )
-                    neg_distances.append(dist)
-            
-            if neg_distances:
-                neg_dist = torch.stack(neg_distances).mean()
-                
-                # Margin ranking loss
-                loss = F.margin_ranking_loss(
-                    pos_dist.unsqueeze(0), 
-                    neg_dist.unsqueeze(0),
-                    torch.ones(1, device=self.device),
-                    margin=margin
-                )
-            else:
-                loss = pos_dist
-        else:
-            loss = pos_dist
-        
+
+        pos_dist = torch.stack(pos_distances).mean()
+        loss = self._compute_contrastive_loss(pos_dist, negative_pairs, idx_map, embeds, margin)
+
         # Backward pass
         loss.backward()
-        
+
         # Project to ball
         with torch.no_grad():
             self.embeddings.data = self.hyperbolic.project_to_ball(self.embeddings.data)
-        
+
         return loss.item()
     
     def _get_index(self, concept_id: str) -> int:

@@ -161,6 +161,30 @@ chmod +x doctor.sh install.sh update.sh migrate_themes.py 2>/dev/null
 VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "3.3.3")
 echo "✅ nima-core v$VERSION installed successfully"
 
+# Deploy OpenClaw hooks to extensions directory
+EXTENSIONS_DIR="$HOME/.openclaw/extensions"
+if [ -d "openclaw_hooks" ]; then
+    echo ""
+    echo "🔌 Installing OpenClaw hooks..."
+    mkdir -p "$EXTENSIONS_DIR"
+    
+    # Copy shared utils first (required by nima-recall-live)
+    if [ -d "openclaw_hooks/utils" ]; then
+        cp -r openclaw_hooks/utils "$EXTENSIONS_DIR/"
+        echo "   ✅ utils/async-python.js"
+    fi
+    
+    # Copy each hook directory
+    for hook in nima-memory nima-recall-live nima-affect skill-router; do
+        if [ -d "openclaw_hooks/$hook" ]; then
+            cp -r "openclaw_hooks/$hook" "$EXTENSIONS_DIR/"
+            echo "   ✅ $hook"
+        fi
+    done
+    
+    echo "✅ Hooks installed to $EXTENSIONS_DIR"
+fi
+
 # Run doctor.sh to verify everything
 echo ""
 echo "🩺 Running full health check..."

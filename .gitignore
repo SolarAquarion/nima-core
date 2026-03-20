@@ -66,3 +66,35 @@ docs/_build/
 # Auto Claude data directory
 .auto-claude/
 .scannerwork/
+
+# auto-claude artifacts
+.auto-claude*
+.claude_settings.json
+lilu_core/
+scripts/notion_link_curator.py
+
+# Claude Code context
+.claude/
+
+# GitNexus index
+.gitnexus/
+
+# SonarQube
+
+# OpenClaw workspace files
+AGENTS.md
+CLAUDE.md
+SOUL.md
+USER.md
+TOOLS.md
+IDENTITY.md
+HEARTBEAT.md
+BOOTSTRAP.md
+
+# Workspace dir copies
+PROJECTS/
+
+# ClawHub / workspace artifacts
+.clawhubignore
+llms-full.txt
+openclaw_hooks/skill-router/

@@ -5,19 +5,19 @@ from nima_core.plugin_registry import NIMAPlugin
 
 class ExampleScorer(NIMAPlugin):
     """Example scorer plugin - counts keyword matches."""
-    
+
     name = "example_scorer"
     version = "1.0.0"
-    
+
     def __init__(self):
         self.keywords = []
-    
+
     def initialize(self, config: Dict[str, Any]) -> None:
         self.keywords = config.get('keywords', [])
-    
+
     def shutdown(self) -> None:
-        pass
-    
+        raise NotImplementedError("Override in subclass")
+
     def score_memory(self, memory: Dict, context: Dict) -> float:
         """Score based on keyword matches."""
         text = memory.get('content', '').lower()
@@ -26,19 +26,19 @@ class ExampleScorer(NIMAPlugin):
 
 class ExampleEmbedder(NIMAPlugin):
     """Example embedder plugin - returns hash-based vectors."""
-    
+
     name = "example_embedder"
     version = "1.0.0"
-    
+
     def __init__(self):
         self.dimension = 128  # Default dimension
-    
+
     def initialize(self, config: Dict[str, Any]) -> None:
         self.dimension = config.get('dimension', 128)
-    
+
     def shutdown(self) -> None:
-        pass
-    
+        raise NotImplementedError("Override in subclass")
+
     def embed(self, text: str) -> list:
         """Simple hash-based embedding with safety checks."""
         if not text:

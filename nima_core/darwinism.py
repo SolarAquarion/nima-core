@@ -77,11 +77,6 @@ def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
     Returns groups of IDs that should be merged together.
     Falls back to cosine-only if LLM is unavailable.
     """
-    api_key = get_llm_api_key()
-    if not api_key:
-        logger.warning("No LLM API key — using cosine-only grouping")
-        return [[m["id"] for m in memories]]
-
     texts = [
         f'[ID:{m["id"]}] {m["text"][:200].replace(chr(10), " ").strip()}'
         for m in memories
@@ -104,33 +99,24 @@ If no true duplicates found, return: []
 Return ONLY the JSON, no explanation."""
 
     try:
-        import urllib.request
-        req = urllib.request.Request(
-            LLM_ENDPOINT,
-            data=json.dumps({
-                "model": LLM_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 1000,
-                "temperature": 0.0,
-            }).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read())
-            content = data["choices"][0]["message"]["content"].strip()
-            # Strip markdown code fences if present
-            if "```" in content:
-                content = content.split("```")[1]
-                if content.startswith("json"):
-                    content = content[4:]
-                content = content.strip()
-            groups = json.loads(content)
-            if isinstance(groups, list):
-                return [g for g in groups if isinstance(g, list) and len(g) > 1]
-            return []
+        from nima_core.llm_client import llm_complete
+        content = llm_complete(prompt, max_tokens=1000, timeout=15)
+        if not content:
+            logger.warning("No LLM provider configured — using cosine-only grouping")
+            return [[m["id"] for m in memories]]
+        # Strip markdown code fences if present
+        if "```" in content:
+            content = content.split("```")[1]
+            if content.startswith("json"):
+                content = content[4:]
+            content = content.strip()
+        groups = json.loads(content)
+        if isinstance(groups, list):
+            return [g for g in groups if isinstance(g, list) and len(g) > 1]
+        return []
+    except ImportError:
+        logger.warning("llm_client not available — using cosine-only grouping")
+        return [[m["id"] for m in memories]]
     except Exception as e:
         logger.warning(f"LLM verification failed ({e}) — falling back to cosine-only")
         return [[m["id"] for m in memories]]

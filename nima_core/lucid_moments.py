@@ -282,11 +282,6 @@ class LucidMoments:
 
     def enrich(self, memory: dict) -> Optional[str]:
         """Transform a raw memory dict into a natural flashback message via LLM."""
-        import urllib.request
-
-        if not self.llm_api_key:
-            return memory.get("text", "")[:300]
-
         memory_date = datetime.fromtimestamp(
             float(memory.get("timestamp", 0)) / 1000
         ).strftime("%B %d, %Y")
@@ -299,31 +294,16 @@ class LucidMoments:
             "Be specific, warm, and genuine. No formal framing. Just the moment."
         )
 
-        payload = json.dumps(
-            {
-                "model": self.llm_model,
-                "max_tokens": 150,
-                "messages": [
-                    {"role": "system", "content": self.persona_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            }
-        ).encode()
-        req = urllib.request.Request(
-            f"{self.llm_base_url}/chat/completions",
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.llm_api_key}",
-            },
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                return json.loads(r.read())["choices"][0]["message"]["content"].strip()
+            from nima_core.llm_client import llm_complete
+            result = llm_complete(user_prompt, max_tokens=150, system=self.persona_prompt)
+            return result or memory.get("text", "")[:300]
+        except ImportError:
+            logger.info("LLM enrichment disabled: failed to import LLM client")
+            return memory.get("text", "")[:300]
         except Exception as e:
             logger.error(f"Enrichment failed: {e}")
-            return memory.get("text", "")[:300]
+        return memory.get("text", "")[:300]
 
     # ── Main Entry Point ──────────────────────────────────────────────────────
 

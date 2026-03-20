@@ -21,6 +21,8 @@ DRY_RUN=false
 FORCE=false
 SKIP_HOOKS=false
 SKIP_DB=false
+UPDATE_ONLY=false
+BRANCH="main"
 
 for arg in "$@"; do
     case $arg in
@@ -28,6 +30,8 @@ for arg in "$@"; do
         --dry-run)   DRY_RUN=true ;;
         --skip-hooks) SKIP_HOOKS=true ;;
         --skip-db)   SKIP_DB=true ;;
+        --update)    UPDATE_ONLY=true ;;
+        --branch)    shift; BRANCH="$1" ;;
         --help|-h)
             echo "Usage: ./upgrade.sh [--force] [--dry-run] [--skip-hooks] [--skip-db]"
             echo ""
@@ -35,6 +39,8 @@ for arg in "$@"; do
             echo "  --force       Overwrite customized files (backs up first)"
             echo "  --skip-hooks  Don't touch hook files"
             echo "  --skip-db     Don't modify database schema"
+            echo "  --update      Pull latest code then run full upgrade"
+            echo "  --branch BR   Branch to pull when using --update (default: main)"
             exit 0
             ;;
     esac

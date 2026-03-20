@@ -148,36 +148,40 @@ class DreamConsolidator:
 
     # ── State persistence ─────────────────────────────────────────────────────
 
+    def _load_json_deque(self, attr: str, filepath: "Path", cls) -> None:
+        """Load a JSON-persisted deque of *cls* objects into ``self.<attr>``."""
+        if not filepath.exists():
+            return
+        try:
+            data = json.loads(filepath.read_text())
+            for item in data.get(attr, []):
+                try:
+                    getattr(self, attr).append(cls.from_dict(item))
+                except (TypeError, KeyError):
+                    pass
+            logger.debug(f"Loaded {len(getattr(self, attr))} {attr}")
+        except (json.JSONDecodeError, IOError) as e:
+            logger.warning(f"Could not load {attr}: {e}")
+
+    def _load_dream_log_state(self) -> None:
+        """Load persisted DreamSession records from the dream-log JSON file."""
+        if not self._dream_log_f.exists():
+            return
+        try:
+            data = json.loads(self._dream_log_f.read_text())
+            for s in data.get("sessions", []):
+                try:
+                    self.dream_log.append(DreamSession.from_dict(s))
+                except (TypeError, KeyError):
+                    pass
+        except (json.JSONDecodeError, IOError) as e:
+            logger.warning(f"Could not load dream log: {e}")
+
     def _load_state(self) -> None:
         """Load persisted insights, patterns, and dream log from JSON files."""
-        for attr, filepath, cls in [
-            ("insights",  self._insights_f,  Insight),
-            ("patterns",  self._patterns_f,  Pattern),
-        ]:
-            if not filepath.exists():
-                continue
-            try:
-                data = json.loads(filepath.read_text())
-                key  = attr
-                for item in data.get(key, []):
-                    try:
-                        getattr(self, attr).append(cls.from_dict(item))
-                    except (TypeError, KeyError):
-                        pass
-                logger.debug(f"Loaded {len(getattr(self, attr))} {attr}")
-            except (json.JSONDecodeError, IOError) as e:
-                logger.warning(f"Could not load {attr}: {e}")
-
-        if self._dream_log_f.exists():
-            try:
-                data = json.loads(self._dream_log_f.read_text())
-                for s in data.get("sessions", []):
-                    try:
-                        self.dream_log.append(DreamSession.from_dict(s))
-                    except (TypeError, KeyError):
-                        pass
-            except (json.JSONDecodeError, IOError) as e:
-                logger.warning(f"Could not load dream log: {e}")
+        self._load_json_deque("insights", self._insights_f,  Insight)
+        self._load_json_deque("patterns", self._patterns_f,  Pattern)
+        self._load_dream_log_state()
 
     def _save_state(self) -> None:
         """Persist insights, patterns, and dream log to JSON files atomically."""
@@ -232,7 +236,207 @@ class DreamConsolidator:
 
         conn.commit()
 
+    # ── Internal helpers ──────────────────────────────────────────────────────
+
+    @staticmethod
+    def _compute_top_domains(memories: list) -> list:
+        """Return the top 3 domain labels across all memories."""
+        domain_counter: Counter = Counter()
+        for m in memories:
+            text = (m.get("text") or m.get("summary") or "")
+            for d in classify_domain(text):
+                domain_counter[d] += 1
+        return [d for d, _ in domain_counter.most_common(3)]
+
+    @staticmethod
+    def _compute_dominant_emotion(memories: list):
+        """Return the most frequent dominant_emotion across memories, or None."""
+        emotion_counter: Counter = Counter()
+        for m in memories:
+            e = m.get("dominant_emotion")
+            if e:
+                emotion_counter[e] += 1
+        return emotion_counter.most_common(1)[0][0] if emotion_counter else None
+
+    def _build_run_result(
+        self,
+        session_id: str,
+        memories: list,
+        new_patterns: list,
+        new_insights: list,
+        top_domains: list,
+        dominant_emotion,
+        narrative,
+        darwin_stats: dict,
+        summary: str,
+    ) -> Dict:
+        """Assemble and return the result dict from a completed run."""
+        return {
+            "session_id":       session_id,
+            "memories_in":      len(memories),
+            "patterns":         len(new_patterns),
+            "insights":         len(new_insights),
+            "top_domains":      top_domains,
+            "dominant_emotion": dominant_emotion,
+            "narrative":        narrative,
+            "vsa_available":    has_numpy(),
+            "insight_details": [
+                {"type": i.type, "domain": i.domains, "content": i.content[:120]}
+                for i in new_insights
+            ],
+            "pattern_details": [
+                {"name": p.name, "strength": p.strength, "occurrences": p.occurrences}
+                for p in new_patterns[:10]
+            ],
+            "summary":   summary,
+            "dry_run":   self.dry_run,
+            "darwinism": darwin_stats,
+        }
+
+    def _persist_run(
+        self,
+        conn: sqlite3.Connection,
+        new_insights: List[Insight],
+        new_patterns: List[Pattern],
+        session: DreamSession,
+        narrative: Optional[str],
+        verbose: bool,
+    ) -> None:
+        """Write run results to DB, state files, markdown journal, and optional DB sync."""
+        self._save_to_db(conn, new_insights, new_patterns, session)
+        self._save_state()
+        if narrative:
+            save_dream_markdown(narrative, session, self._dreams_dir)
+        try:
+            from nima_core.dream_db_sync import sync_all as dream_sync
+            sync_results = dream_sync(verbose=verbose)
+            if verbose:
+                logger.info(f"Dream DB sync: {sync_results}")
+        except Exception as sync_err:
+            logger.warning(f"Dream DB sync failed (non-fatal): {sync_err}")
+
+    def _run_darwinism(self, verbose: bool) -> Dict:
+        """Run Darwinian memory consolidation; return stats dict."""
+        stats = {"clusters_found": 0, "ghosted": 0}
+        try:
+            from nima_core.darwinism import DarwinianEngine
+            if str(self.db_path).endswith(".lbug"):
+                darwin = DarwinianEngine(
+                    db_path=str(self.db_path),
+                    skip_llm=False,
+                    dry_run=False,
+                )
+                stats = darwin.run_cycle(seeds=5)
+            elif verbose:
+                logger.info("Darwinism skipped: non-Ladybug DB path")
+            if verbose:
+                logger.info(
+                    f"Darwinism: {stats['clusters_found']} clusters, "
+                    f"{stats['ghosted']} memories ghosted."
+                )
+        except Exception as e:
+            logger.warning(f"Darwinian cycle skipped: {e}")
+        return stats
+
     # ── Main run ──────────────────────────────────────────────────────────────
+
+    def _load_memories_from_conn(self, conn, hours: int, verbose: bool) -> list:
+        """Load memories from *conn* using both table schemas.
+
+        Returns the memory list, or an empty list if nothing is found.
+        Logs the count when *verbose* is True.
+        """
+        memories = load_memories(conn, hours)
+        if not memories:
+            memories = load_sqlite_turns(conn, hours)
+        if memories and verbose:
+            logger.info(f"Loaded {len(memories)} memories ({hours}h window).")
+        return memories
+
+    def _blend_vsa_vector(self, memories: list, verbose: bool):
+        """Blend a VSA dream vector from available embeddings (requires numpy).
+
+        Returns the blended vector, or None when numpy is unavailable or no
+        embeddings are present.  The return value is reserved for future use
+        (pattern anchoring, etc.).
+        """
+        if not has_numpy():
+            return None
+        embeddings = [m.get("embedding") for m in memories if m.get("embedding")]
+        if not embeddings:
+            return None
+        vector = blend_dream_vector(embeddings)
+        if verbose:
+            logger.info(f"VSA dream vector blended from {len(embeddings)} embeddings.")
+        return vector
+
+    def _detect_patterns_and_insights(self, memories: list, verbose: bool):
+        """Run pattern detection and insight generation on *memories*.
+
+        Syncs the updated pattern deque back to *self.patterns* and extends
+        *self.insights* with the new insights.
+
+        Returns ``(new_patterns, new_insights)``.
+        """
+        detector = PatternDetector(list(self.patterns))
+        new_patterns = detector.detect_patterns(memories)
+        self.patterns = deque(detector.patterns, maxlen=MAX_PATTERNS)
+        if verbose:
+            logger.info(f"Found {len(new_patterns)} new patterns.")
+
+        generator = InsightGenerator()
+        new_insights = generator.generate_insights(memories, new_patterns)
+        new_insights += generator.generate_connections(memories)
+        self.insights.extend(new_insights)
+        if verbose:
+            logger.info(f"Generated {len(new_insights)} insights.")
+
+        return new_patterns, new_insights
+
+    def _build_session_and_persist(
+        self, conn, memories, new_patterns, new_insights,
+        session_id: str, started_at: str,
+        top_domains, dominant_emotion, narrative, hours: int, verbose: bool,
+    ) -> "DreamSession":
+        """Construct a DreamSession record, append it to the log, and persist it.
+
+        Returns the created :class:`DreamSession`.
+        """
+        ended_at = _now_str()
+        session = DreamSession(
+            id=session_id,
+            started_at=started_at,
+            ended_at=ended_at,
+            hours=hours,
+            memories_processed=len(memories),
+            patterns_found=len(new_patterns),
+            insights_generated=len(new_insights),
+            top_domains=top_domains,
+            dominant_emotion=dominant_emotion,
+            narrative=narrative,
+            bot_name=self.bot_name,
+        )
+        self.dream_log.append(session)
+        if not self.dry_run:
+            self._persist_run(conn, new_insights, new_patterns, session, narrative, verbose)
+        return session
+
+    def _build_run_summary(
+        self, memories, new_patterns, new_insights,
+        top_domains, dominant_emotion, hours: int, verbose: bool,
+    ) -> str:
+        """Build the human-readable consolidation summary string."""
+        summary = (
+            f"Consolidated {len(memories)} memories over {hours}h. "
+            f"Found {len(new_patterns)} patterns, {len(new_insights)} insights. "
+            f"Top domains: {', '.join(top_domains)}. "
+            f"Dominant emotion: {dominant_emotion or 'neutral'}."
+        )
+        if self.dry_run:
+            summary = "[DRY RUN] " + summary
+        if verbose:
+            logger.info(summary)
+        return summary
 
     def run(self, hours: int = DEFAULT_HOURS, verbose: bool = False) -> Dict:
         """
@@ -279,10 +483,7 @@ class DreamConsolidator:
             ensure_tables(conn)
 
             # 1. Load memories from both table schemas
-            memories = load_memories(conn, hours)
-            if not memories:
-                memories = load_sqlite_turns(conn, hours)
-
+            memories = self._load_memories_from_conn(conn, hours, verbose)
             if not memories:
                 return {
                     "memories_in": 0, "patterns": 0, "insights": 0,
@@ -290,52 +491,16 @@ class DreamConsolidator:
                     "dry_run": self.dry_run,
                 }
 
-            if verbose:
-                logger.info(f"Loaded {len(memories)} memories ({hours}h window).")
-
             # 2. VSA dream vector (optional, requires numpy)
             # NOTE: dream_vector is computed for future use (pattern anchoring, etc.)
-            _dream_vector = None
-            if has_numpy():
-                embeddings = [m.get("embedding") for m in memories if m.get("embedding")]
-                if embeddings:
-                    _dream_vector = blend_dream_vector(embeddings)
-                    if verbose:
-                        logger.info(f"VSA dream vector blended from {len(embeddings)} embeddings.")
+            _dream_vector = self._blend_vsa_vector(memories, verbose)
 
-            # 3. Pattern detection (delegate to PatternDetector)
-            detector = PatternDetector(list(self.patterns))
-            new_patterns = detector.detect_patterns(memories)
-            # Sync back updated patterns
-            self.patterns = deque(detector.patterns, maxlen=MAX_PATTERNS)
-
-            if verbose:
-                logger.info(f"Found {len(new_patterns)} new patterns.")
-
-            # 4. Insight generation (delegate to InsightGenerator)
-            generator = InsightGenerator()
-            new_insights = generator.generate_insights(memories, new_patterns)
-            new_insights += generator.generate_connections(memories)
-            # Add new insights to our collection
-            self.insights.extend(new_insights)
-
-            if verbose:
-                logger.info(f"Generated {len(new_insights)} insights.")
+            # 3–4. Pattern detection + insight generation
+            new_patterns, new_insights = self._detect_patterns_and_insights(memories, verbose)
 
             # 5. Top domains / dominant emotion
-            domain_counter: Counter = Counter()
-            for m in memories:
-                text = (m.get("text") or m.get("summary") or "")
-                for d in classify_domain(text):
-                    domain_counter[d] += 1
-            top_domains = [d for d, _ in domain_counter.most_common(3)]
-
-            emotion_counter: Counter = Counter()
-            for m in memories:
-                e = m.get("dominant_emotion")
-                if e:
-                    emotion_counter[e] += 1
-            dominant_emotion = emotion_counter.most_common(1)[0][0] if emotion_counter else None
+            top_domains = self._compute_top_domains(memories)
+            dominant_emotion = self._compute_dominant_emotion(memories)
 
             # 6. Dream narrative (optional LLM)
             narrative = None
@@ -345,94 +510,28 @@ class DreamConsolidator:
                 if narrative and verbose:
                     logger.info("Dream narrative generated.")
 
-            # 7. Build session record
-            ended_at = _now_str()
-            session  = DreamSession(
-                id=session_id,
-                started_at=started_at,
-                ended_at=ended_at,
-                hours=hours,
-                memories_processed=len(memories),
-                patterns_found=len(new_patterns),
-                insights_generated=len(new_insights),
-                top_domains=top_domains,
-                dominant_emotion=dominant_emotion,
-                narrative=narrative,
-                bot_name=self.bot_name,
+            # 7–8. Build session record and persist
+            self._build_session_and_persist(
+                conn, memories, new_patterns, new_insights,
+                session_id, started_at,
+                top_domains, dominant_emotion, narrative, hours, verbose,
             )
-            self.dream_log.append(session)
-
-            # 8. Persist
-            if not self.dry_run:
-                self._save_to_db(conn, new_insights, new_patterns, session)
-                self._save_state()
-                if narrative:
-                    save_dream_markdown(narrative, session, self._dreams_dir)
-
-                # Sync dream outputs to both databases (SQLite + LadybugDB)
-                try:
-                    from nima_core.dream_db_sync import sync_all as dream_sync
-                    sync_results = dream_sync(verbose=verbose)
-                    if verbose:
-                        logger.info(f"Dream DB sync: {sync_results}")
-                except Exception as sync_err:
-                    logger.warning(f"Dream DB sync failed (non-fatal): {sync_err}")
 
             # 9. Darwinian selection — merge near-duplicate memories
             darwin_stats = {"clusters_found": 0, "ghosted": 0}
             if not self.dry_run:
-                try:
-                    from nima_core.darwinism import DarwinianEngine
-                    if str(self.db_path).endswith(".lbug"):
-                        darwin = DarwinianEngine(
-                            db_path=str(self.db_path),
-                            skip_llm=False,
-                            dry_run=False,
-                        )
-                        darwin_stats = darwin.run_cycle(seeds=5)
-                    elif verbose:
-                        logger.info("Darwinism skipped: non-Ladybug DB path")
-                    if verbose:
-                        logger.info(
-                            f"Darwinism: {darwin_stats['clusters_found']} clusters, "
-                            f"{darwin_stats['ghosted']} memories ghosted."
-                        )
-                except Exception as e:
-                    logger.warning(f"Darwinian cycle skipped: {e}")
+                darwin_stats = self._run_darwinism(verbose)
 
             # 10. Summary
-            summary = (
-                f"Consolidated {len(memories)} memories over {hours}h. "
-                f"Found {len(new_patterns)} patterns, {len(new_insights)} insights. "
-                f"Top domains: {', '.join(top_domains)}. "
-                f"Dominant emotion: {dominant_emotion or 'neutral'}."
+            summary = self._build_run_summary(
+                memories, new_patterns, new_insights,
+                top_domains, dominant_emotion, hours, verbose,
             )
-            if self.dry_run:
-                summary = "[DRY RUN] " + summary
-            if verbose:
-                logger.info(summary)
 
-            return {
-                "session_id":       session_id,
-                "memories_in":      len(memories),
-                "patterns":         len(new_patterns),
-                "insights":         len(new_insights),
-                "top_domains":      top_domains,
-                "dominant_emotion": dominant_emotion,
-                "narrative":        narrative,
-                "vsa_available":    has_numpy(),
-                "insight_details": [
-                    {"type": i.type, "domain": i.domains, "content": i.content[:120]}
-                    for i in new_insights
-                ],
-                "pattern_details": [
-                    {"name": p.name, "strength": p.strength, "occurrences": p.occurrences}
-                    for p in new_patterns[:10]
-                ],
-                "summary":   summary,
-                "dry_run":   self.dry_run,
-                "darwinism": darwin_stats,
-            }
+            return self._build_run_result(
+                session_id, memories, new_patterns, new_insights,
+                top_domains, dominant_emotion, narrative, darwin_stats, summary,
+            )
         finally:
             conn.close()
 

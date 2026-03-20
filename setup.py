@@ -4,7 +4,7 @@ setup(
     name="nima-core",
     version="2.3.0",
     description="Biologically-inspired Dynamic Affect System for AI agents",
-    long_description=open("README.md").read() if __import__("os").path.exists("README.md") else "",
+    long_description=open("README.md", encoding="utf-8").read() if __import__("os").path.exists("README.md") else "",
     long_description_content_type="text/markdown",
     author="NIMA Project",
     url="https://github.com/nima-project/nima-core",

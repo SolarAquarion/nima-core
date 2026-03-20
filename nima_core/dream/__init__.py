@@ -182,6 +182,83 @@ def consolidate(
     return dc.run(hours=hours, verbose=verbose)
 
 
+def _cmd_history(dc: "DreamConsolidator") -> None:
+    """Print the last 5 consolidation run summaries."""
+    runs = dc.last_runs(5)
+    if not runs:
+        print("No consolidation history.")
+        return
+    print("Last consolidation runs:")
+    for r in runs:
+        domains = r.get("top_domains", "[]")
+        try:
+            domains = ", ".join(json.loads(domains))
+        except Exception:
+            pass
+        print(f"  {str(r.get('started_at',''))[:16]}  "
+              f"{r.get('memories_processed',0)} memories → "
+              f"{r.get('insights_generated',0)} insights  "
+              f"[{domains}]")
+
+
+def _cmd_insights(dc: "DreamConsolidator", hours: int) -> None:
+    """Print recent insights for the given lookback window."""
+    insights = dc.recent_insights(hours=hours)
+    if not insights:
+        print("No recent insights.")
+        return
+    print(f"Recent insights (last {hours}h):")
+    for ins in insights:
+        domains = ins.get("domains", "[]")
+        try:
+            domains = ", ".join(json.loads(domains))
+        except Exception:
+            pass
+        print(f"  [{ins.get('type','?')}] [{domains}] {ins.get('content','')[:100]}…")
+
+
+def _cmd_patterns(dc: "DreamConsolidator") -> None:
+    """Print currently active patterns."""
+    patterns = dc.active_patterns()
+    if not patterns:
+        print("No active patterns.")
+        return
+    print("Active patterns:")
+    for p in patterns:
+        print(f"  [{p.get('strength', 0):.2f}] {p.get('name','?')} "
+              f"({p.get('occurrences',0)}×) — {p.get('description','')[:80]}…")
+
+
+def _cmd_run(dc: "DreamConsolidator", hours: int, verbose: bool) -> None:
+    """Execute a full consolidation cycle and print the results."""
+    result = dc.run(hours=hours, verbose=verbose)
+
+    if "error" in result:
+        print(f"❌ {result['error']}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"\n🌙 Dream Consolidation — {result.get('session_id','')}")
+    print(f"   {result['summary']}")
+    print(f"   VSA blending: {'✅' if result.get('vsa_available') else '⚠️ numpy not installed'}")
+
+    if result.get("pattern_details"):
+        print("\n🔁 Top patterns:")
+        for p in result["pattern_details"][:5]:
+            print(f"   [{p['strength']:.2f}] {p['name']} ({p['occurrences']}×)")
+
+    if result.get("insight_details"):
+        print(f"\n💡 Insights ({len(result['insight_details'])}):")
+        for ins in result["insight_details"][:6]:
+            domains = ", ".join(ins["domains"]) if isinstance(ins["domains"], list) else ins["domains"]
+            print(f"   [{ins['type']}] [{domains}] {ins['content']}")
+
+    if result.get("narrative"):
+        print(f"\n✨ Dream narrative:\n   {result['narrative'][:300]}…")
+
+    if result["dry_run"]:
+        print("\n(dry run — nothing written)")
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     """
     CLI entry point for nima-dream command.
@@ -232,47 +309,15 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
 
     if args.history:
-        runs = dc.last_runs(5)
-        if not runs:
-            print("No consolidation history.")
-            return
-        print("Last consolidation runs:")
-        for r in runs:
-            domains = r.get("top_domains", "[]")
-            try:
-                domains = ", ".join(json.loads(domains))
-            except Exception:
-                pass
-            print(f"  {str(r.get('started_at',''))[:16]}  "
-                  f"{r.get('memories_processed',0)} memories → "
-                  f"{r.get('insights_generated',0)} insights  "
-                  f"[{domains}]")
+        _cmd_history(dc)
         return
 
     if args.insights:
-        insights = dc.recent_insights(hours=args.hours)
-        if not insights:
-            print("No recent insights.")
-            return
-        print(f"Recent insights (last {args.hours}h):")
-        for ins in insights:
-            domains = ins.get("domains", "[]")
-            try:
-                domains = ", ".join(json.loads(domains))
-            except Exception:
-                pass
-            print(f"  [{ins.get('type','?')}] [{domains}] {ins.get('content','')[:100]}…")
+        _cmd_insights(dc, args.hours)
         return
 
     if args.patterns:
-        patterns = dc.active_patterns()
-        if not patterns:
-            print("No active patterns.")
-            return
-        print("Active patterns:")
-        for p in patterns:
-            print(f"  [{p.get('strength', 0):.2f}] {p.get('name','?')} "
-                  f"({p.get('occurrences',0)}×) — {p.get('description','')[:80]}…")
+        _cmd_patterns(dc)
         return
 
     if args.journal:
@@ -284,32 +329,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         return
 
     # ── Full run ──
-    result = dc.run(hours=args.hours, verbose=args.verbose)
-
-    if "error" in result:
-        print(f"❌ {result['error']}", file=sys.stderr)
-        sys.exit(1)
-
-    print(f"\n🌙 Dream Consolidation — {result.get('session_id','')}")
-    print(f"   {result['summary']}")
-    print(f"   VSA blending: {'✅' if result.get('vsa_available') else '⚠️ numpy not installed'}")
-
-    if result.get("pattern_details"):
-        print("\n🔁 Top patterns:")
-        for p in result["pattern_details"][:5]:
-            print(f"   [{p['strength']:.2f}] {p['name']} ({p['occurrences']}×)")
-
-    if result.get("insight_details"):
-        print(f"\n💡 Insights ({len(result['insight_details'])}):")
-        for ins in result["insight_details"][:6]:
-            domains = ", ".join(ins["domains"]) if isinstance(ins["domains"], list) else ins["domains"]
-            print(f"   [{ins['type']}] [{domains}] {ins['content']}")
-
-    if result.get("narrative"):
-        print(f"\n✨ Dream narrative:\n   {result['narrative'][:300]}…")
-
-    if result["dry_run"]:
-        print("\n(dry run — nothing written)")
+    _cmd_run(dc, args.hours, args.verbose)
 
 
 __all__ = [
