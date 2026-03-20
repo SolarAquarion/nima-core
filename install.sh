@@ -106,6 +106,23 @@ else
     git checkout "$BRANCH"
 fi
 
+# Install Python dependencies
+echo ""
+echo "📦 Installing Python dependencies..."
+if [ -f "requirements.txt" ]; then
+    if python3 -m pip install -r requirements.txt --quiet 2>/dev/null; then
+        echo "✅ Python dependencies installed"
+    elif python3 -m pip install -r requirements.txt --quiet --break-system-packages 2>/dev/null; then
+        echo "✅ Python dependencies installed (--break-system-packages)"
+    else
+        echo "⚠️  pip install failed — trying apt fallback for numpy/scipy..."
+        sudo apt-get install -y python3-numpy python3-scipy 2>/dev/null || true
+        echo "   Run manually: pip install -r requirements.txt"
+    fi
+else
+    echo "⚠️  No requirements.txt found, skipping dependency install"
+fi
+
 # Verify installation
 echo ""
 echo "🔍 Verifying installation..."
