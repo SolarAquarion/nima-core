@@ -74,9 +74,10 @@ NIMA_DREAM_HOURS     Lookback window in hours (default: 24)
 NIMA_MAX_INSIGHTS    Max insights to keep in memory (default: 500)
 NIMA_MAX_PATTERNS    Max patterns to keep in memory (default: 200)
 NIMA_MAX_DREAM_LOG   Max dream sessions to keep in log (default: 100)
-NIMA_LLM_KEY         OpenAI API key for narrative generation
-NIMA_LLM_BASE        OpenAI API base URL (optional)
-NIMA_LLM_MODEL       Model to use for narratives (default: gpt-4)
+NIMA_LLM_PROVIDER    Provider for narrative generation
+NIMA_LLM_API_KEY     API key for narrative generation
+NIMA_LLM_BASE_URL    API base URL override (optional)
+NIMA_LLM_MODEL       Model to use for narratives
 """
 
 import os

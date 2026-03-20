@@ -85,11 +85,16 @@ OPENCLAW_CONFIG: Path = Path(
 )
 
 # ── LLM config ────────────────────────────────────────────────────────────────
-NIMA_LLM_BASE: str = os.environ.get("NIMA_LLM_BASE", "")
-NIMA_LLM_KEY: str = os.environ.get("NIMA_LLM_KEY", "")
+NIMA_LLM_PROVIDER: str = os.environ.get("NIMA_LLM_PROVIDER", "")
+NIMA_LLM_API_KEY: str = os.environ.get("NIMA_LLM_API_KEY", os.environ.get("NIMA_LLM_KEY", ""))
+NIMA_LLM_BASE_URL: str = os.environ.get("NIMA_LLM_BASE_URL", os.environ.get("NIMA_LLM_BASE", ""))
 NIMA_LLM_MODEL: str = os.environ.get("NIMA_LLM_MODEL", "qwen3.5:cloud")
 NIMA_DISTILL_MODEL: str = os.environ.get("NIMA_DISTILL_MODEL", "claude-haiku-4-5")
 NIMA_BOT_NAME: str = os.environ.get("NIMA_BOT_NAME", "bot")
+
+# Backward-compatible aliases for legacy imports
+NIMA_LLM_BASE: str = NIMA_LLM_BASE_URL
+NIMA_LLM_KEY: str = NIMA_LLM_API_KEY
 
 # ── API keys ──────────────────────────────────────────────────────────────────
 OPENAI_API_KEY: str = os.environ.get("OPENAI_API_KEY", "")

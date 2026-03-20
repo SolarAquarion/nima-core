@@ -23,6 +23,8 @@ Usage:
 """
 
 import os
+
+from nima_core.llm_config import resolve_llm_config
 import json
 import logging
 import sqlite3
@@ -54,9 +56,9 @@ class NimaPrecognition:
         self,
         db_path: Optional[str] = None,
         precog_db_path: Optional[str] = None,
-        llm_base_url: str = "https://api.openai.com/v1",
+        llm_base_url: Optional[str] = None,
         llm_api_key: Optional[str] = None,
-        llm_model: str = "gpt-4o-mini",
+        llm_model: Optional[str] = None,
         voyage_api_key: Optional[str] = None,
         lookback_days: int = 30,
     ):
@@ -66,9 +68,9 @@ class NimaPrecognition:
                              from $NIMA_HOME/memory/ladybug.lbug. Precognition disabled if auto-discovery fails.
             precog_db_path:  Path to SQLite DB for storing predictions.
                              Defaults to ~/.nima/memory/precognitions.sqlite
-            llm_base_url:    OpenAI-compatible API base URL for LLM calls.
-            llm_api_key:     API key for the LLM. Falls back to OPENAI_API_KEY env var.
-            llm_model:       Model to use for pattern-to-prediction synthesis.
+            llm_base_url:    LLM endpoint override. Defaults to resolved NIMA_LLM_BASE_URL.
+            llm_api_key:     API key override. Defaults to resolved NIMA_LLM_API_KEY.
+            llm_model:       Model override. Defaults to resolved NIMA_LLM_MODEL.
             voyage_api_key:  Optional Voyage API key for embedding precognitions.
                              Falls back to VOYAGE_API_KEY env var.
             lookback_days:   How many days of history to mine for patterns.
@@ -82,9 +84,10 @@ class NimaPrecognition:
         self.precog_db_path = Path(
             precog_db_path or self.DEFAULT_PRECOG_DB
         ).expanduser()
-        self.llm_base_url = llm_base_url.rstrip("/")
-        self.llm_api_key = llm_api_key or os.environ.get("OPENAI_API_KEY", "")
-        self.llm_model = llm_model
+        llm_config = resolve_llm_config(api_key=llm_api_key, model=llm_model, base_url=llm_base_url)
+        self.llm_base_url = llm_config.base_url
+        self.llm_api_key = llm_config.api_key
+        self.llm_model = llm_config.model
         self.voyage_api_key = voyage_api_key or os.environ.get("VOYAGE_API_KEY", "")
         self.lookback_days = lookback_days
         self._conn: Optional[sqlite3.Connection] = None

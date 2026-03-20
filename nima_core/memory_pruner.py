@@ -12,7 +12,7 @@ Architecture:
 Environment Variables:
 - NIMA_DB_PATH: Path to LadybugDB (default: ~/.nima/memory/ladybug.lbug)
 - NIMA_DATA_DIR: Base data directory (default: ~/.nima/memory)
-- ANTHROPIC_API_KEY: Anthropic API key for LLM distillation (optional, falls back to extractive)
+- NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config (optional, falls back to extractive)
 """
 import os
 import json
@@ -227,11 +227,6 @@ def group_by_session(memories, gap_hours=4):
 
 
 # ── Semantic Distillation ──────────────────────────────────────────────────────
-
-def _get_anthropic_key():
-    """Get Anthropic API key from environment variable."""
-    return os.environ.get("ANTHROPIC_API_KEY", "")
-
 
 def distill_session_llm(session, dry_run=False):
     """

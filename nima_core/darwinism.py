@@ -58,7 +58,7 @@ def get_llm_api_key() -> Optional[str]:
     if not key and "ollama" in LLM_ENDPOINT.lower():
         key = os.environ.get("OLLAMA_API_KEY")
     if not key and "openai.com" in LLM_ENDPOINT:
-        key = os.environ.get("OPENAI_API_KEY")
+        key = os.environ.get("NIMA_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if key:
         return key
     # Try openclaw.json

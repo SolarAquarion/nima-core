@@ -12,9 +12,10 @@ Functions:
   - save_dream_markdown: Append narrative to dated markdown journal
 
 Environment:
-    NIMA_LLM_KEY         API key for narrative generation (required)
-    NIMA_LLM_BASE        API base URL (default: https://api.openai.com/v1)
-    NIMA_LLM_MODEL       Model for narrative (default: gpt-4o-mini)
+    NIMA_LLM_PROVIDER    LLM provider for narrative generation
+    NIMA_LLM_API_KEY     API key for narrative generation
+    NIMA_LLM_BASE_URL    API base URL override
+    NIMA_LLM_MODEL       Model for narrative
 
 Author: Lilu / nima-core
 """
@@ -43,7 +44,7 @@ def generate_dream_narrative(memories: List[Dict], theme: str) -> Optional[str]:
     """
     Generate a surreal dream narrative from memory fragments via LLM.
 
-    Requires NIMA_LLM_KEY or OPENAI_API_KEY in environment.
+    Uses the canonical NIMA_LLM_* environment configuration.
     Gracefully returns None if unavailable or if API call fails.
 
     Args:
@@ -54,9 +55,10 @@ def generate_dream_narrative(memories: List[Dict], theme: str) -> Optional[str]:
         Dream narrative string, or None if generation fails/unavailable
 
     Environment:
-        NIMA_LLM_KEY: API key (or OPENAI_API_KEY)
-        NIMA_LLM_BASE: API base URL (default: https://api.openai.com/v1)
-        NIMA_LLM_MODEL: Model name (default: gpt-4o-mini)
+        NIMA_LLM_PROVIDER: provider name
+        NIMA_LLM_API_KEY: API key
+        NIMA_LLM_BASE_URL: API base URL override
+        NIMA_LLM_MODEL: model name
     """
     snippets = [
         (m.get("text") or m.get("summary") or "")[:200]

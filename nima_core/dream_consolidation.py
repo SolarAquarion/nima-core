@@ -32,9 +32,10 @@ Environment:
     NIMA_DATA_DIR        Base data directory (default: ~/.nima)
     NIMA_BOT_NAME        Bot identity (default: bot)
     NIMA_DREAM_HOURS     Lookback window in hours (default: 24)
-    NIMA_LLM_KEY         API key for dream narrative generation (optional)
-    NIMA_LLM_BASE        API base URL (default: https://api.openai.com/v1)
-    NIMA_LLM_MODEL       Model for narrative (default: gpt-4o-mini)
+    NIMA_LLM_PROVIDER    Provider for dream narrative generation (optional)
+    NIMA_LLM_API_KEY     API key for dream narrative generation (optional)
+    NIMA_LLM_BASE_URL    API base URL override
+    NIMA_LLM_MODEL       Model for narrative
 
 Author: Lilu / nima-core
 

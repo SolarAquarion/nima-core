@@ -40,6 +40,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
+from nima_core.llm_config import resolve_llm_config
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -79,9 +81,9 @@ class LucidMoments:
     def __init__(
         self,
         db_path: Optional[str] = None,
-        llm_base_url: str = "https://api.openai.com/v1",
+        llm_base_url: Optional[str] = None,
         llm_api_key: Optional[str] = None,
-        llm_model: str = "gpt-4o-mini",
+        llm_model: Optional[str] = None,
         delivery_callback: Optional[Callable[[str], None]] = None,
         state_path: Optional[str] = None,
         suppression_path: Optional[str] = None,
@@ -96,9 +98,9 @@ class LucidMoments:
         """
         Args:
             db_path:            LadybugDB path (.lbug). Required for memory selection.
-            llm_base_url:       OpenAI-compatible LLM endpoint.
-            llm_api_key:        API key. Falls back to OPENAI_API_KEY env var.
-            llm_model:          Model for enrichment (a small/fast model is fine).
+            llm_base_url:       LLM endpoint override. Defaults to resolved NIMA_LLM_BASE_URL.
+            llm_api_key:        API key override. Defaults to the resolved canonical LLM API key.
+            llm_model:          Model override. Defaults to the resolved canonical LLM model.
             delivery_callback:  Function to call with the enriched flashback text.
                                 If None, the text is returned but not delivered.
             state_path:         Path to persist surfacing state (prevents repeats).
@@ -114,9 +116,10 @@ class LucidMoments:
             trauma_keywords:    Override the default list of keywords that block surfacing.
         """
         self.db_path = str(Path(db_path).expanduser()) if db_path else None
-        self.llm_base_url = llm_base_url.rstrip("/")
-        self.llm_api_key = llm_api_key or os.environ.get("OPENAI_API_KEY", "")
-        self.llm_model = llm_model
+        llm_config = resolve_llm_config(api_key=llm_api_key, model=llm_model, base_url=llm_base_url)
+        self.llm_base_url = llm_config.base_url
+        self.llm_api_key = llm_config.api_key
+        self.llm_model = llm_config.model
         self.delivery_callback = delivery_callback
         self.state_path = Path(state_path or self.DEFAULT_STATE_PATH).expanduser()
         self.suppression_path = Path(suppression_path).expanduser() if suppression_path else None
@@ -363,8 +366,7 @@ __all__ = ["LucidMoments"]
 def main():
     """CLI entry point: nima-lucid-moments"""
     import argparse
-    import os
-
+    
     logging.basicConfig(level=logging.WARNING)
 
     parser = argparse.ArgumentParser(description="NIMA Lucid Memory Moments — surface memories spontaneously")
@@ -373,13 +375,13 @@ def main():
     parser.add_argument("--dry-run",  action="store_true", help="Select + enrich but don't deliver")
     parser.add_argument("--db",       default=None,        help="Path to LadybugDB file")
     parser.add_argument("--api-key",  default=None,        help="LLM API key")
-    parser.add_argument("--api-url",  default="https://api.openai.com/v1", help="LLM base URL")
-    parser.add_argument("--model",    default="gpt-4o-mini", help="LLM model for enrichment")
+    parser.add_argument("--api-url",  default=None, help="LLM base URL override (defaults to NIMA_LLM_BASE_URL)")
+    parser.add_argument("--model",    default=None, help="LLM model override (defaults to NIMA_LLM_MODEL)")
     args = parser.parse_args()
 
     nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
     db_path   = args.db or os.path.join(nima_home, "memory", "ladybug.lbug")
-    api_key   = args.api_key or os.environ.get("OPENAI_API_KEY") or os.environ.get("NIMA_LLM_API_KEY")
+    api_key   = args.api_key
 
     delivered_text = []
 
