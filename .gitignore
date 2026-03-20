@@ -100,3 +100,4 @@ lilu_core/
 .clawhubignore
 llms-full.txt
 scripts/notion_link_curator.py
+openclaw_hooks/skill-router/
