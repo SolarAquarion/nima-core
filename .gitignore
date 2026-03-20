@@ -72,3 +72,31 @@ docs/_build/
 lilu_core/
 lilu_core/
 scripts/notion_link_curator.py
+
+# Claude Code context
+.claude/
+
+# GitNexus index
+.gitnexus/
+
+# SonarQube
+.scannerwork/
+
+# OpenClaw workspace files
+AGENTS.md
+CLAUDE.md
+SOUL.md
+USER.md
+TOOLS.md
+IDENTITY.md
+HEARTBEAT.md
+BOOTSTRAP.md
+
+# Workspace dir copies
+PROJECTS/
+lilu_core/
+
+# ClawHub / workspace artifacts
+.clawhubignore
+llms-full.txt
+scripts/notion_link_curator.py
