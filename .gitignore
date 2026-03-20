@@ -97,4 +97,19 @@ PROJECTS/
 # ClawHub / workspace artifacts
 .clawhubignore
 llms-full.txt
+
+# Binary data files — should never be committed
+nima_core/storage/data/*.db
+nima_core/storage/data/*.sqlite
+
+# AI code review artifacts
+**/CODE_REVIEW.md
+
+# One-time migration scripts (keep init_db.py, init_ladybug.py)
+scripts/migrate_to_*.py
+openclaw_hooks/nima-memory/migrate_to_ladybug.py
+
+# Loose root-level test/verify scripts
+test_*.py
+verify_*.py
 openclaw_hooks/skill-router/
