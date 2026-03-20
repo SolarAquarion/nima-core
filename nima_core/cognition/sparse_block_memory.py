@@ -280,6 +280,15 @@ def _convert_to_json_serializable(obj):
         return obj
 
 
+def _remove_if_exists(path: Optional[str]) -> None:
+    """Best-effort removal for temporary files."""
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 # =============================================================================
 # Configuration
 # =============================================================================
@@ -669,7 +678,74 @@ class SparseBlockMemory:
             similarities[i] = query_vec.similarity(self.memory_vectors[mem_id])
         
         return similarities
-    
+
+    @staticmethod
+    def _emotion_resonance(emotion_vector: Dict[str, float], mem_emotion_vec) -> float:
+        """Compute cosine resonance between two emotion vectors (dicts)."""
+        # Normalise mem_emotion_vec to dict format
+        if isinstance(mem_emotion_vec, list):
+            try:
+                mem_emotion_vec = {
+                    item['emotion']: item['intensity']
+                    for item in mem_emotion_vec
+                    if 'emotion' in item and 'intensity' in item
+                }
+            except (TypeError, KeyError):
+                mem_emotion_vec = {}
+
+        if not mem_emotion_vec:
+            return 0.0
+
+        common = set(emotion_vector.keys()) & set(mem_emotion_vec.keys())
+        if not common:
+            return 0.0
+
+        dot   = sum(emotion_vector[k] * mem_emotion_vec[k] for k in common)
+        norm1 = sum(v * v for v in emotion_vector.values()) ** 0.5
+        norm2 = sum(v * v for v in mem_emotion_vec.values()) ** 0.5
+        return dot / (norm1 * norm2) if norm1 and norm2 else 0.0
+
+    def _update_query_stats(self, elapsed_ms: float) -> None:
+        """Update rolling average query-time statistics."""
+        self.stats['queries'] += 1
+        n = self.stats['queries']
+        self.stats['avg_query_time_ms'] = (
+            (self.stats['avg_query_time_ms'] * (n - 1) + elapsed_ms) / n
+        )
+
+    def _block_index_candidates(self, active_blocks: Set[int], top_k: int, limit: int = 2000) -> List[int]:
+        """Return candidate memory IDs ranked by block-index overlap, capped at *limit*."""
+        candidate_scores: Dict[int, int] = {}
+        for block_idx in active_blocks:
+            for mem_id in self.block_learner.block_to_memories[block_idx]:
+                candidate_scores[mem_id] = candidate_scores.get(mem_id, 0) + 1
+        sorted_candidates = sorted(candidate_scores.items(), key=lambda x: x[1], reverse=True)
+        cap = max(top_k * 10, limit)
+        return [mem_id for mem_id, _ in sorted_candidates[:cap]]
+
+    def _score_candidate(
+        self,
+        mem_id: int,
+        base_sim: float,
+        emotion_vector: Optional[Dict[str, float]],
+        alpha: float,
+    ) -> float:
+        """Compute final score for a candidate, blending similarity and emotion resonance."""
+        importance     = self.memory_metadata[mem_id].get('importance', 0.5)
+        adjusted_sim   = base_sim * (0.5 + 0.5 * importance)
+
+        if not emotion_vector:
+            return adjusted_sim
+
+        mem_emotion_vec = self.memory_metadata[mem_id].get('emotion_vector', {})
+        resonance = self._emotion_resonance(emotion_vector, mem_emotion_vec)
+
+        # Store debug info inline
+        self.memory_metadata[mem_id]['_debug_resonance_score'] = resonance
+        self.memory_metadata[mem_id]['_debug_base_score']      = adjusted_sim
+
+        return (1 - alpha) * adjusted_sim + alpha * resonance
+
     def _get_top_k(self, query_vec: SparseBlockHDVector, 
                    candidates: Set[int], 
                    top_k: int,
@@ -684,49 +760,11 @@ class SparseBlockMemory:
         
         for mem_id in candidates:
             sim = query_vec.similarity(self.memory_vectors[mem_id])
-            
+
             if sim < min_similarity:
                 continue
-            
-            # Boost by importance
-            importance = self.memory_metadata[mem_id].get('importance', 0.5)
-            adjusted_sim = sim * (0.5 + 0.5 * importance)
-            
-            # Weighted Resonance
-            if emotion_vector:
-                mem_emotion_vec = self.memory_metadata[mem_id].get('emotion_vector', {})
-                if not isinstance(mem_emotion_vec, dict):
-                    # Handle list of dicts or other formats if needed
-                    if isinstance(mem_emotion_vec, list):
-                        try:
-                            mem_emotion_vec = {item['emotion']: item['intensity'] for item in mem_emotion_vec if 'emotion' in item and 'intensity' in item}
-                        except (TypeError, KeyError):
-                            mem_emotion_vec = {}
-                    else:
-                        mem_emotion_vec = {}
-                            
-                # Calculate resonance (cosine sim of emotion vectors)
-                # Inline simple cosine for dicts
-                if not mem_emotion_vec:
-                    resonance = 0.0
-                else:
-                    common = set(emotion_vector.keys()) & set(mem_emotion_vec.keys())
-                    if not common:
-                        resonance = 0.0
-                    else:
-                        dot = sum(emotion_vector[k] * mem_emotion_vec[k] for k in common)
-                        norm1 = sum(v*v for v in emotion_vector.values()) ** 0.5
-                        norm2 = sum(v*v for v in mem_emotion_vec.values()) ** 0.5
-                        resonance = dot / (norm1 * norm2) if norm1 and norm2 else 0.0
-                
-                # Blend scores
-                final_score = (1 - alpha) * adjusted_sim + alpha * resonance
-                
-                # Debug info
-                self.memory_metadata[mem_id]['_debug_resonance_score'] = resonance
-                self.memory_metadata[mem_id]['_debug_base_score'] = adjusted_sim
-            else:
-                final_score = adjusted_sim
+
+            final_score = self._score_candidate(mem_id, sim, emotion_vector, alpha)
             
             if len(heap) < top_k:
                 heapq.heappush(heap, (final_score, mem_id))
@@ -761,15 +799,7 @@ class SparseBlockMemory:
         
         # Get candidate memories from block index (sorted by overlap count)
         if self.config.use_block_index and len(self.memory_vectors) > 1000:
-            # Score candidates by block overlap
-            candidate_scores = {}
-            for block_idx in query_blocks:
-                for mem_id in self.block_learner.block_to_memories[block_idx]:
-                    candidate_scores[mem_id] = candidate_scores.get(mem_id, 0) + 1
-            
-            # Sort by overlap score and take top candidates
-            sorted_candidates = sorted(candidate_scores.items(), key=lambda x: x[1], reverse=True)
-            candidates = [mem_id for mem_id, score in sorted_candidates[:max(top_k * 10, 1000)]]
+            candidates = self._block_index_candidates(query_blocks, top_k, limit=1000)
         else:
             candidates = list(range(len(self.memory_vectors)))
         
@@ -786,12 +816,7 @@ class SparseBlockMemory:
                                   self.config.similarity_threshold)
         
         # Update stats
-        query_time_ms = (time.time() - start_time) * 1000
-        self.stats['queries'] += 1
-        self.stats['avg_query_time_ms'] = (
-            (self.stats['avg_query_time_ms'] * (self.stats['queries'] - 1) + query_time_ms)
-            / self.stats['queries']
-        )
+        self._update_query_stats((time.time() - start_time) * 1000)
         
         return results
     
@@ -816,15 +841,7 @@ class SparseBlockMemory:
         
         # Get candidates from block index (optimized)
         if self.config.use_block_index and len(self.memory_vectors) > 1000:
-            # Score by block overlap
-            candidate_scores = {}
-            for block_idx in query_vec.active_blocks:
-                for mem_id in self.block_learner.block_to_memories[block_idx]:
-                    candidate_scores[mem_id] = candidate_scores.get(mem_id, 0) + 1
-            
-            # Prioritize high-overlap candidates
-            sorted_candidates = sorted(candidate_scores.items(), key=lambda x: x[1], reverse=True)
-            candidates = [mem_id for mem_id, score in sorted_candidates[:max(top_k * 10, 2000)]]
+            candidates = self._block_index_candidates(query_vec.active_blocks, top_k, limit=2000)
         else:
             candidates = list(range(len(self.memory_vectors)))
         
@@ -834,12 +851,7 @@ class SparseBlockMemory:
                                   emotion_vector=emotion_vector)
         
         # Update stats
-        query_time_ms = (time.time() - start_time) * 1000
-        self.stats['queries'] += 1
-        self.stats['avg_query_time_ms'] = (
-            (self.stats['avg_query_time_ms'] * (self.stats['queries'] - 1) + query_time_ms)
-            / self.stats['queries']
-        )
+        self._update_query_stats((time.time() - start_time) * 1000)
         
         return results
     
@@ -1019,20 +1031,8 @@ class SparseBlockMemory:
         # Delegate to safe_save() which uses JSON instead of pickle
         self.safe_save(filepath)
 
-    def safe_save(self, filepath: str):
-        """
-        Save memory state using JSON serialization with base64-encoded numpy arrays.
-
-        SECURITY FIX: Uses JSON instead of pickle to avoid arbitrary code execution.
-        Includes HMAC-based signing, integrity hashing, and atomic write pattern.
-
-        HMAC signature prevents tampering with both data and hash files together.
-        Set NIMA_HMAC_KEY environment variable for production security.
-
-        Args:
-            filepath: Path to save the memory state (will use .json extension)
-        """
-        # Prepare state for JSON serialization
+    def _build_save_state(self) -> dict:
+        """Serialize current memory state to a JSON-safe dictionary."""
         state = {
             "config": asdict(self.config),
             "metadata": _convert_to_json_serializable(self.memory_metadata),
@@ -1047,117 +1047,486 @@ class SparseBlockMemory:
                 "block_activation_count": _numpy_to_base64(self.block_learner.block_activation_count),
                 "block_activation_count_dtype": str(self.block_learner.block_activation_count.dtype),
                 "block_activation_count_shape": [int(x) for x in self.block_learner.block_activation_count.shape],
+                "factor_block_scores_dtype": "float64",
+                "factor_block_scores_shape": [self.config.num_blocks],
             },
         }
-
-        # Add metadata for numpy array reconstruction
-        state["block_learner"]["factor_block_scores_dtype"] = "float64"
-        state["block_learner"]["factor_block_scores_shape"] = [self.config.num_blocks]
-
-        # Save vectors in JSON-compatible format
         vector_data = []
         for vec in self.memory_vectors:
             vec_dict = {
                 "active_blocks": sorted([int(x) for x in vec.active_blocks]),
-                "blocks": {}
+                "blocks": {
+                    str(block_idx): {
+                        "data": _numpy_to_base64(block_array),
+                        "dtype": str(block_array.dtype),
+                        "shape": [int(x) for x in block_array.shape],
+                    }
+                    for block_idx, block_array in vec.blocks.items()
+                },
             }
-            for block_idx, block_array in vec.blocks.items():
-                vec_dict["blocks"][str(block_idx)] = {
-                    "data": _numpy_to_base64(block_array),
-                    "dtype": str(block_array.dtype),
-                    "shape": [int(x) for x in block_array.shape]
-                }
             vector_data.append(vec_dict)
-
         state["vectors"] = vector_data
+        return state
 
-        filepath = Path(filepath)
-        filepath.parent.mkdir(parents=True, exist_ok=True)
+    def _write_json_to_temp(self, state: dict, filepath: "Path") -> str:
+        """Write *state* as JSON to a temporary file in *filepath*'s parent directory.
 
-        # Atomic write: write to temp file first with error handling
+        Returns the temp file path on success.
+        Raises IOError for filesystem errors and ValueError for serialisation errors.
+        """
         temp_path = None
         try:
             with tempfile.NamedTemporaryFile(
                 delete=False,
                 dir=filepath.parent,
                 suffix='.tmp',
-                mode='w'
+                mode='w',
             ) as f:
                 temp_path = f.name
                 json.dump(state, f, indent=2)
+            return temp_path
         except (IOError, OSError) as e:
-            # Clean up temp file if it was created
-            if temp_path and os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
+            _remove_if_exists(temp_path)
             raise IOError(
                 f"Failed to write memory file to {filepath}: {e}\n"
                 "Check disk space and write permissions."
             )
         except (TypeError, ValueError) as e:
-            # Clean up temp file
-            if temp_path and os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
+            _remove_if_exists(temp_path)
             raise ValueError(
                 f"Failed to serialize memory state to JSON: {e}\n"
                 "The memory data may contain non-serializable objects."
             )
 
+    def _write_integrity_sidecar(self, filepath: "Path", file_hash: str, hmac_signature: str) -> "Path":
+        """Write the SHA-256 / HMAC sidecar file for *filepath*.
+
+        Emits a UserWarning on failure (non-fatal); returns the sidecar path.
+        """
+        hash_path = filepath.with_suffix('.json.sha256')
         try:
-            # Compute hash and HMAC signature
+            with open(hash_path, 'w') as f:
+                json.dump({
+                    'algorithm': 'sha256',
+                    'hash': file_hash,
+                    'hmac_algorithm': 'hmac-sha256',
+                    'hmac_signature': hmac_signature,
+                    'timestamp': datetime.now().isoformat(),
+                    'size': filepath.stat().st_size,
+                    'memory_count': len(self.memory_vectors),
+                }, f, indent=2)
+        except (IOError, OSError) as e:
+            import warnings
+            warnings.warn(
+                f"Failed to write integrity hash file {hash_path}: {e}\n"
+                "The main file was saved successfully, but without integrity verification. "
+                "Future loads will work but won't be able to verify integrity.",
+                UserWarning,
+            )
+        return hash_path
+
+    def _apply_secure_permissions(self, filepath: "Path", hash_path: "Path") -> None:
+        """Set restrictive file permissions (0o600) on *filepath* and *hash_path*."""
+        try:
+            os.chmod(filepath, 0o600)
+            if hash_path.exists():
+                os.chmod(hash_path, 0o600)
+        except (OSError, AttributeError):
+            pass  # chmod not supported on all platforms (e.g., Windows)
+
+    def _commit_temp_file(self, temp_path: str, filepath: "Path") -> None:
+        """Atomically commit *temp_path* to *filepath*, write sidecar, and set permissions.
+
+        Cleans up *temp_path* on failure.
+        """
+        try:
             file_hash = _compute_file_hash(Path(temp_path))
-
-            # Atomic rename
             os.replace(temp_path, filepath)
-
-            # Compute HMAC signature (after rename, so we sign the final file)
             hmac_signature = _compute_hmac_signature(filepath)
-
-            # Save hash sidecar with HMAC signature
-            hash_path = filepath.with_suffix('.json.sha256')
-            try:
-                with open(hash_path, 'w') as f:
-                    json.dump({
-                        'algorithm': 'sha256',
-                        'hash': file_hash,
-                        'hmac_algorithm': 'hmac-sha256',
-                        'hmac_signature': hmac_signature,
-                        'timestamp': datetime.now().isoformat(),
-                        'size': filepath.stat().st_size,
-                        'memory_count': len(self.memory_vectors)
-                    }, f, indent=2)
-            except (IOError, OSError) as e:
-                import warnings
-                warnings.warn(
-                    f"Failed to write integrity hash file {hash_path}: {e}\n"
-                    "The main file was saved successfully, but without integrity verification. "
-                    "Future loads will work but won't be able to verify integrity.",
-                    UserWarning
-                )
-
-            # Set secure permissions (owner read/write only)
-            try:
-                os.chmod(filepath, 0o600)
-                if hash_path.exists():
-                    os.chmod(hash_path, 0o600)
-            except (OSError, AttributeError):
-                # chmod may not be supported on all platforms (e.g., Windows)
-                pass
-
+            hash_path = self._write_integrity_sidecar(filepath, file_hash, hmac_signature)
+            self._apply_secure_permissions(filepath, hash_path)
             print(f"💾 Safely saved {len(self.memory_vectors)} memories to {filepath}")
         except Exception as e:
-            # Clean up temp file if rename failed
-            if temp_path and os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
+            _remove_if_exists(temp_path)
             raise IOError(f"Failed to save memory file: {e}")
+
+    def _write_state_atomically(self, state: dict, filepath: "Path") -> None:
+        """Write *state* to *filepath* via an atomic temp-file + rename pattern,
+        then save the HMAC/SHA-256 sidecar and set secure permissions."""
+        temp_path = self._write_json_to_temp(state, filepath)
+        self._commit_temp_file(temp_path, filepath)
+
+    def safe_save(self, filepath: str):
+        """
+        Save memory state using JSON serialization with base64-encoded numpy arrays.
+
+        SECURITY FIX: Uses JSON instead of pickle to avoid arbitrary code execution.
+        Includes HMAC-based signing, integrity hashing, and atomic write pattern.
+
+        HMAC signature prevents tampering with both data and hash files together.
+        Set NIMA_HMAC_KEY environment variable for production security.
+
+        Args:
+            filepath: Path to save the memory state (will use .json extension)
+        """
+        state = self._build_save_state()
+        filepath = Path(filepath)
+        filepath.parent.mkdir(parents=True, exist_ok=True)
+        self._write_state_atomically(state, filepath)
+
+    def _verify_file_integrity(self, filepath: "Path") -> None:
+        """Check HMAC signature and SHA-256 hash for *filepath* using its sidecar.
+
+        Raises IntegrityError when verification fails; emits warnings for legacy
+        files that lack HMAC or a sidecar altogether.
+        """
+        hash_path = filepath.with_suffix('.json.sha256')
+        if not hash_path.exists():
+            import warnings
+            warnings.warn(
+                f"No integrity hash file found for {filepath}. "
+                "Loading without verification (legacy file). "
+                "For security, re-save the file to add integrity protection.",
+                UserWarning,
+            )
+            return
+
+        try:
+            with open(hash_path, 'r') as f:
+                hash_data = json.load(f)
+            self._verify_hmac(filepath, hash_data)
+            self._verify_hash(filepath, hash_data)
+        except json.JSONDecodeError as e:
+            raise IntegrityError(
+                f"INTEGRITY HASH FILE CORRUPTED: {hash_path}\n"
+                f"Error: {e}\n"
+                "The integrity verification file is corrupted and cannot be read. "
+                "This may indicate tampering or file system corruption. Refusing to load."
+            )
+        except (KeyError, ValueError) as e:
+            raise IntegrityError(
+                f"INTEGRITY HASH FILE INVALID: {hash_path}\n"
+                f"Error: {e}\n"
+                "The integrity verification file has invalid structure. "
+                "Expected fields: hash, hmac_signature, algorithm. Refusing to load."
+            )
+
+    def _verify_hmac(self, filepath: "Path", hash_data: dict) -> None:
+        """Verify the stored HMAC signature when present."""
+        expected_hmac = hash_data.get('hmac_signature')
+        if expected_hmac:
+            if not _verify_hmac_signature(filepath, expected_hmac):
+                raise IntegrityError(
+                    f"HMAC SIGNATURE VERIFICATION FAILED: {filepath}\n"
+                    "File may be tampered. HMAC prevents attackers from modifying "
+                    "both the data file and hash sidecar together. Refusing to load."
+                )
+            return
+
+        import warnings
+        warnings.warn(
+            f"File {filepath} has no HMAC signature - using legacy hash-only verification. "
+            "For better security, re-save the file to add HMAC protection.",
+            UserWarning,
+        )
+
+    def _verify_hash(self, filepath: "Path", hash_data: dict) -> None:
+        """Verify the stored SHA-256 hash when present."""
+        expected_hash = hash_data.get('hash')
+        if not expected_hash:
+            return
+        actual_hash = _compute_file_hash(filepath)
+        if actual_hash != expected_hash:
+            raise IntegrityError(
+                f"MEMORY INTEGRITY FAILED: {filepath}\n"
+                f"Expected hash: {expected_hash}\n"
+                f"Actual hash:   {actual_hash}\n"
+                "File may be corrupted or tampered. Refusing to load."
+            )
+
+    @staticmethod
+    def _load_json_state(filepath: "Path") -> dict:
+        """Load JSON state from disk with corruption-aware errors."""
+        try:
+            with open(filepath, 'r') as f:
+                return json.load(f)
+        except json.JSONDecodeError as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"JSON parsing error at line {e.lineno}, column {e.colno}: {e.msg}\n"
+                "The memory file is corrupted and cannot be parsed as JSON. "
+                "This may indicate file corruption, incomplete write, or tampering. "
+                "You may need to restore from a backup."
+            )
+        except UnicodeDecodeError as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Unicode decoding error: {e}\n"
+                "The memory file contains invalid UTF-8 encoding. "
+                "This may indicate file corruption or a binary file being read as text. "
+                "If this is a pickle file, use load() instead of safe_load()."
+            )
+
+    def _restore_config(self, state: dict, filepath: "Path") -> None:
+        """Restore configuration from serialized state."""
+        try:
+            self.config = SparseBlockConfig(**state["config"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Invalid or missing 'config' field: {e}\n"
+                "The memory file has invalid configuration data. "
+                "This may indicate file corruption or incompatible format version."
+            )
+
+    def _restore_state_metadata(self, state: dict, filepath: "Path") -> None:
+        """Restore metadata, factors, and stats sections."""
+        try:
+            self.memory_metadata = state["metadata"]
+            self.memory_factors = state["factors"]
+            self.stats = state["stats"]
+        except KeyError as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Missing required field: {e}\n"
+                "The memory file is missing required fields (metadata, factors, or stats). "
+                "This may indicate file corruption or incomplete save."
+            )
+
+    def _restore_block_learner_state(self, state: dict, filepath: "Path") -> None:
+        """Restore serialized block-learner arrays and counters."""
+        if "block_learner" not in state:
+            return
+        try:
+            bl = state["block_learner"]
+            self.block_learner.factor_block_scores = {}
+            score_dtype = np.dtype(bl.get("factor_block_scores_dtype", "float64"))
+            score_shape = tuple(bl.get("factor_block_scores_shape", [self.config.num_blocks]))
+
+            for factor_key, b64_data in bl["factor_block_scores"].items():
+                self.block_learner.factor_block_scores[factor_key] = self._decode_factor_scores(
+                    filepath, factor_key, b64_data, score_dtype, score_shape
+                )
+
+            self.block_learner.factor_usage_count = bl["factor_usage_count"]
+            activation_dtype = np.dtype(bl.get("block_activation_count_dtype", "int64"))
+            activation_shape = tuple(bl.get("block_activation_count_shape", [self.config.num_blocks]))
+            self.block_learner.block_activation_count = self._decode_block_activation_count(
+                filepath, bl, activation_dtype, activation_shape
+            )
+        except KeyError as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Missing required block_learner field: {e}\n"
+                "The block learner data is incomplete or corrupted."
+            )
+
+    def _decode_factor_scores(
+        self,
+        filepath: "Path",
+        factor_key: str,
+        b64_data: str,
+        dtype: np.dtype,
+        shape: tuple,
+    ) -> np.ndarray:
+        """Decode a base64-encoded factor score array."""
+        try:
+            return _base64_to_numpy(b64_data, dtype, shape).copy()
+        except (ValueError, TypeError) as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Invalid base64-encoded factor block scores for '{factor_key}': {e}\n"
+                "The numpy array data is corrupted or has invalid format."
+            )
+
+    def _decode_block_activation_count(
+        self,
+        filepath: "Path",
+        block_learner_state: dict,
+        dtype: np.dtype,
+        shape: tuple,
+    ) -> np.ndarray:
+        """Decode the block activation count array."""
+        try:
+            return _base64_to_numpy(
+                block_learner_state["block_activation_count"], dtype, shape
+            ).copy()
+        except (ValueError, TypeError) as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Invalid base64-encoded block activation count: {e}\n"
+                "The numpy array data is corrupted or has invalid format."
+            )
+
+    def _restore_vectors_state(self, state: dict, filepath: "Path") -> None:
+        """Restore serialized sparse vectors."""
+        try:
+            self.memory_vectors = [
+                self._build_vector_from_state(filepath, vec_idx, vec_data)
+                for vec_idx, vec_data in enumerate(state["vectors"])
+            ]
+        except (TypeError, ValueError) as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Invalid vectors data structure: {e}\n"
+                "The 'vectors' field has invalid format (expected list of vector dictionaries)."
+            )
+
+    def _build_vector_from_state(
+        self,
+        filepath: "Path",
+        vec_idx: int,
+        vec_data: dict,
+    ) -> SparseBlockHDVector:
+        """Reconstruct one SparseBlockHDVector from serialized JSON state."""
+        try:
+            vec = SparseBlockHDVector(
+                block_dim=self.config.block_dim,
+                num_blocks=self.config.num_blocks,
+                active_set=set(vec_data["active_blocks"]),
+                rng=None,
+            )
+            vec.blocks = {
+                int(block_idx_str): self._decode_vector_block(
+                    filepath, vec_idx, block_idx_str, block_info
+                )
+                for block_idx_str, block_info in vec_data["blocks"].items()
+            }
+            return vec
+        except KeyError as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Missing required field in vector {vec_idx}: {e}\n"
+                "Expected fields: active_blocks, blocks. "
+                "The vector data is incomplete or corrupted."
+            )
+
+    def _decode_vector_block(
+        self,
+        filepath: "Path",
+        vec_idx: int,
+        block_idx_str: str,
+        block_info: dict,
+    ) -> np.ndarray:
+        """Decode one serialized vector block."""
+        try:
+            dtype = np.dtype(block_info["dtype"])
+            shape = tuple(block_info["shape"])
+            return _base64_to_numpy(block_info["data"], dtype, shape)
+        except (ValueError, TypeError, KeyError) as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Invalid block data for vector {vec_idx}, block {block_idx_str}: {e}\n"
+                "The numpy array data is corrupted or has invalid format."
+            )
+
+    def _rebuild_block_index(self, filepath: "Path") -> None:
+        """Rebuild the block index from restored vectors."""
+        try:
+            self.block_learner.block_to_memories = {
+                i: set() for i in range(self.config.num_blocks)
+            }
+            self.block_learner.block_activation_count = np.zeros(
+                self.config.num_blocks, dtype=np.int64
+            )
+            for mem_id, vec in enumerate(self.memory_vectors):
+                self.block_learner.index_memory(mem_id, vec.active_blocks)
+        except Exception as e:
+            raise IntegrityError(
+                f"MEMORY FILE CORRUPTED: {filepath}\n"
+                f"Failed to rebuild block index: {e}\n"
+                "The vector data may be corrupted or incompatible with current format."
+            )
+
+    @staticmethod
+    def _is_json_file(filepath: "Path") -> bool:
+        """Return True if *filepath* can be parsed as JSON text."""
+        try:
+            with open(filepath, 'r') as f:
+                json.load(f)
+            return True
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return False
+
+    @staticmethod
+    def _warn_legacy_pickle(filepath: "Path") -> None:
+        """Emit the legacy pickle deprecation warning."""
+        import warnings
+        warnings.warn(
+            f"\n{'='*70}\n"
+            f"DEPRECATION WARNING: Loading legacy pickle format from {filepath}\n"
+            f"{'='*70}\n"
+            f"Pickle deserialization is deprecated and will be removed in a future version.\n"
+            f"Pickle files can execute arbitrary code and pose a security risk.\n"
+            f"\n"
+            f"ACTION REQUIRED: Re-save this file to migrate to the new JSON format:\n"
+            f"  1. Load the file (this will show this warning)\n"
+            f"  2. Call save() to save in the new secure JSON format\n"
+            f"  3. Future loads will use the secure JSON format automatically\n"
+            f"\n"
+            f"For more information on this security fix, see:\n"
+            f"  nima_core/cognition/sparse_block_memory.py (MIGRATION GUIDE)\n"
+            f"{'='*70}\n",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+
+    @staticmethod
+    def _verify_legacy_pickle_integrity(filepath: "Path") -> None:
+        """Best-effort SHA-256 verification for legacy pickle files."""
+        hash_path = filepath.with_suffix(filepath.suffix + '.sha256')
+        if not hash_path.exists():
+            print(f"⚠️  Warning: No integrity hash found for {filepath}")
+            return
+        try:
+            with open(hash_path, 'r') as f:
+                hash_data = json.load(f)
+            expected_hash = hash_data.get('hash')
+            if not expected_hash:
+                return
+            with open(filepath, 'rb') as f:
+                actual_hash = hashlib.sha256(f.read()).hexdigest()
+            if actual_hash != expected_hash:
+                raise IntegrityError(
+                    f"Memory file integrity check FAILED for {filepath}!\n"
+                    f"Expected: {expected_hash}\n"
+                    f"Actual:   {actual_hash}\n"
+                    "This could indicate file corruption or tampering."
+                )
+            print(f"✅ Integrity verified for {filepath}")
+        except (json.JSONDecodeError, KeyError) as e:
+            print(f"⚠️  Warning: Could not verify integrity: {e}")
+
+    def _restore_legacy_pickle_state(self, state: dict) -> None:
+        """Restore legacy pickle state into the in-memory structures."""
+        self.config = SparseBlockConfig(**state["config"])
+        self.memory_metadata = state["metadata"]
+        self.memory_factors = state["factors"]
+        self.stats = state["stats"]
+
+        if "block_learner" in state:
+            bl = state["block_learner"]
+            self.block_learner.factor_block_scores = {
+                k: np.array(v) for k, v in bl["factor_block_scores"].items()
+            }
+            self.block_learner.factor_usage_count = bl["factor_usage_count"]
+            self.block_learner.block_activation_count = np.array(bl["block_activation_count"])
+
+        self.memory_vectors = []
+        for vec_data in state["vectors"]:
+            vec = SparseBlockHDVector(
+                block_dim=self.config.block_dim,
+                num_blocks=self.config.num_blocks,
+                active_set=set(vec_data["active_blocks"]),
+                rng=None,
+            )
+            vec.blocks = {
+                int(k): np.frombuffer(v, dtype=np.float64).reshape(self.config.block_dim)
+                for k, v in vec_data["blocks"].items()
+            }
+            self.memory_vectors.append(vec)
+
+        self._rebuild_block_index(Path("<legacy-pickle>"))
 
     def safe_load(self, filepath: str, verify: bool = True):
         """
@@ -1181,217 +1550,15 @@ class SparseBlockMemory:
         if not filepath.exists():
             raise FileNotFoundError(f"Memory file not found: {filepath}")
 
-        # Verify integrity if hash file exists
         if verify:
-            hash_path = filepath.with_suffix('.json.sha256')
-            if hash_path.exists():
-                try:
-                    with open(hash_path, 'r') as f:
-                        hash_data = json.load(f)
+            self._verify_file_integrity(filepath)
 
-                    # Verify HMAC signature first (stronger security)
-                    expected_hmac = hash_data.get('hmac_signature')
-                    if expected_hmac:
-                        # HMAC verification - prevents tampering with both data and hash files
-                        if not _verify_hmac_signature(filepath, expected_hmac):
-                            raise IntegrityError(
-                                f"HMAC SIGNATURE VERIFICATION FAILED: {filepath}\n"
-                                "File may be tampered. HMAC prevents attackers from modifying "
-                                "both the data file and hash sidecar together. Refusing to load."
-                            )
-                    else:
-                        # No HMAC signature - legacy file, fall back to hash-only verification
-                        import warnings
-                        warnings.warn(
-                            f"File {filepath} has no HMAC signature - using legacy hash-only verification. "
-                            "For better security, re-save the file to add HMAC protection.",
-                            UserWarning
-                        )
-
-                    # Also verify SHA256 hash (defense in depth)
-                    expected_hash = hash_data.get('hash')
-                    if expected_hash:
-                        actual_hash = _compute_file_hash(filepath)
-
-                        if actual_hash != expected_hash:
-                            raise IntegrityError(
-                                f"MEMORY INTEGRITY FAILED: {filepath}\n"
-                                f"Expected hash: {expected_hash}\n"
-                                f"Actual hash:   {actual_hash}\n"
-                                "File may be corrupted or tampered. Refusing to load."
-                            )
-                except json.JSONDecodeError as e:
-                    # Hash file corrupt - this is a serious issue
-                    raise IntegrityError(
-                        f"INTEGRITY HASH FILE CORRUPTED: {hash_path}\n"
-                        f"Error: {e}\n"
-                        "The integrity verification file is corrupted and cannot be read. "
-                        "This may indicate tampering or file system corruption. Refusing to load."
-                    )
-                except (KeyError, ValueError) as e:
-                    # Hash file has invalid structure
-                    raise IntegrityError(
-                        f"INTEGRITY HASH FILE INVALID: {hash_path}\n"
-                        f"Error: {e}\n"
-                        "The integrity verification file has invalid structure. "
-                        "Expected fields: hash, hmac_signature, algorithm. Refusing to load."
-                    )
-            else:
-                # No hash file exists - legacy file, log warning
-                if verify:
-                    import warnings
-                    warnings.warn(
-                        f"No integrity hash file found for {filepath}. "
-                        "Loading without verification (legacy file). "
-                        "For security, re-save the file to add integrity protection.",
-                        UserWarning
-                    )
-
-        # Load JSON data with comprehensive error handling
-        try:
-            with open(filepath, 'r') as f:
-                state = json.load(f)
-        except json.JSONDecodeError as e:
-            raise IntegrityError(
-                f"MEMORY FILE CORRUPTED: {filepath}\n"
-                f"JSON parsing error at line {e.lineno}, column {e.colno}: {e.msg}\n"
-                "The memory file is corrupted and cannot be parsed as JSON. "
-                "This may indicate file corruption, incomplete write, or tampering. "
-                "You may need to restore from a backup."
-            )
-        except UnicodeDecodeError as e:
-            raise IntegrityError(
-                f"MEMORY FILE CORRUPTED: {filepath}\n"
-                f"Unicode decoding error: {e}\n"
-                "The memory file contains invalid UTF-8 encoding. "
-                "This may indicate file corruption or a binary file being read as text. "
-                "If this is a pickle file, use load() instead of safe_load()."
-            )
-
-        # Restore config with error handling
-        try:
-            self.config = SparseBlockConfig(**state["config"])
-        except (KeyError, TypeError, ValueError) as e:
-            raise IntegrityError(
-                f"MEMORY FILE CORRUPTED: {filepath}\n"
-                f"Invalid or missing 'config' field: {e}\n"
-                "The memory file has invalid configuration data. "
-                "This may indicate file corruption or incompatible format version."
-            )
-
-        # Restore metadata, factors, stats with error handling
-        try:
-            self.memory_metadata = state["metadata"]
-            self.memory_factors = state["factors"]
-            self.stats = state["stats"]
-        except KeyError as e:
-            raise IntegrityError(
-                f"MEMORY FILE CORRUPTED: {filepath}\n"
-                f"Missing required field: {e}\n"
-                "The memory file is missing required fields (metadata, factors, or stats). "
-                "This may indicate file corruption or incomplete save."
-            )
-
-        # Restore block learner with comprehensive error handling
-        if "block_learner" in state:
-            try:
-                bl = state["block_learner"]
-
-                # Restore factor block scores (base64-encoded numpy arrays)
-                self.block_learner.factor_block_scores = {}
-                dtype = np.dtype(bl.get("factor_block_scores_dtype", "float64"))
-                shape = tuple(bl.get("factor_block_scores_shape", [self.config.num_blocks]))
-
-                for factor_key, b64_data in bl["factor_block_scores"].items():
-                    try:
-                        self.block_learner.factor_block_scores[factor_key] = _base64_to_numpy(
-                            b64_data, dtype, shape
-                        ).copy()  # Make writable
-                    except (ValueError, TypeError) as e:
-                        raise IntegrityError(
-                            f"MEMORY FILE CORRUPTED: {filepath}\n"
-                            f"Invalid base64-encoded factor block scores for '{factor_key}': {e}\n"
-                            "The numpy array data is corrupted or has invalid format."
-                        )
-
-                # Restore usage counts
-                self.block_learner.factor_usage_count = bl["factor_usage_count"]
-
-                # Restore block activation count
-                dtype = np.dtype(bl.get("block_activation_count_dtype", "int64"))
-                shape = tuple(bl.get("block_activation_count_shape", [self.config.num_blocks]))
-                try:
-                    self.block_learner.block_activation_count = _base64_to_numpy(
-                        bl["block_activation_count"], dtype, shape
-                    ).copy()  # Make writable
-                except (ValueError, TypeError) as e:
-                    raise IntegrityError(
-                        f"MEMORY FILE CORRUPTED: {filepath}\n"
-                        f"Invalid base64-encoded block activation count: {e}\n"
-                        "The numpy array data is corrupted or has invalid format."
-                    )
-            except KeyError as e:
-                raise IntegrityError(
-                    f"MEMORY FILE CORRUPTED: {filepath}\n"
-                    f"Missing required block_learner field: {e}\n"
-                    "The block learner data is incomplete or corrupted."
-                )
-
-        # Restore vectors with comprehensive error handling
-        try:
-            self.memory_vectors = []
-            for vec_idx, vec_data in enumerate(state["vectors"]):
-                try:
-                    # Reconstruct SparseBlockHDVector
-                    vec = SparseBlockHDVector(
-                        block_dim=self.config.block_dim,
-                        num_blocks=self.config.num_blocks,
-                        active_set=set(vec_data["active_blocks"]),
-                        rng=None
-                    )
-
-                    # Restore block data (base64-encoded numpy arrays)
-                    vec.blocks = {}
-                    for block_idx_str, block_info in vec_data["blocks"].items():
-                        try:
-                            block_idx = int(block_idx_str)
-                            dtype = np.dtype(block_info["dtype"])
-                            shape = tuple(block_info["shape"])
-                            vec.blocks[block_idx] = _base64_to_numpy(
-                                block_info["data"], dtype, shape
-                            )
-                        except (ValueError, TypeError, KeyError) as e:
-                            raise IntegrityError(
-                                f"MEMORY FILE CORRUPTED: {filepath}\n"
-                                f"Invalid block data for vector {vec_idx}, block {block_idx_str}: {e}\n"
-                                "The numpy array data is corrupted or has invalid format."
-                            )
-
-                    self.memory_vectors.append(vec)
-                except KeyError as e:
-                    raise IntegrityError(
-                        f"MEMORY FILE CORRUPTED: {filepath}\n"
-                        f"Missing required field in vector {vec_idx}: {e}\n"
-                        "Expected fields: active_blocks, blocks. "
-                        "The vector data is incomplete or corrupted."
-                    )
-        except (TypeError, ValueError) as e:
-            raise IntegrityError(
-                f"MEMORY FILE CORRUPTED: {filepath}\n"
-                f"Invalid vectors data structure: {e}\n"
-                "The 'vectors' field has invalid format (expected list of vector dictionaries)."
-            )
-
-        # Rebuild block index with error handling
-        try:
-            for mem_id, vec in enumerate(self.memory_vectors):
-                self.block_learner.index_memory(mem_id, vec.active_blocks)
-        except Exception as e:
-            raise IntegrityError(
-                f"MEMORY FILE CORRUPTED: {filepath}\n"
-                f"Failed to rebuild block index: {e}\n"
-                "The vector data may be corrupted or incompatible with current format."
-            )
+        state = self._load_json_state(filepath)
+        self._restore_config(state, filepath)
+        self._restore_state_metadata(state, filepath)
+        self._restore_block_learner_state(state, filepath)
+        self._restore_vectors_state(state, filepath)
+        self._rebuild_block_index(filepath)
 
         print(f"💾 Safely loaded {len(self.memory_vectors)} memories from {filepath}")
 
@@ -1415,105 +1582,20 @@ class SparseBlockMemory:
         if not filepath.exists():
             raise FileNotFoundError(f"Memory file not found: {filepath}")
 
-        # Try to detect format by attempting to parse as JSON
-        try:
-            with open(filepath, 'r') as f:
-                json.load(f)
-            # Successfully parsed as JSON - use safe_load()
+        if self._is_json_file(filepath):
             self.safe_load(str(filepath), verify=verify_integrity)
             return
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            # Not JSON - fall back to pickle with deprecation warning
-            pass
 
-        # Legacy pickle format - show deprecation warning
-        import warnings
         import pickle
-
-        warnings.warn(
-            f"\n{'='*70}\n"
-            f"DEPRECATION WARNING: Loading legacy pickle format from {filepath}\n"
-            f"{'='*70}\n"
-            f"Pickle deserialization is deprecated and will be removed in a future version.\n"
-            f"Pickle files can execute arbitrary code and pose a security risk.\n"
-            f"\n"
-            f"ACTION REQUIRED: Re-save this file to migrate to the new JSON format:\n"
-            f"  1. Load the file (this will show this warning)\n"
-            f"  2. Call save() to save in the new secure JSON format\n"
-            f"  3. Future loads will use the secure JSON format automatically\n"
-            f"\n"
-            f"For more information on this security fix, see:\n"
-            f"  nima_core/cognition/sparse_block_memory.py (MIGRATION GUIDE)\n"
-            f"{'='*70}\n",
-            DeprecationWarning,
-            stacklevel=2
-        )
-
-        # SECURITY: Verify integrity before loading
+        self._warn_legacy_pickle(filepath)
         if verify_integrity:
-            hash_path = filepath.with_suffix(filepath.suffix + '.sha256')
-            if hash_path.exists():
-                try:
-                    with open(hash_path, 'r') as f:
-                        hash_data = json.load(f)
-                    expected_hash = hash_data.get('hash')
-
-                    if expected_hash:
-                        with open(filepath, 'rb') as f:
-                            actual_hash = hashlib.sha256(f.read()).hexdigest()
-
-                        if actual_hash != expected_hash:
-                            raise IntegrityError(
-                                f"Memory file integrity check FAILED for {filepath}!\n"
-                                f"Expected: {expected_hash}\n"
-                                f"Actual:   {actual_hash}\n"
-                                "This could indicate file corruption or tampering."
-                            )
-                        print(f"✅ Integrity verified for {filepath}")
-                except (json.JSONDecodeError, KeyError) as e:
-                    print(f"⚠️  Warning: Could not verify integrity: {e}")
-            else:
-                print(f"⚠️  Warning: No integrity hash found for {filepath}")
+            self._verify_legacy_pickle_integrity(filepath)
 
         # Load with pickle (verified above)
         with open(filepath, 'rb') as f:
             state = pickle.load(f)
 
-        # Restore config
-        self.config = SparseBlockConfig(**state["config"])
-
-        # Restore metadata
-        self.memory_metadata = state["metadata"]
-        self.memory_factors = state["factors"]
-        self.stats = state["stats"]
-
-        # Restore block learner
-        if "block_learner" in state:
-            bl = state["block_learner"]
-            self.block_learner.factor_block_scores = {
-                k: np.array(v) for k, v in bl["factor_block_scores"].items()
-            }
-            self.block_learner.factor_usage_count = bl["factor_usage_count"]
-            self.block_learner.block_activation_count = np.array(bl["block_activation_count"])
-
-        # Restore vectors
-        self.memory_vectors = []
-        for vec_data in state["vectors"]:
-            vec = SparseBlockHDVector(
-                block_dim=self.config.block_dim,
-                num_blocks=self.config.num_blocks,
-                active_set=set(vec_data["active_blocks"]),
-                rng=None
-            )
-            vec.blocks = {
-                int(k): np.frombuffer(v, dtype=np.float64).reshape(self.config.block_dim)
-                for k, v in vec_data["blocks"].items()
-            }
-            self.memory_vectors.append(vec)
-
-        # Rebuild block index
-        for mem_id, vec in enumerate(self.memory_vectors):
-            self.block_learner.index_memory(mem_id, vec.active_blocks)
+        self._restore_legacy_pickle_state(state)
 
         print(f"💾 Loaded {len(self.memory_vectors)} memories from {filepath} (legacy pickle format)")
     

@@ -359,6 +359,79 @@ class GlobalWorkspace:
     def add_agent(self, agent: Agent):
         """Register an agent to the workspace."""
         self.agents.append(agent)
+
+    def _collect_hypotheses(self) -> List[Tuple[Agent, HDVector]]:
+        """Collect valid hypotheses from registered agents."""
+        hypotheses: List[Tuple[Agent, HDVector]] = []
+        for agent in self.agents:
+            try:
+                hypothesis = agent.propose(self)
+            except Exception:
+                continue
+            if hypothesis is not None:
+                hypotheses.append((agent, hypothesis))
+        return hypotheses
+
+    def _select_winner(
+        self,
+        hypotheses: List[Tuple[Agent, HDVector]],
+    ) -> Tuple[Agent, HDVector, float]:
+        """Return the winning hypothesis and its unmodulated surprise score."""
+        modulation = self.affective_core.get_modulation_factors() if self.affective_core else {}
+        best_agent, best_hyp = max(
+            hypotheses,
+            key=lambda item: self._free_energy(item[1], modulation),
+        )
+        return best_agent, best_hyp, self._free_energy(best_hyp, {})
+
+    def _create_broadcast_entry(
+        self,
+        best_agent: Agent,
+        best_hyp: HDVector,
+        surprise: float,
+    ) -> WorkspaceEntry:
+        """Create and bind the final broadcast workspace entry."""
+        affect_vector = (
+            self.affective_core.get_affect_vector()
+            if self.affective_core is not None
+            else None
+        )
+        broadcast = best_hyp
+        if affect_vector is not None:
+            broadcast = HDVector.bind(broadcast, affect_vector)
+        broadcast = HDVector.bind(broadcast, self.GLOBAL_MARKER)
+        return WorkspaceEntry(
+            bound=broadcast,
+            source_agent=best_agent.name,
+            surprise_score=surprise,
+            affect_vector=affect_vector,
+        )
+
+    def _publish_entry(self, entry: WorkspaceEntry) -> None:
+        """Append the broadcast entry to the workspace and notify agents."""
+        self.buffer.append(entry)
+        if len(self.buffer) > self.capacity:
+            self.buffer.pop(0)
+        self.history.append(entry)
+        self.total_broadcasts += 1
+        for agent in self.agents:
+            agent.receive_broadcast(entry)
+
+    @staticmethod
+    def _matches_time_window(
+        entry: WorkspaceEntry,
+        time_window: Optional[Tuple[float, float]],
+    ) -> bool:
+        """Return True when *entry* falls within the requested time window."""
+        if time_window is None:
+            return True
+        start_time, end_time = time_window
+        return start_time <= entry.timestamp <= end_time
+
+    @staticmethod
+    def _matches_source(entry: WorkspaceEntry, source_agent: Optional[str]) -> bool:
+        """Return True when *entry* matches the requested agent filter."""
+        return source_agent is None or entry.source_agent == source_agent
     
     def step(self) -> Optional[WorkspaceEntry]:
         """
@@ -371,64 +444,14 @@ class GlobalWorkspace:
             The broadcasted WorkspaceEntry, or None if no hypotheses
         """
         self.cycle_count += 1
-        
-        # Collect hypotheses
-        hypotheses = []
-        for agent in self.agents:
-            try:
-                hyp = agent.propose(self)
-                if hyp is not None:
-                    hypotheses.append((agent, hyp))
-            except Exception:
-                # Agent failed to propose - skip
-                continue
-        
+
+        hypotheses = self._collect_hypotheses()
         if not hypotheses:
             return None
-        
-        # Get modulation factors from affective state
-        modulation = self.affective_core.get_modulation_factors() if self.affective_core else {}
-        
-        # Competition: maximize modulated free energy (surprise)
-        best_agent, best_hyp = max(
-            hypotheses,
-            key=lambda x: self._free_energy(x[1], modulation)
-        )
-        
-        # Compute actual surprise score
-        surprise = self._free_energy(best_hyp, {})
-        
-        # Create workspace entry
-        entry = WorkspaceEntry(
-            bound=best_hyp,
-            source_agent=best_agent.name,
-            surprise_score=surprise,
-            affect_vector=self.affective_core.get_affect_vector() if self.affective_core else None
-        )
-        
-        # --- Broadcast ---
-        # Bind hypothesis with affect and global marker
-        broadcast = best_hyp
-        if entry.affect_vector is not None:
-            broadcast = HDVector.bind(broadcast, entry.affect_vector)
-        broadcast = HDVector.bind(broadcast, self.GLOBAL_MARKER)
-        
-        # Update entry with final broadcast vector
-        entry.bound = broadcast
-        
-        # Add to workspace buffer (FIFO)
-        self.buffer.append(entry)
-        if len(self.buffer) > self.capacity:
-            self.buffer.pop(0)
-        
-        # Add to history
-        self.history.append(entry)
-        self.total_broadcasts += 1
-        
-        # Send to all agents
-        for agent in self.agents:
-            agent.receive_broadcast(entry)
-        
+
+        best_agent, best_hyp, surprise = self._select_winner(hypotheses)
+        entry = self._create_broadcast_entry(best_agent, best_hyp, surprise)
+        self._publish_entry(entry)
         return entry
     
     def _free_energy(self, hypothesis: HDVector, modulation: Dict[str, float]) -> float:
@@ -462,17 +485,16 @@ class GlobalWorkspace:
         
         return surprise
     
-    def query_history(self, 
-                      content_query: Optional[str] = None,
+    def query_history(self,
                       affect_filter: Optional[int] = None,
                       time_window: Optional[Tuple[float, float]] = None,
                       source_agent: Optional[str] = None,
-                      top_k: int = 5) -> List[Tuple[WorkspaceEntry, float]]:
+                      top_k: int = 5,
+                      content_query: Optional[str] = None) -> List[Tuple[WorkspaceEntry, float]]:
         """
         Query broadcast history for metacognitive access.
         
         Args:
-            content_query: Text to search for (semantic similarity)
             affect_filter: Only return entries with this affect mask
             time_window: (start_time, end_time) tuple
             source_agent: Filter by originating agent name
@@ -481,35 +503,21 @@ class GlobalWorkspace:
         Returns:
             List of (entry, score) tuples sorted by relevance
         """
+        del content_query  # Reserved for semantic search once text encoding is wired in.
         results = []
-        
+
         for entry in self.history:
-            score = 0.0
-            
-            # Time filter
-            if time_window:
-                if not (time_window[0] <= entry.timestamp <= time_window[1]):
-                    continue
-            
-            # Source filter
-            if source_agent and entry.source_agent != source_agent:
+            if not self._matches_time_window(entry, time_window):
                 continue
-            
-            # Affect filter
-            if affect_filter is not None and entry.affect_vector:
-                # This would need proper affect decoding
-                pass
-            
-            # Content similarity (if query provided)
-            if content_query and self.resonator:
-                # Would need text encoding for comparison
-                score = 1.0  # Placeholder
-            else:
-                score = 1.0
-            
-            if score > 0:
-                results.append((entry, score))
-        
+            if not self._matches_source(entry, source_agent):
+                continue
+            # Content similarity: returns a uniform score of 1.0 for all
+            # entries that pass the structural filters. Semantic ranking via
+            # self.resonator would require text encoding and is not yet wired in;
+            # callers relying on ordering should use the time_window / source_agent
+            # filters to narrow results before inspecting the returned entries.
+            results.append((entry, 1.0))
+
         # Sort by score and return top_k
         results.sort(key=lambda x: x[1], reverse=True)
         return results[:top_k]

@@ -43,27 +43,90 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+# ── Constants ─────────────────────────────────────────────────────────────────
+APPLICATION_JSON = "application/json"
+
 # ── Auto-load .env on import ─────────────────────────────────────────────────
+
+def _parse_env_line(line: str):
+    """Parse a single .env line; return (key, value) or None if invalid/comment."""
+    line = line.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        return None
+    key, val = line.split("=", 1)
+    val = val.strip()
+    # Strip surrounding quotes if present
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1]
+    return key, val
+
 
 def load_nima_env():
     """Load ~/.nima/.env into os.environ (force override)."""
     env_path = Path.home() / ".nima" / ".env"
     if env_path.exists():
         with open(env_path) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    key, val = line.split("=", 1)
-                    val = val.strip()
-                    # Strip surrounding quotes if present
-                    if len(val) >= 2:
-                        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-                            val = val[1:-1]
-                    os.environ[key] = val  # Force override
+            for raw in f:
+                parsed = _parse_env_line(raw)
+                if parsed:
+                    os.environ[parsed[0]] = parsed[1]  # Force override
 
 load_nima_env()
 
 # ── Provider Detection ────────────────────────────────────────────────────────
+
+def _openai_compatible_config(base_url: str, key: str, model: str) -> Dict[str, Any]:
+    """Build config dict for an OpenAI-compatible endpoint."""
+    base = base_url.rstrip("/")
+    return {
+        "provider": "openai-compatible",
+        "base_url": base,
+        "model": model,
+        "key": key,
+        "headers": {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": APPLICATION_JSON,
+        },
+        "endpoint": f"{base}/chat/completions",
+        "response_path": ["choices", 0, "message", "content"],
+    }
+
+
+def _anthropic_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
+    """Build config dict for an Anthropic endpoint."""
+    base = base_url.rstrip("/")
+    endpoint = (base + "/messages") if "/v1" in base else (base + "/v1/messages")
+    return {
+        "provider": "anthropic",
+        "base_url": base_url,
+        "model": model,
+        "key": key,
+        "headers": {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "content-type": APPLICATION_JSON,
+        },
+        "endpoint": endpoint,
+        "response_path": ["content", 0, "text"],
+    }
+
+
+def _openai_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
+    """Build config dict for the OpenAI direct endpoint."""
+    base = base_url.rstrip("/")
+    return {
+        "provider": "openai",
+        "base_url": base_url,
+        "model": model,
+        "key": key,
+        "headers": {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": APPLICATION_JSON,
+        },
+        "endpoint": f"{base}/chat/completions",
+        "response_path": ["choices", 0, "message", "content"],
+    }
+
 
 def get_llm_config(model_override: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
@@ -76,61 +139,21 @@ def get_llm_config(model_override: Optional[str] = None) -> Optional[Dict[str, A
 
     # 1. OpenAI-compatible (Ollama Cloud, vLLM, LiteLLM, etc.)
     if llm_base and llm_key:
-        return {
-            "provider": "openai-compatible",
-            "base_url": llm_base.rstrip("/"),
-            "model": llm_model,
-            "key": llm_key,
-            "headers": {
-                "Authorization": f"Bearer {llm_key}",
-                "Content-Type": "application/json",
-            },
-            "endpoint": f"{llm_base.rstrip('/')}/chat/completions",
-            "response_path": ["choices", 0, "message", "content"],
-        }
+        return _openai_compatible_config(llm_base, llm_key, llm_model)
 
     # 2. Anthropic (direct or proxy like Z.AI)
     anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
     if anthropic_key:
         anthropic_base = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
-        # Build the messages endpoint URL
-        if "/v1" in anthropic_base:
-            endpoint = anthropic_base.rstrip("/") + "/messages"
-        else:
-            endpoint = anthropic_base.rstrip("/") + "/v1/messages"
-        
         anthropic_model = model_override or os.environ.get("NIMA_DISTILL_MODEL", "claude-haiku-4-5")
-        return {
-            "provider": "anthropic",
-            "base_url": anthropic_base,
-            "model": anthropic_model,
-            "key": anthropic_key,
-            "headers": {
-                "x-api-key": anthropic_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            "endpoint": endpoint,
-            "response_path": ["content", 0, "text"],
-        }
+        return _anthropic_config(anthropic_key, anthropic_base, anthropic_model)
 
     # 3. OpenAI direct
     openai_key = os.environ.get("OPENAI_API_KEY", "")
     if openai_key:
         openai_base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
         openai_model = model_override or os.environ.get("NIMA_LLM_MODEL", "gpt-4o-mini")
-        return {
-            "provider": "openai",
-            "base_url": openai_base,
-            "model": openai_model,
-            "key": openai_key,
-            "headers": {
-                "Authorization": f"Bearer {openai_key}",
-                "Content-Type": "application/json",
-            },
-            "endpoint": f"{openai_base.rstrip('/')}/chat/completions",
-            "response_path": ["choices", 0, "message", "content"],
-        }
+        return _openai_config(openai_key, openai_base, openai_model)
 
     return None
 

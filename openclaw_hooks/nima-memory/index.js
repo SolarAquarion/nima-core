@@ -27,6 +27,8 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
 
+const DEBUG_RECALL = process.env.NIMA_DEBUG_RECALL === '1';
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // INLINED: shared/error-handling.js + utils/async-python.js
 // Self-contained — no cross-directory imports needed.
@@ -300,7 +302,7 @@ function sanitizePathComponent(name, maxLength = 100) {
   // Collapse multiple underscores
   name = name.replace(/_+/g, "_");
   // Remove leading/trailing underscores
-  name = name.replace(/^_+|_+$/g, "");
+  name = name.replace(/(?:^_+)|(?:_+$)/g, "");
   // Ensure non-empty
   if (!name) name = "default";
   // Truncate if too long
@@ -786,19 +788,12 @@ function isLowQualityMemory(input, output, contemplation) {
 // =============================================================================
 
 /**
- * Extract the three layers from the messages snapshot.
- * Returns { input, contemplation, output }
+ * Walk messages backwards to find the last user→assistant pair.
+ * Returns { lastUserMsg, lastAssistantMsg } (either may be null).
  */
-function extractLayers(messages, ctx) {
-  if (!messages || !Array.isArray(messages) || messages.length === 0) {
-    return null;
-  }
-
-  // Find the last user message (INPUT)
+function findLastMessagePair(messages) {
   let lastUserMsg = null;
   let lastAssistantMsg = null;
-
-  // Walk backwards to find the last user→assistant pair
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     // Handle both nested (msg.message.role) and flat (msg.role) structures
@@ -811,71 +806,80 @@ function extractLayers(messages, ctx) {
       break;
     }
   }
+  return { lastUserMsg, lastAssistantMsg };
+}
 
-  if (!lastAssistantMsg) return null;
+/**
+ * Extract sender identity from channel message prefix in text.
+ * Returns the sender name, or null if no prefix is found.
+ */
+function extractSenderFromText(inputText) {
+  const senderMatch = inputText.match(/\[(?:Telegram|Discord|Signal|SMS|Slack|Matrix|WhatsApp|iMessage|Email)\s+(.+?)\s+(?:id|ID|Id):/);
+  return senderMatch ? senderMatch[1] : null;
+}
 
-  // Extract input text
+/**
+ * Extract sender identity from context metadata fields.
+ * Returns the first matching field value, or null if none are set.
+ */
+function extractSenderFromCtx(ctx) {
+  if (!ctx) return null;
+  if (process.env.DEBUG_NIMA) {
+    console.error('[nima-memory] DEBUG ctx keys:', Object.keys(ctx));
+  }
+  return ctx.userName
+    || ctx.userDisplayName
+    || ctx.userId
+    || ctx.senderId
+    || ctx.from
+    || ctx.accountId
+    || (ctx.conversationId ? "user" : null); // last resort
+}
+
+/**
+ * Resolve the sender identity from message text and context fields.
+ * Extracted to reduce cognitive complexity of extractLayers.
+ */
+function resolveSenderIdentity(inputText, ctx, config) {
+  const fromText = extractSenderFromText(inputText);
+  if (fromText) return fromText;
+
+  const fromCtx = extractSenderFromCtx(ctx);
+  if (fromCtx) return fromCtx;
+
+  // HEURISTIC: If still unknown/generic in main session, use configured identity
+  // Handles timestamp-prefixed messages (no channel prefix) and TUI/webchat
+  const isMainSession = ctx?.sessionKey === "agent:main:main" || String(ctx?.conversationId ?? "").includes("main");
+  if (isMainSession) return config?.identity_name || "user";
+
+  return "unknown";
+}
+
+/**
+ * Extract input text and who from a user message node.
+ * Returns { text, who }.
+ */
+function extractInputLayer(userMsg, ctx, config) {
+  const content = userMsg.content;
   let inputText = "";
-  let inputWho = "unknown";
-  if (lastUserMsg) {
-    const content = lastUserMsg.content;
-    if (typeof content === "string") {
-      inputText = content;
-    } else if (Array.isArray(content)) {
-      inputText = content
-        .filter((c) => c.type === "text")
-        .map((c) => c.text)
-        .join("\n");
-    }
-    // Try to extract sender from message format (expanded channel support)
-    const senderMatch = inputText.match(/\[(?:Telegram|Discord|Signal|SMS|Slack|Matrix|WhatsApp|iMessage|Email)\s+(.+?)\s+(?:id|ID|Id):/);
-    if (senderMatch) {
-      inputWho = senderMatch[1];
-    } else if (ctx) {
-      // Debug: Log ctx fields to understand what's available
-      if (process.env.DEBUG_NIMA) {
-        console.error('[nima-memory] DEBUG ctx keys:', Object.keys(ctx));
-      }
-      // Fallback: Use context metadata for webchat and other channels
-      // Check common field names for user identity
-      if (ctx.userName) {
-        inputWho = ctx.userName;
-      } else if (ctx.userDisplayName) {
-        inputWho = ctx.userDisplayName;
-      } else if (ctx.userId) {
-        inputWho = ctx.userId;
-      } else if (ctx.senderId) {
-        inputWho = ctx.senderId;
-      } else if (ctx.from) {
-        inputWho = ctx.from;
-      } else if (ctx.accountId) {
-        inputWho = ctx.accountId;
-      } else if (ctx.conversationId) {
-        // Last resort: Use conversationId as part of attribution
-        inputWho = "user";
-      }
-    }
-    
-    // HEURISTIC: If still "unknown" or generic "user"/"User" and in main session, default to owner
-    // This handles messages with timestamp prefixes (no channel prefix) in direct chats
-    // Also handles TUI/webchat where sender info may not be properly passed
-    const isGenericUser = inputWho === "unknown" || String(inputWho).toLowerCase() === "user";
-    const isMainSession = ctx?.sessionKey === "agent:main:main" || String(ctx?.conversationId ?? "").includes("main");
-    const isDavidUser = String(ctx?.userId ?? "") === "5556407150" || String(ctx?.from ?? "").includes("5556407150") || ctx?.accountId === "default";
-    
-    if ((isGenericUser && isMainSession) || isDavidUser) {
-      inputWho = "David Dorta";
-    }
-
-    // Clean injected context blocks (NIMA RECALL, AFFECT STATE) to prevent feedback loops
-    inputText = cleanInputText(inputText);
+  if (typeof content === "string") {
+    inputText = content;
+  } else if (Array.isArray(content)) {
+    inputText = content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
   }
 
-  // Extract thinking (CONTEMPLATION) and response (OUTPUT)
+  const who = resolveSenderIdentity(inputText, ctx, config);
+  return { text: cleanInputText(inputText), who };
+}
+
+/**
+ * Extract thinking (contemplation) and response text from an assistant message node.
+ * Returns { thinkingText, outputText }.
+ */
+function extractOutputLayer(assistantMsg) {
   let thinkingText = "";
   let outputText = "";
-  const content = lastAssistantMsg.content;
-  
+  const content = assistantMsg.content;
   if (typeof content === "string") {
     outputText = content;
   } else if (Array.isArray(content)) {
@@ -887,17 +891,31 @@ function extractLayers(messages, ctx) {
       }
     }
   }
+  // Filter heartbeat noise — repetitive system mechanics aren't meaningful experiences
+  if (isHeartbeatNoise(thinkingText)) thinkingText = "";
+  return { thinkingText: thinkingText.trim(), outputText: outputText.trim() };
+}
 
-  // Filter out heartbeat noise from contemplation
-  // These are repetitive system mechanics, not meaningful experiences
-  if (isHeartbeatNoise(thinkingText)) {
-    thinkingText = "";  // Don't store heartbeat mechanics as contemplation
-  }
+/**
+ * Extract the three layers from the messages snapshot.
+ * Returns { input, contemplation, output }
+ */
+function extractLayers(messages, ctx, config) {
+  if (!messages || !Array.isArray(messages) || messages.length === 0) return null;
+
+  const { lastUserMsg, lastAssistantMsg } = findLastMessagePair(messages);
+  if (!lastAssistantMsg) return null;
+
+  const input = lastUserMsg
+    ? extractInputLayer(lastUserMsg, ctx, config)
+    : { text: "", who: "unknown" };
+
+  const { thinkingText, outputText } = extractOutputLayer(lastAssistantMsg);
 
   return {
-    input: { text: inputText.trim(), who: inputWho },
-    contemplation: { text: thinkingText.trim() },
-    output: { text: outputText.trim() },
+    input,
+    contemplation: { text: thinkingText },
+    output: { text: outputText },
   };
 }
 
@@ -1467,6 +1485,90 @@ function escapeLikePattern(pattern) {
 // Live recall hook is handled by nima-recall-live extension (disabled here to prevent double injection)
 // import nimaRecallLivePlugin from "./recall-hook.js";
 
+// =============================================================================
+// AGENT_END HOOK HELPERS
+// =============================================================================
+
+/**
+ * Check all skip conditions for the agent_end hook.
+ * Returns a string reason if this event should be skipped, or null to proceed.
+ */
+function shouldSkipCapture(event, ctx, { skipSubagents, skipHeartbeats, captureMetrics }) {
+  if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return "subagent";
+  const agentId = ctx.agentId || ctx.sessionKey?.split(":")?.[1] || "main";
+  if (skipSubagents && agentId !== "main") {
+    captureMetrics.filteredHeartbeat++;
+    return `non-main agent: ${agentId}`;
+  }
+  if (skipHeartbeats && ctx.sessionKey?.includes("heartbeat")) {
+    captureMetrics.filteredHeartbeat++;
+    return "heartbeat";
+  }
+  if (!event.success) {
+    captureMetrics.errors++;
+    return "failed run";
+  }
+  return null;
+}
+
+/**
+ * Validate extracted layers for quality. Mutates layers.contemplation if needed.
+ * Returns true if the memory should be stored, false to skip.
+ */
+function validateLayers(layers, captureMetrics, log) {
+  if (!layers) {
+    captureMetrics.filteredEmpty++;
+    return false;
+  }
+
+  // Normalise empty contemplation
+  if (layers.contemplation && (!layers.contemplation.text || layers.contemplation.text.trim() === "")) {
+    const hasInput = layers.input?.text?.trim()?.length > 5;
+    const hasOutput = layers.output?.text?.trim()?.length > 20;
+    if (!hasInput && !hasOutput) {
+      log.debug?.(`[nima-memory] Skipping turn with empty contemplation and minimal content`);
+      captureMetrics.filteredEmpty++;
+      return false;
+    }
+    layers.contemplation = null;
+  }
+
+  if (!layers.input?.text && !layers.output?.text) {
+    captureMetrics.filteredEmpty++;
+    return false;
+  }
+  if (layers.output.text === "HEARTBEAT_OK" || layers.output.text === "NO_REPLY") {
+    captureMetrics.filteredHeartbeat++;
+    return false;
+  }
+  if (!layers.input.text && !layers.contemplation?.text) {
+    captureMetrics.filteredEmpty++;
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Attempt to store the memory record, logging success/failure.
+ * Returns true if stored, false on error.
+ */
+async function storeMemoryRecord(record, layers, affect, captureMetrics, log) {
+  try {
+    await storeMemory(record);
+    captureMetrics.stored++;
+    const topAffect = affect ? Object.entries(affect).sort((a, b) => b[1] - a[1])[0]?.[0] : "none";
+    log.info?.(`[nima-memory] ✅ Stored turn: ${layers.input?.who || "user"} → thinking → response (affect: ${topAffect})`);
+    return true;
+  } catch (storeErr) {
+    captureMetrics.errors++;
+    log.error?.(`[nima-memory] ❌ Failed to store memory turn: ${storeErr.message}`);
+    if (storeErr.backupFile) {
+      log.info?.(`[nima-memory] 📁 Data preserved in: ${storeErr.backupFile}`);
+    }
+    return false;
+  }
+}
+
 export default function nimaMemoryPlugin(api, config) {
   // ─── Config with defaults ───
   const identityName = config?.identity_name || "agent";
@@ -1555,7 +1657,7 @@ export default function nimaMemoryPlugin(api, config) {
     try {
       // PHASE 4 FIX: Track total processed
       captureMetrics.totalProcessed++;
-      
+
       // CONCURRENCY FIX: Atomic initialization with double-check locking
       try {
         await ensureInitialized();
@@ -1565,55 +1667,16 @@ export default function nimaMemoryPlugin(api, config) {
         return;
       }
 
-      // Skip subagents and heartbeats
-      if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
-      if (skipHeartbeats && ctx.sessionKey?.includes("heartbeat")) {
-        captureMetrics.filteredHeartbeat++;
+      // Check all skip conditions via helper (reduces cognitive complexity)
+      const skipReason = shouldSkipCapture(event, ctx, { skipSubagents, skipHeartbeats, captureMetrics });
+      if (skipReason) {
+        if (skipReason.startsWith("non-main")) log.info?.(`[nima-memory] SKIP: ${skipReason}`);
         return;
       }
 
-      // Skip failed runs
-      if (!event.success) {
-        captureMetrics.errors++;
-        return;
-      }
-
-      // Extract all three layers from messages
-      const layers = extractLayers(event.messages, ctx);
-      if (!layers) {
-        captureMetrics.filteredEmpty++;
-        return;
-      }
-
-      // PHASE 1 FIX: Validate contemplation layer - skip if empty but allow if input/output have content
-      if (layers.contemplation && (!layers.contemplation.text || layers.contemplation.text.trim() === "")) {
-        // Contemplation is empty - check if we still have meaningful input/output
-        const hasInput = layers.input?.text?.trim()?.length > 5;
-        const hasOutput = layers.output?.text?.trim()?.length > 20;
-        if (!hasInput && !hasOutput) {
-          log.debug?.(`[nima-memory] Skipping turn with empty contemplation and minimal content`);
-          captureMetrics.filteredEmpty++;
-          return;
-        }
-        // If we have good input/output, set contemplation to null rather than empty string
-        layers.contemplation = null;
-      }
-
-      // Skip if no meaningful content (heartbeat acks, etc.)
-      if (!layers.input?.text && !layers.output?.text) {
-        captureMetrics.filteredEmpty++;
-        return;
-      }
-      if (layers.output.text === "HEARTBEAT_OK" || layers.output.text === "NO_REPLY") {
-        captureMetrics.filteredHeartbeat++;
-        return;
-      }
-      
-      // Skip if input was purely heartbeat instruction (already filtered by cleanInputText)
-      if (!layers.input.text && !layers.contemplation?.text) {
-        captureMetrics.filteredEmpty++;
-        return;
-      }
+      // Extract + validate all three layers via helpers
+      const layers = extractLayers(event.messages, ctx, config);
+      if (!validateLayers(layers, captureMetrics, log)) return;
 
       // Skip system noise (gateway restarts, doctor hints, JSON system messages)
       if (isLowQualityMemory(layers.input.text, layers.output.text, layers.contemplation?.text || "")) {
@@ -1622,19 +1685,11 @@ export default function nimaMemoryPlugin(api, config) {
         return;
       }
 
-      // Get current affect state
+      // Get current affect state and calculate FE novelty score
       const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
       const affect = readAffectState(conversationId, identityName);
-      
-      // Calculate FE (Free Energy) score for novelty filtering
-      const feScore = calculateFEScoreWithConfig(
-        layers.input,
-        layers.contemplation,
-        layers.output,
-        affect,
-        feConfig
-      );
-      
+      const feScore = calculateFEScoreWithConfig(layers.input, layers.contemplation, layers.output, affect, feConfig);
+
       // Skip monotonous memories (very low FE = repetitive/routine)
       if (feScore < feConfig.minThreshold) {
         log.info?.(`[nima-memory] Skipping low-FE memory (fe=${feScore.toFixed(2)}, threshold=${feConfig.minThreshold})`);
@@ -1642,49 +1697,21 @@ export default function nimaMemoryPlugin(api, config) {
         return;
       }
 
-      // Create memory record
-      const record = createMemoryRecord(
-        layers.input,
-        layers.contemplation,
-        layers.output,
-        affect,
-        {
-          sessionKey: ctx.sessionKey || "",
-          conversationId: conversationId || "",
-          agentId: ctx.agentId || "",
-          durationMs: event.durationMs || 0,
-          feScore: feScore,
-        }
-      );
+      // Create and store memory record via helper
+      const record = createMemoryRecord(layers.input, layers.contemplation, layers.output, affect, {
+        sessionKey: ctx.sessionKey || "",
+        conversationId: conversationId || "",
+        agentId: ctx.agentId || "",
+        durationMs: event.durationMs || 0,
+        feScore,
+      });
 
-      // AUDIT FIX: Store to graph with proper error handling (Issue #1)
-      // storeMemory now throws on failure instead of returning false
-      try {
-        await storeMemory(record);
-        captureMetrics.stored++;
-        const topAffect = affect ? Object.entries(affect).sort((a,b) => b[1]-a[1])[0]?.[0] : 'none';
-        log.info?.(`[nima-memory] ✅ Stored turn: ${layers.input?.who || 'user'} → thinking → response (affect: ${topAffect})`);
-      } catch (storeErr) {
-        // AUDIT FIX: Log but don't crash the hook (Issue #1)
-        // Error is already logged and backed up by storeMemory
-        captureMetrics.errors++;
-        log.error?.(`[nima-memory] ❌ Failed to store memory turn: ${storeErr.message}`);
-        
-        // If there's a backup file, mention it
-        if (storeErr.backupFile) {
-          log.info?.(`[nima-memory] 📁 Data preserved in: ${storeErr.backupFile}`);
-        }
-        
-        // Don't re-throw - this is a background task, failing shouldn't crash the agent
-        // The error has already been logged and data backed up
-      }
+      await storeMemoryRecord(record, layers, affect, captureMetrics, log);
     } catch (err) {
       // AUDIT FIX: Log full context on unexpected errors (Issue #1)
       captureMetrics.errors++;
       log.error?.(`[nima-memory] agent_end error: ${err.message}`);
-      if (err.stack) {
-        log.debug?.(`[nima-memory] Stack: ${err.stack}`);
-      }
+      if (err.stack) log.debug?.(`[nima-memory] Stack: ${err.stack}`);
     }
   });
 

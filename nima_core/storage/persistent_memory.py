@@ -101,21 +101,53 @@ def _save_with_integrity(data: Any, filepath: Path, save_func) -> str:
     return file_hash
 
 
+def _verify_checkpoint_integrity(filepath: Path) -> None:
+    """Verify SHA256 integrity of a checkpoint file. Raises IntegrityError on mismatch."""
+    hash_path = filepath.with_suffix('.pt.sha256')
+    if not hash_path.exists():
+        return  # Legacy file — no hash to verify
+    try:
+        with open(hash_path, 'r') as f:
+            hash_data = json.load(f)
+        expected_hash = hash_data.get('hash')
+        if expected_hash:
+            actual_hash = _compute_file_hash(filepath)
+            if actual_hash != expected_hash:
+                raise IntegrityError(
+                    f"CHECKPOINT INTEGRITY FAILED: {filepath}\n"
+                    f"Expected hash: {expected_hash}\n"
+                    f"Actual hash:   {actual_hash}\n"
+                    "File may be corrupted or tampered. Refusing to load."
+                )
+    except json.JSONDecodeError as e:
+        import warnings
+        warnings.warn(f"Integrity hash file corrupt: {hash_path}: {e}")
+
+
+def _torch_load_safe(filepath: Path, map_location) -> Dict:
+    """Load a torch checkpoint, falling back to weights_only=False for legacy files."""
+    try:
+        return torch.load(filepath, map_location=map_location, weights_only=True)
+    except Exception as e:
+        logger.warning("weights_only=True failed, using weights_only=False: %s", e)
+        return torch.load(filepath, map_location=map_location, weights_only=False)
+
+
 def secure_torch_load(filepath: Path, verify: bool = True, map_location=None) -> Dict:
     """
     Safely load a PyTorch checkpoint with integrity verification.
-    
+
     SECURITY FIX: Verifies file hash before loading to detect tampering.
     Uses weights_only=False for metadata compatibility, but verifies hash first.
-    
+
     Args:
         filepath: Path to .pt file
         verify: If True, verify integrity hash before loading
         map_location: Device mapping for torch.load
-    
+
     Returns:
         Loaded data dictionary
-    
+
     Raises:
         IntegrityError: If integrity verification fails
         FileNotFoundError: If file not found
@@ -123,43 +155,13 @@ def secure_torch_load(filepath: Path, verify: bool = True, map_location=None) ->
     filepath = Path(filepath)
     if not filepath.exists():
         raise FileNotFoundError(f"Checkpoint not found: {filepath}")
-    
-    # Verify integrity if hash file exists
+
     if verify:
-        hash_path = filepath.with_suffix('.pt.sha256')
-        if hash_path.exists():
-            try:
-                with open(hash_path, 'r') as f:
-                    hash_data = json.load(f)
-                expected_hash = hash_data.get('hash')
-                
-                if expected_hash:
-                    actual_hash = _compute_file_hash(filepath)
-                    
-                    if actual_hash != expected_hash:
-                        raise IntegrityError(
-                            f"CHECKPOINT INTEGRITY FAILED: {filepath}\n"
-                            f"Expected hash: {expected_hash}\n"
-                            f"Actual hash:   {actual_hash}\n"
-                            "File may be corrupted or tampered. Refusing to load."
-                        )
-            except json.JSONDecodeError as e:
-                # Hash file corrupt, log warning but continue
-                import warnings
-                warnings.warn(f"Integrity hash file corrupt: {hash_path}: {e}")
-        # If no hash file exists, we still load (legacy files)
-        # but should generate hash on next save
-    
-    # Load with torch
+        _verify_checkpoint_integrity(filepath)
+
     if map_location is None:
         map_location = 'cpu'
-    # SECURITY: weights_only=True prevents RCE via malicious pickle
-    try:
-        return torch.load(filepath, map_location=map_location, weights_only=True)
-    except Exception as e:
-        # Fallback for legacy checkpoints (weights_only requires PyTorch >= 2.4)
-        logger.warning("weights_only=True failed, using weights_only=False: %s", e)
-        return torch.load(filepath, map_location=map_location, weights_only=False)
+    return _torch_load_safe(filepath, map_location)
 
 
 @dataclass

@@ -68,10 +68,8 @@ NOISE_PATTERNS = [
 
 MIN_CONTENT_LENGTH = 15
 
-# Voyage API key - required from environment
+# Voyage API key - loaded lazily (only required when semantic search is used)
 VOYAGE_KEY = os.environ.get("VOYAGE_API_KEY")
-if not VOYAGE_KEY:
-    raise RuntimeError("VOYAGE_API_KEY environment variable required")
 
 # Query cache
 _query_cache: Dict[str, tuple] = {}
@@ -107,13 +105,21 @@ def is_noise(content: str, source: str) -> tuple:
 def embed(text: str) -> Optional[np.ndarray]:
     """
     Get Voyage embedding for text.
-    
+
+    Requires VOYAGE_API_KEY env var. Raises RuntimeError if key is missing
+    (only called in hybrid/semantic mode, not --fts-only).
+
     Args:
         text: Text to embed
-        
+
     Returns:
         Embedding array or None if failed
     """
+    if not VOYAGE_KEY:
+        raise RuntimeError(
+            "VOYAGE_API_KEY environment variable required for semantic search. "
+            "Use --fts-only mode to skip embeddings."
+        )
     try:
         import voyageai
         client = voyageai.Client(api_key=VOYAGE_KEY)
@@ -123,92 +129,179 @@ def embed(text: str) -> Optional[np.ndarray]:
         print(f"[lazy_recall] Embedding failed. Operation: embed, Text: {text[:50]}, Exception: {type(e).__name__}: {e}", file=sys.stderr)
         return None
 
+_AFFECT_MAP: Dict[str, str] = {
+    'curiosity': 'SEEKING', 'anticipation': 'SEEKING',
+    'anger': 'RAGE', 'frustration': 'RAGE',
+    'fear': 'FEAR', 'anxiety': 'FEAR',
+    'love': 'CARE', 'trust': 'CARE',
+    'sadness': 'PANIC', 'grief': 'PANIC',
+    'joy': 'PLAY', 'humor': 'PLAY',
+}
+
+_VALID_AFFECTS: frozenset = frozenset({'SEEKING', 'RAGE', 'FEAR', 'LUST', 'CARE', 'PANIC', 'PLAY'})
+
+
+def _parse_em_entry(em: Any) -> tuple:
+    """Return (emotion_str, intensity) from an emotion entry that may be a tuple or scalar."""
+    if isinstance(em, tuple):
+        return em
+    return str(em), 0.1
+
+
+def _accumulate_affect_from_em(em_field: Any, affect_bleed: Dict) -> None:
+    """Accumulate affect bleed values from a single HybridSearcher emotion field."""
+    if not isinstance(em_field, (list, dict)):
+        return
+    ems = em_field if isinstance(em_field, list) else [em_field]
+    for em in ems:
+        emotion, intensity = _parse_em_entry(em)
+        affect = _AFFECT_MAP.get(str(emotion).lower())
+        if affect:
+            affect_bleed[affect] = affect_bleed.get(affect, 0) + intensity * 0.05
+
+
+def _filter_hybrid_result(r: Dict, affect_bleed: Dict) -> Optional[Dict]:
+    """
+    Validate and convert a single HybridSearcher result to a memory entry.
+    Returns None when the result should be discarded (noise or low score).
+    Mutates affect_bleed in-place when emotional data is present.
+    """
+    content = r.get('content', '')
+    source = r.get('source', 'unknown')
+
+    is_n, reason = is_noise(content, source)
+    if is_n:
+        print(f"[lazy_recall] Filtered noise: {reason}", file=sys.stderr)
+        return None
+
+    score = r.get('weighted_score') or r.get('score', 0)
+    if score < 0.35:
+        return None
+
+    _accumulate_affect_from_em(r.get('em'), affect_bleed)
+
+    return {
+        'turn_id': r.get('memory_id') or r.get('turn_id'),
+        'timestamp': r.get('timestamp', 0),
+        'score': score,
+        'content': content,
+        'who': r.get('who', ''),
+        'source': source,
+    }
+
+
+def _normalize_scores(memories: List[Dict]) -> None:
+    """Normalize memory scores to [0, 1] range in-place."""
+    if not memories:
+        return
+    max_score = max(m['score'] for m in memories)
+    if max_score > 0:
+        for m in memories:
+            m['score'] /= max_score
+
+
+def _run_hybrid_search(query: str, max_results: int) -> Optional[Dict]:
+    """
+    Execute a HybridSearcher query and return a recall result dict.
+    Returns None on failure so the caller can fall back to FTS5.
+    """
+    try:
+        searcher = HybridSearcher()
+        results = searcher.search(query, limit=max_results, combine=True)
+
+        memories: List[Dict] = []
+        affect_bleed: Dict = {}
+
+        for r in results:
+            entry = _filter_hybrid_result(r, affect_bleed)
+            if entry is not None:
+                memories.append(entry)
+
+        _normalize_scores(memories)
+
+        return {
+            'memories': memories[:max_results],
+            'affect_bleed': affect_bleed or None,
+        }
+    except Exception as e:
+        print(
+            f"[lazy_recall] Hybrid search failed. Operation: hybrid_search, "
+            f"Query: {query[:50]}, Exception: {type(e).__name__}: {e}",
+            file=sys.stderr,
+        )
+        return None
+
+
 def lazy_recall(query: str, max_results: int = MAX_RESULTS, fts_only: bool = False) -> Dict:
     """Recall with noise filtering."""
     min_ts = int((datetime.now() - timedelta(days=TIME_WINDOW_DAYS)).timestamp() * 1000)
-    
+
     cached = get_cached(query)
     if cached:
         return cached
-    
+
     print(f"[lazy_recall] v5.1: '{query[:50]}'", file=sys.stderr)
-    
+
     # Try HybridSearcher
     if 'HAS_HYBRID' in globals() and HAS_HYBRID and not fts_only:
-        try:
-            searcher = HybridSearcher()
-            results = searcher.search(query, limit=max_results, combine=True)
-            
-            memories = []
-            affect_bleed = {}
-            
-            for r in results:
-                content = r.get('content', '')
-                source = r.get('source', 'unknown')
-                
-                # Filter noise
-                is_n, reason = is_noise(content, source)
-                if is_n:
-                    print(f"[lazy_recall] Filtered noise: {reason}", file=sys.stderr)
-                    continue
-                
-                score = r.get('weighted_score') or r.get('score', 0)
-                if score < 0.35:
-                    continue
-                
-                memories.append({
-                    'turn_id': r.get('memory_id') or r.get('turn_id'),
-                    'timestamp': r.get('timestamp', 0),
-                    'score': score,
-                    'content': content,
-                    'who': r.get('who', ''),
-                    'source': source,
-                })
-                
-                # Affect bleed
-                if isinstance(r.get('em'), (list, dict)):
-                    ems = r['em'] if isinstance(r['em'], list) else [r['em']]
-                    for em in ems:
-                        if isinstance(em, tuple):
-                            emotion, intensity = em
-                        else:
-                            emotion, intensity = str(em), 0.1
-                        
-                        affect_map = {
-                            'curiosity': 'SEEKING', 'anticipation': 'SEEKING',
-                            'anger': 'RAGE', 'frustration': 'RAGE',
-                            'fear': 'FEAR', 'anxiety': 'FEAR',
-                            'love': 'CARE', 'trust': 'CARE',
-                            'sadness': 'PANIC', 'grief': 'PANIC',
-                            'joy': 'PLAY', 'humor': 'PLAY',
-                        }
-                        affect = affect_map.get(str(emotion).lower())
-                        if affect:
-                            affect_bleed[affect] = affect_bleed.get(affect, 0) + intensity * 0.05
-            
-            if memories:
-                max_score = max(m['score'] for m in memories)
-                for m in memories:
-                    m['score'] /= max_score
-            
-            result = {
-                'memories': memories[:max_results],
-                'affect_bleed': affect_bleed or None,
-            }
+        result = _run_hybrid_search(query, max_results)
+        if result is not None:
             cache(query, result)
             return result
-            
-        except Exception as e:
-            print(f"[lazy_recall] Hybrid search failed. Operation: hybrid_search, Query: {query[:50]}, Exception: {type(e).__name__}: {e}", file=sys.stderr)
-    
+
     # Fallback FTS5
     return fts5_only(query, max_results, min_ts)
+
+def _normalise_row_timestamp(raw_ts: int) -> int:
+    """Convert seconds-epoch to milliseconds if needed."""
+    return raw_ts * 1000 if raw_ts < 10_000_000_000 else raw_ts
+
+
+def _accumulate_affect_from_json(affect_json: Optional[str], affect_bleed: Dict) -> None:
+    """Merge affect values from a JSON field string into affect_bleed (in-place)."""
+    try:
+        affect_data = json.loads(affect_json or '{}')
+        for affect, val in affect_data.items():
+            if affect in _VALID_AFFECTS:
+                affect_bleed[affect] = affect_bleed.get(affect, 0) + val * 0.05
+    except (json.JSONDecodeError, TypeError, AttributeError):
+        pass
+
+
+def _process_fts5_row(row: Any, min_ts: int, memories: List[Dict], affect_bleed: Dict) -> None:
+    """
+    Convert a single FTS5 result row into a memory entry and append it.
+    Skips rows that are too old, noisy, or have no useful content.
+    Mutates memories and affect_bleed in-place.
+    """
+    ts = _normalise_row_timestamp(row[1])
+    if ts < min_ts:
+        return
+
+    content = row[2] or ''
+    is_n, _reason = is_noise(content, row[3] or '')
+    if is_n:
+        return
+
+    score = min(1.0, abs(row[5]) / 10.0) if row[5] else 0
+
+    memories.append({
+        'turn_id': row[0],
+        'timestamp': ts,
+        'score': score,
+        'content': content[:500],
+        'who': row[3] or '',
+        'source': 'sqlite_fts5',
+    })
+
+    _accumulate_affect_from_json(row[4], affect_bleed)
+
 
 def fts5_only(query: str, max_results: int, min_ts: int) -> Dict:
     """FTS5-only recall."""
     if not os.path.exists(DEFAULT_DB):
         return {'memories': [], 'affect_bleed': None}
-    
+
     conn = None
     try:
         conn = sqlite3.connect(DEFAULT_DB, timeout=30.0)
@@ -221,46 +314,24 @@ def fts5_only(query: str, max_results: int, min_ts: int) -> Dict:
             ORDER BY rank
             LIMIT ?
         """, (query, min_ts, max_results * 5))
-        
-        memories = []
-        affect_bleed = {}
-        
+
+        memories: List[Dict] = []
+        affect_bleed: Dict = {}
+
         for row in cursor:
-            ts = row[1]
-            if ts < 10000000000: ts *= 1000
-            if ts < min_ts: continue
-            
-            content = row[2] or ''
-            is_n, reason = is_noise(content, row[3] or '')
-            if is_n:
-                continue
-            
-            score = min(1.0, abs(row[5]) / 10.0) if row[5] else 0
-            
-            memories.append({
-                'turn_id': row[0],
-                'timestamp': ts,
-                'score': score,
-                'content': content[:500],
-                'who': row[3] or '',
-                'source': 'sqlite_fts5',
-            })
-            
-            try:
-                affect_data = json.loads(row[4] or '{}')
-                for affect, val in affect_data.items():
-                    if affect in ['SEEKING', 'RAGE', 'FEAR', 'LUST', 'CARE', 'PANIC', 'PLAY']:
-                        affect_bleed[affect] = affect_bleed.get(affect, 0) + val * 0.05
-            except (json.JSONDecodeError, TypeError, AttributeError):
-                pass
-        
+            _process_fts5_row(row, min_ts, memories, affect_bleed)
+
         conn.close()
         memories.sort(key=lambda x: x['score'], reverse=True)
-        
+
         return {'memories': memories[:max_results], 'affect_bleed': affect_bleed or None}
-        
+
     except Exception as e:
-        print(f"[lazy_recall] FTS5 search failed. Operation: fts5_search, Path: {DEFAULT_DB}, Exception: {type(e).__name__}: {e}", file=sys.stderr)
+        print(
+            f"[lazy_recall] FTS5 search failed. Operation: fts5_search, "
+            f"Path: {DEFAULT_DB}, Exception: {type(e).__name__}: {e}",
+            file=sys.stderr,
+        )
         return {'memories': [], 'affect_bleed': None}
     finally:
         if conn:

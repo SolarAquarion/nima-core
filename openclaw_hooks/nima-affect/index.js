@@ -86,7 +86,7 @@ function sanitizePathComponent(name, maxLength = 100) {
   // Collapse multiple underscores
   name = name.replace(/_+/g, "_");
   // Remove leading/trailing underscores
-  name = name.replace(/^_+|_+$/g, "");
+  name = name.replace(/(?:^_+)|(?:_+$)/g, "");
   // Ensure non-empty
   if (!name) name = "default";
   // Truncate if too long
@@ -533,7 +533,6 @@ function formatAffectContext(affect) {
     `🎭 AFFECT STATE [${dominant.name} ${dominant.val.toFixed(2)}]`,
     `Top: ${topStr}`,
     `Mood: ${mood} | Deviation: ${deviation.toFixed(3)}`,
-    `[Dynamic affect system active — emotions shift organically based on conversation]`,
   ].join("\n");
 }
 
@@ -691,6 +690,43 @@ ${modifierSection}
 }
 
 // =============================================================================
+// RESPONSE HINT HELPERS
+// =============================================================================
+
+/**
+ * Determine the affect-driven style hint string for before_response_send.
+ * Extracted to reduce cognitive complexity of the hook handler.
+ */
+function buildAffectHint(dominant, named) {
+  if (dominant.name === "CARE" && named.CARE > 0.6) return "💚 [express warmth and nurturing]";
+  if (dominant.name === "PLAY" && named.PLAY > 0.6) return "😊 [light-hearted, humor welcome]";
+  if (dominant.name === "SEEKING" && named.SEEKING > 0.6) return "🔍 [curious, exploratory tone]";
+  if (dominant.name === "RAGE" && named.RAGE > 0.4) return "⚡ [direct, firm, boundary-setting]";
+  if (dominant.name === "FEAR" && named.FEAR > 0.4) return "⚠️ [cautious, thorough, careful]";
+  if (dominant.name === "PANIC" && named.PANIC > 0.4) return "💜 [gentle, reassuring, grounding]";
+  return "";
+}
+
+/**
+ * Inject affect metadata into the response object.
+ * Extracted to reduce cognitive complexity of the hook handler.
+ */
+function injectAffectMetadata(response, hint, affect) {
+  const { named, dominant } = affect;
+  response.metadata = response.metadata || {};
+  response.metadata.affect_hint = hint;
+  response.metadata.affect_state = {
+    dominant: dominant.name,
+    value: Math.round(dominant.val * 100) / 100,
+    deviation: Math.round(affect.deviation * 100) / 100,
+    top3: Object.entries(named)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([name, val]) => ({ name, val: Math.round(val * 100) / 100 })),
+  };
+}
+
+// =============================================================================
 // PLUGIN REGISTRATION
 // =============================================================================
 
@@ -753,6 +789,9 @@ export default function register(api) {
   // ─── Hook 2: before_agent_start (blocking, VADER detection + inject context) ───
   api.on("before_agent_start", resilientHook("before_agent_start", async (event, ctx) => {
     if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
+    // Only inject affect state for main agent
+    const _affectAgentId = ctx.agentId || ctx.sessionKey?.split(":")?.[1] || "main";
+    if (skipSubagents && _affectAgentId !== "main") return;
 
     // Extract conversation ID for isolation (if available)
     const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
@@ -786,6 +825,11 @@ export default function register(api) {
     // Write AFFECT_OVERLAY.md — same-turn injection into system prompt
     writeAffectOverlay(affect, baseline);
 
+    // Allow opt-out of affect header injection via plugin config
+    if (pluginConfig?.inject_affect_header === false) {
+      return;
+    }
+
     return { prependContext: context };
   }, undefined), { priority: 10 });
   
@@ -793,6 +837,8 @@ export default function register(api) {
   api.on("agent_end", (event, ctx) => {
     try {
       if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
+      const _aeAgentId = ctx.agentId || ctx.sessionKey?.split(":")?.[1] || "main";
+      if (skipSubagents && _aeAgentId !== "main") return;
       const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
       const affect = getCurrentAffect(identityName, baseline, conversationId);
       log.info(`[nima-affect] session end: ${affect.dominant.name}(${affect.dominant.val.toFixed(2)}) dev=${affect.deviation.toFixed(3)}`);
@@ -803,41 +849,17 @@ export default function register(api) {
   api.on("before_response_send", (event, ctx) => {
     try {
       if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
+      const _rsAgentId = ctx.agentId || ctx.sessionKey?.split(":")?.[1] || "main";
+      if (skipSubagents && _rsAgentId !== "main") return;
       
       const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
       const affect = getCurrentAffect(identityName, baseline, conversationId);
       const { named, dominant } = affect;
-      
-      // Build affect hint based on dominant affect
-      let hint = "";
-      
-      if (dominant.name === "CARE" && named.CARE > 0.6) {
-        hint = "💚 [express warmth and nurturing]";
-      } else if (dominant.name === "PLAY" && named.PLAY > 0.6) {
-        hint = "😊 [light-hearted, humor welcome]";
-      } else if (dominant.name === "SEEKING" && named.SEEKING > 0.6) {
-        hint = "🔍 [curious, exploratory tone]";
-      } else if (dominant.name === "RAGE" && named.RAGE > 0.4) {
-        hint = "⚡ [direct, firm, boundary-setting]";
-      } else if (dominant.name === "FEAR" && named.FEAR > 0.4) {
-        hint = "⚠️ [cautious, thorough, careful]";
-      } else if (dominant.name === "PANIC" && named.PANIC > 0.4) {
-        hint = "💜 [gentle, reassuring, grounding]";
-      }
-      
-      // Inject hint as metadata (agent can use this for tone guidance)
+
+      // Build affect hint and inject metadata (helpers reduce cognitive complexity)
+      const hint = buildAffectHint(dominant, named);
       if (hint && event.response) {
-        event.response.metadata = event.response.metadata || {};
-        event.response.metadata.affect_hint = hint;
-        event.response.metadata.affect_state = {
-          dominant: dominant.name,
-          value: Math.round(dominant.val * 100) / 100,
-          deviation: Math.round(affect.deviation * 100) / 100,
-          top3: Object.entries(named)
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 3)
-            .map(([name, val]) => ({ name, val: Math.round(val * 100) / 100 }))
-        };
+        injectAffectMetadata(event.response, hint, affect);
       }
       
     } catch (err) {

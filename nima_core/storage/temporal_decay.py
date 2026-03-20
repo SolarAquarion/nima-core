@@ -392,11 +392,11 @@ def _run_tests() -> None:  # pragma: no cover
         a001 = s.compute_activation("m001")
         a002 = s.compute_activation("m002")
         a999 = s.compute_activation("m999")
-        assert a001 > 0 and a002 > 0 and a001 > a002 and a999 == 0.0
+        assert a001 > 0 and a002 > 0 and a001 > a002 and abs(a999) < 1e-9
         print(f"  ✅ 3: activations (001={a001:.4f}, 002={a002:.4f}, 999={a999})")
 
         batch = s.compute_batch(["m001", "m002", "m999"])
-        assert batch["m001"] > 0 and batch["m999"] == 0.0
+        assert batch["m001"] > 0 and abs(batch["m999"]) < 1e-9
         print("  ✅ 4: compute_batch")
 
         top = s.get_top_activated(top_k=2)

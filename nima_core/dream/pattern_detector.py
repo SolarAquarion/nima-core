@@ -22,7 +22,7 @@ import hashlib
 import itertools
 from datetime import datetime
 from collections import Counter, defaultdict
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set
 
 from .models import Pattern, _now_str
 from .domain_classifier import classify_domain, extract_keywords
@@ -107,6 +107,53 @@ class PatternDetector:
 
         return new_patterns
 
+    @staticmethod
+    def _count_emotions_from_memories(memories: List[Dict]) -> "Counter":
+        """Tally emotion labels from dominant_emotion and themes fields."""
+        emotion_counts: Counter = Counter()
+        for m in memories:
+            dom_emo = m.get("dominant_emotion")
+            if dom_emo:
+                emotion_counts[dom_emo] += 1
+            themes_raw = m.get("themes", "")
+            if themes_raw:
+                try:
+                    themes = json.loads(themes_raw) if isinstance(themes_raw, str) else themes_raw
+                    if isinstance(themes, list):
+                        emotion_counts.update(t for t in themes if isinstance(t, str))
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        return emotion_counts
+
+    def _upsert_emotion_pattern(
+        self, emotion: str, count: int, memories: List[Dict]
+    ) -> "Optional[Pattern]":
+        """Update an existing emotion pattern or create and return a new one."""
+        existing = next((p for p in self.patterns if p.name == f"Recurring {emotion}"), None)
+        if existing:
+            existing.occurrences += count
+            existing.last_seen    = _now_str()
+            existing.strength     = min(1.0, existing.strength + 0.1)
+            return None
+        pid = f"emotion_{emotion}_{datetime.now().strftime('%Y%m%d')}"
+        p = Pattern(
+            id=pid,
+            name=f"Recurring {emotion}",
+            description=f"The state '{emotion}' appears frequently ({count}×) in recent memories.",
+            occurrences=count,
+            domains=["emotional"],
+            examples=[
+                (m.get("text") or m.get("summary") or "")[:100]
+                for m in memories
+                if m.get("dominant_emotion") == emotion
+            ][:3],
+            first_seen=_now_str(),
+            last_seen=_now_str(),
+            strength=min(1.0, 0.4 + count * 0.07),
+        )
+        self.patterns.append(p)
+        return p
+
     def emotion_patterns(self, memories: List[Dict]) -> List[Pattern]:
         """
         Detect recurring emotional states from affect data.
@@ -120,52 +167,14 @@ class PatternDetector:
         Returns:
             List of Pattern objects representing recurring emotions
         """
+        emotion_counts = self._count_emotions_from_memories(memories)
         new_patterns: List[Pattern] = []
-        emotion_counts: Counter = Counter()
-
-        for m in memories:
-            # Affect may be stored in the affect column or dominant_emotion field
-            dom_emo = m.get("dominant_emotion")
-            if dom_emo:
-                emotion_counts[dom_emo] += 1
-            # Also check themes field
-            themes_raw = m.get("themes", "")
-            if themes_raw:
-                try:
-                    themes = json.loads(themes_raw) if isinstance(themes_raw, str) else themes_raw
-                    if isinstance(themes, list):
-                        emotion_counts.update(t for t in themes if isinstance(t, str))
-                except (json.JSONDecodeError, TypeError):
-                    pass
-
         for emotion, count in emotion_counts.items():
             if count < PATTERN_MIN_OCC:
                 continue
-            pid = f"emotion_{emotion}_{datetime.now().strftime('%Y%m%d')}"
-            existing = next((p for p in self.patterns if f"Recurring {emotion}" == p.name), None)
-            if existing:
-                existing.occurrences += count
-                existing.last_seen    = _now_str()
-                existing.strength     = min(1.0, existing.strength + 0.1)
-            else:
-                p = Pattern(
-                    id=pid,
-                    name=f"Recurring {emotion}",
-                    description=f"The state '{emotion}' appears frequently ({count}×) in recent memories.",
-                    occurrences=count,
-                    domains=["emotional"],
-                    examples=[
-                        (m.get("text") or m.get("summary") or "")[:100]
-                        for m in memories
-                        if m.get("dominant_emotion") == emotion
-                    ][:3],
-                    first_seen=_now_str(),
-                    last_seen=_now_str(),
-                    strength=min(1.0, 0.4 + count * 0.07),
-                )
-                new_patterns.append(p)
-                self.patterns.append(p)
-
+            new_p = self._upsert_emotion_pattern(emotion, count, memories)
+            if new_p is not None:
+                new_patterns.append(new_p)
         return new_patterns
 
     def participant_patterns(self, memories: List[Dict]) -> List[Pattern]:

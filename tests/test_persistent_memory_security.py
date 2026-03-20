@@ -9,6 +9,7 @@ Author: Auto-Claude
 Date: 2026-03-12
 """
 
+import math
 import os
 import json
 import hashlib
@@ -60,7 +61,7 @@ class TestSecureTorchLoad:
         assert "model_state" in data
         assert "epoch" in data
         assert data["epoch"] == 42
-        assert data["loss"] == 0.123
+        assert math.isclose(data["loss"], 0.123)
         assert isinstance(data["model_state"]["layer1"], torch.Tensor)
 
     def test_load_without_verification(self, valid_checkpoint):
@@ -319,7 +320,7 @@ class TestSaveWithIntegrity:
 
         # Verify data matches
         assert loaded_data["metadata"]["epoch"] == 100
-        assert loaded_data["metadata"]["loss"] == 0.05
+        assert math.isclose(loaded_data["metadata"]["loss"], 0.05)
         assert torch.allclose(
             loaded_data["tensors"]["weights"],
             original_data["tensors"]["weights"]

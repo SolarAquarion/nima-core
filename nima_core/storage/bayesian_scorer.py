@@ -19,6 +19,7 @@ Integrates with lazy_recall.py via:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -249,7 +250,7 @@ class BayesianScorer:
             scorer = BayesianScorer(db_path=tmp)
 
             # Neutral prior for unseen node
-            assert scorer.get_confidence("unknown") == 0.5, "neutral prior failed"
+            assert math.isclose(scorer.get_confidence("unknown"), 0.5), "neutral prior failed"
 
             # Record successes — confidence should rise monotonically
             c1 = scorer.record_recall("node-A", success=True)
@@ -267,7 +268,7 @@ class BayesianScorer:
             # Batch
             batch = scorer.get_batch_confidence(["node-A", "node-B", "node-C"])
             assert "node-A" in batch and "node-C" in batch
-            assert batch["node-C"] == 0.5, "missing node should be neutral"
+            assert math.isclose(batch["node-C"], 0.5), "missing node should be neutral"
 
             # Stats
             stats = scorer.get_stats()
@@ -275,7 +276,7 @@ class BayesianScorer:
 
             # Reset
             scorer.reset_node("node-A")
-            assert scorer.get_confidence("node-A") == 0.5, "reset failed"
+            assert math.isclose(scorer.get_confidence("node-A"), 0.5), "reset failed"
 
             return True
         except AssertionError as exc:

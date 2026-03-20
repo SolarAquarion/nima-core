@@ -1,0 +1,6 @@
+projectKey=nima-core
+serverUrl=http://100.114.145.24:9000
+serverVersion=26.3.0.120487
+dashboardUrl=http://100.114.145.24:9000/dashboard?id=nima-core
+ceTaskId=5e0473bb-d164-40d1-9fec-41b3fdeb7843
+ceTaskUrl=http://100.114.145.24:9000/api/ce/task?id=5e0473bb-d164-40d1-9fec-41b3fdeb7843
