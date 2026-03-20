@@ -113,3 +113,4 @@ openclaw_hooks/nima-memory/migrate_to_ladybug.py
 test_*.py
 verify_*.py
 openclaw_hooks/skill-router/
+SIMPLIFIED_PLUGIN_PROPOSAL.md
