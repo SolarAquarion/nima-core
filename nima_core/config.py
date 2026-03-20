@@ -121,3 +121,33 @@ NIMA_DREAM_MAX_MEMORIES: int = _get_env_int("NIMA_DREAM_MAX_MEMORIES", 500)
 # ── Memory pruner ─────────────────────────────────────────────────────────────
 NIMA_CAPTURE_CLI: str = os.environ.get("NIMA_CAPTURE_CLI", "")
 NIMA_TRACKED_FILES: str = os.environ.get("NIMA_TRACKED_FILES", "MEMORY.md,LILU_STATUS.md")
+
+# ── Storage backend ───────────────────────────────────────────────────────────
+# Canonical var: NIMA_DB_BACKEND (values: "sqlite" | "ladybug")
+# Deprecated aliases (read for backward compat, no warnings emitted):
+#   NIMA_STORE            — previous canonical name
+#   NIMA_LADYBUG_ENABLED  — Knox legacy; "true" maps to "ladybug"
+def _resolve_db_backend() -> str:
+    """Resolve NIMA_DB_BACKEND with fallback chain for deprecated aliases."""
+    val = os.environ.get("NIMA_DB_BACKEND", "").lower().strip()
+    if val in ("sqlite", "ladybug"):
+        return val
+    # Fallback 1: NIMA_STORE
+    val = os.environ.get("NIMA_STORE", "").lower().strip()
+    if val in ("sqlite", "ladybug"):
+        return val
+    # Fallback 2: NIMA_LADYBUG_ENABLED (Knox legacy)
+    if os.environ.get("NIMA_LADYBUG_ENABLED", "").lower().strip() == "true":
+        return "ladybug"
+    return "sqlite"
+
+NIMA_DB_BACKEND: str = _resolve_db_backend()
+NIMA_USE_LADYBUG: bool = NIMA_DB_BACKEND == "ladybug"
+
+# LadybugDB path (used when NIMA_DB_BACKEND=ladybug)
+NIMA_LADYBUG_DB: Path = Path(
+    os.path.expanduser(
+        os.environ.get("NIMA_LADYBUG_DB", str(NIMA_HOME / "memory" / "ladybug.lbug"))
+    )
+)
+

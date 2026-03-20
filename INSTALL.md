@@ -534,7 +534,7 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 
 Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Replace:
 - `YOUR_NIMA_REPO` → path to your nima-core clone (e.g. `~/.nima/repo`)
-- `YOUR_PYTHON` → path to your venv Python (e.g. `~/.nima/.venv/bin/python3`)
+- `YOUR_PYTHON` → path to your venv Python (e.g. `~/.nima/venv/bin/python3`)
 - `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery notifications
 
 > **Windows (Jac-style):** Use forward-slash paths for Python and set `PYTHONPATH` explicitly:

@@ -7,16 +7,22 @@
 # - v3.3.3: 5 MEDIUM fixes (path traversal, type hints, timeouts, error messages, retry logic)
 #
 # Usage:
-#   ./install.sh                    # Install to ~/.nima/repo
+#   ./install.sh                    # Install to ~/.nima/repo (prompts for backend)
 #   ./install.sh --target /custom/path  # Custom install path
 #   ./install.sh --update           # Update existing installation
+#   ./install.sh --sqlite           # Non-interactive: use SQLite (default)
+#   ./install.sh --ladybug          # Non-interactive: use LadybugDB
+#   ./install.sh --no-interactive   # Skip all prompts (defaults apply)
 
 set -e
 
 # Defaults
 TARGET_DIR="${HOME}/.nima/repo"
+NIMA_HOME="${NIMA_HOME:-$HOME/.nima}"
 UPDATE_MODE=false
 BRANCH="release/v3.3.3"
+INTERACTIVE=true
+DB_BACKEND=""   # empty = prompt; "sqlite" or "ladybug" = non-interactive
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -33,13 +39,46 @@ while [[ $# -gt 0 ]]; do
             BRANCH="$2"
             shift 2
             ;;
+        --no-interactive)
+            INTERACTIVE=false
+            shift
+            ;;
+        --sqlite)
+            DB_BACKEND="sqlite"
+            INTERACTIVE=false
+            shift
+            ;;
+        --ladybug)
+            DB_BACKEND="ladybug"
+            INTERACTIVE=false
+            shift
+            ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: $0 [--target PATH] [--update] [--branch BRANCH]"
+            echo "Usage: $0 [--target PATH] [--update] [--branch BRANCH] [--sqlite] [--ladybug] [--no-interactive]"
             exit 1
             ;;
     esac
 done
+
+# Source existing config to detect previous backend choice
+# Safely read NIMA_DB_BACKEND from .env (avoid sourcing arbitrary shell code)
+if [ -f "$NIMA_HOME/.env" ]; then
+    _env_val=$(grep -E "^NIMA_DB_BACKEND=" "$NIMA_HOME/.env" | tail -1 | cut -d= -f2-)
+    [ -n "$_env_val" ] && NIMA_DB_BACKEND="$_env_val"
+fi
+
+# Helper: write/update a key in ~/.nima/.env
+_set_env_var() {
+    local key="$1" val="$2" envfile="$3"
+    mkdir -p "$(dirname "$envfile")"
+    touch "$envfile"
+    if grep -q "^${key}=" "$envfile"; then
+        sed -i.bak "s|^${key}=.*|${key}=${val}|" "$envfile" && rm -f "${envfile}.bak"
+    else
+        echo "${key}=${val}" >> "$envfile"
+    fi
+}
 
 echo "🔧 nima-core v3.3.3 Installer"
 echo "============================="
@@ -124,6 +163,57 @@ if [ -f "requirements.txt" ]; then
 else
     echo "⚠️  No requirements.txt found, skipping dependency install"
 fi
+
+# ── Database Backend Selection ────────────────────────────────────────────────
+echo ""
+echo "🗄️  Database Backend"
+echo "━━━━━━━━━━━━━━━━━━━"
+
+if [ -n "$DB_BACKEND" ]; then
+    # Non-interactive: flag was set
+    _CHOSEN_BACKEND="$DB_BACKEND"
+    echo "   Using backend: $_CHOSEN_BACKEND (--${_CHOSEN_BACKEND} flag)"
+elif [ -n "${NIMA_DB_BACKEND:-}" ]; then
+    # Existing config detected
+    _CHOSEN_BACKEND="$NIMA_DB_BACKEND"
+    echo "   Existing backend detected: $_CHOSEN_BACKEND (from $NIMA_HOME/.env)"
+elif [ "$INTERACTIVE" = true ] && [ -t 0 ]; then
+    echo "   SQLite is installed by default — lightweight, no extra dependencies."
+    echo "   LadybugDB is an optional graph database (faster relationship queries)."
+    echo "   Requires: pip install real-ladybug"
+    echo ""
+    printf "   Use LadybugDB? [y/N]: "
+    read -r _lb_choice
+    case "$_lb_choice" in
+        [yY]|[yY][eE][sS])
+            _CHOSEN_BACKEND="ladybug"
+            ;;
+        *)
+            _CHOSEN_BACKEND="sqlite"
+            ;;
+    esac
+else
+    # Non-TTY / --no-interactive with no flag: default to sqlite silently
+    _CHOSEN_BACKEND="sqlite"
+fi
+
+if [ "$_CHOSEN_BACKEND" = "ladybug" ]; then
+    echo "   📦 Installing real-ladybug..."
+    if python3 -m pip install real-ladybug --quiet 2>/dev/null || python3 -m pip install real-ladybug --quiet --break-system-packages 2>/dev/null; then
+        echo "   ✅ real-ladybug installed"
+    else
+        echo "   ⚠️  Could not install real-ladybug — falling back to SQLite"
+        _CHOSEN_BACKEND="sqlite"
+    fi
+    if [ "$_CHOSEN_BACKEND" = "ladybug" ] && [ -f "$TARGET_DIR/scripts/init_ladybug.py" ]; then
+        echo "   🗄️  Initialising LadybugDB schema..."
+        NIMA_HOME="$NIMA_HOME" python3 "$TARGET_DIR/scripts/init_ladybug.py" 2>&1 | sed '"'"'s/^/   /'"'"' || { echo "   ⚠️  LadybugDB init failed — falling back to SQLite"; _CHOSEN_BACKEND=sqlite; }
+    fi
+fi
+
+_set_env_var "NIMA_DB_BACKEND" "$_CHOSEN_BACKEND" "$NIMA_HOME/.env"
+echo "   ✅ NIMA_DB_BACKEND=$_CHOSEN_BACKEND written to $NIMA_HOME/.env"
+echo ""
 
 # Verify installation
 echo ""

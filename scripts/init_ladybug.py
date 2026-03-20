@@ -7,6 +7,10 @@ Creates all required node tables and relationship tables in the LadybugDB
 (Kùzu-backed) database.  Safe to run on an existing database — all
 ``CREATE … IF NOT EXISTS`` statements are idempotent.
 
+Also runs column migrations: any column added to the schema after initial
+install is applied via ``ALTER TABLE … ADD IF NOT EXISTS`` so existing
+databases stay in sync without a full rebuild.
+
 Usage:
     python scripts/init_ladybug.py [--db PATH] [--dry-run]
 
@@ -46,6 +50,7 @@ NODE_TABLES = [
             last_accessed   INT64    DEFAULT 0,
             is_ghost        BOOL     DEFAULT false,
             dismissal_count INT64    DEFAULT 0,
+            recall_count    INT64    DEFAULT 0,
             memory_type     STRING,
             importance      DOUBLE,
             emotions        STRING,
@@ -156,14 +161,38 @@ NODE_TABLES = NODE_TABLES + [
             name   STRING,
             rule   STRING,
             domain STRING DEFAULT 'general',
-            priority INTEGER DEFAULT 3,
+            priority INT64 DEFAULT 3,
             trigger_keywords STRING DEFAULT '[]',
-            active INTEGER DEFAULT 1,
+            active INT64 DEFAULT 1,
             created_at STRING,
             updated_at STRING
         )""",
         "ProtocolNode — constitutional governance rules (Athena-inspired)",
     ),
+]
+
+# ---------------------------------------------------------------------------
+# Column migrations
+# ---------------------------------------------------------------------------
+# Canonical list of MemoryNode columns to enforce via migrations.
+# We use ALTER TABLE … ADD IF NOT EXISTS for each entry, which is idempotent
+# and safe to run every time.
+# When you add, remove, or change a column in the CREATE TABLE above, update
+# this list to match.
+# Format: (column_name, kuzu_type, default_clause_or_empty_string)
+MEMORYNODE_COLUMN_MIGRATIONS = [
+    ("strength",        "FLOAT",   "DEFAULT 1.0"),
+    ("decay_rate",      "FLOAT",   "DEFAULT 0.01"),
+    ("last_accessed",   "INT64",   "DEFAULT 0"),
+    ("is_ghost",        "BOOL",    "DEFAULT false"),
+    ("dismissal_count", "INT64",   "DEFAULT 0"),
+    ("recall_count",    "INT64",   "DEFAULT 0"),
+    ("memory_type",     "STRING",  ""),
+    ("importance",      "DOUBLE",  ""),
+    ("emotions",        "STRING",  ""),
+    ("themes",          "STRING",  ""),
+    ("source_agent",    "STRING",  ""),
+    ("model",           "STRING",  ""),
 ]
 
 
@@ -180,6 +209,9 @@ def init_ladybug(db_path: Path, dry_run: bool = False) -> None:
         print("\nRel tables:")
         for _, desc in REL_TABLES:
             print(f"  + {desc}")
+        print("\nColumn migrations (MemoryNode):")
+        for col, typ, default in MEMORYNODE_COLUMN_MIGRATIONS:
+            print(f"  + {col} {typ} {default}".strip())
         return
 
     try:
@@ -209,7 +241,7 @@ def init_ladybug(db_path: Path, dry_run: bool = False) -> None:
             changes += 1
         except Exception as exc:
             msg = str(exc)
-            if "already exist" in msg.lower() or "exist" in msg.lower():
+            if "already exist" in msg.lower() or "already exists" in msg.lower():
                 print(f"  ✓  {desc} (already exists)")
             else:
                 print(f"  ⚠️  {desc}: {exc}")
@@ -222,13 +254,29 @@ def init_ladybug(db_path: Path, dry_run: bool = False) -> None:
             changes += 1
         except Exception as exc:
             msg = str(exc)
-            if "already exist" in msg.lower() or "exist" in msg.lower():
+            if "already exist" in msg.lower() or "already exists" in msg.lower():
                 print(f"  ✓  {desc} (already exists)")
             else:
                 print(f"  ⚠️  {desc}: {exc}")
 
+    # ── Column migrations ──────────────────────────────────────────────
+    print("\nColumn migrations (MemoryNode):")
+    for col, typ, default in MEMORYNODE_COLUMN_MIGRATIONS:
+        default_clause = f" {default}" if default else ""
+        cypher = f"ALTER TABLE MemoryNode ADD IF NOT EXISTS {col} {typ}{default_clause}"
+        try:
+            conn.execute(cypher)
+            print(f"  ✅ {col} {typ}{default_clause}")
+            changes += 1
+        except Exception as exc:
+            msg = str(exc)
+            if "already exist" in msg.lower() or "already exists" in msg.lower():
+                print(f"  ✓  {col} (already present)")
+            else:
+                print(f"  ⚠️  {col}: {exc}")
+
     conn.close()
-    print(f"\n✅ LadybugDB schema initialized ({changes} tables created)")
+    print(f"\n✅ LadybugDB schema initialized/migrated ({changes} changes applied)")
 
 
 # ---------------------------------------------------------------------------

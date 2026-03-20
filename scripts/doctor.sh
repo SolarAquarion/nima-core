@@ -10,6 +10,8 @@ echo "================================================"
 echo ""
 
 NIMA_HOME="${NIMA_HOME:-$HOME/.nima}"
+# Source user config to pick up NIMA_DB_BACKEND and other settings
+[ -f "$NIMA_HOME/.env" ] && . "$NIMA_HOME/.env"
 EXTENSIONS_DIR="${EXTENSIONS_DIR:-$HOME/.openclaw/extensions}"
 CRON_FILE="${CRON_FILE:-$HOME/.openclaw/cron/jobs.json}"
 ISSUES=0
@@ -126,11 +128,13 @@ else
     WARNINGS=$((WARNINGS + 1))
 fi
 
-LADYBUG_DB="$NIMA_HOME/memory/ladybug.lbug"
-if [ -f "$LADYBUG_DB" ]; then
-    SIZE=$(du -h "$LADYBUG_DB" | cut -f1)
-    echo "   ✅ LadybugDB: $LADYBUG_DB ($SIZE)"
-    python3 -c "
+LADYBUG_DB="${NIMA_LADYBUG_DB:-$NIMA_HOME/memory/ladybug.lbug}"
+if [ "${NIMA_DB_BACKEND:-sqlite}" = "ladybug" ]; then
+    if [ -f "$LADYBUG_DB" ]; then
+        SIZE=$(du -h "$LADYBUG_DB" | cut -f1)
+        echo "   ✅ LadybugDB: $LADYBUG_DB ($SIZE)"
+        python3 -c "
+import sys
 import real_ladybug as lb
 db = lb.Database('$LADYBUG_DB')
 conn = lb.Connection(db)
@@ -141,9 +145,31 @@ except Exception as e:
     print(f'   ⚠️  LOAD VECTOR failed: {e}')
 nodes = list(conn.execute('MATCH (n:MemoryNode) RETURN count(n)'))[0][0]
 print(f'   📊 {nodes} LadybugDB nodes')
+# Schema drift check — verify critical columns exist
+missing = []
+for col in ['is_ghost', 'strength', 'decay_rate', 'dismissal_count', 'recall_count']:
+    try:
+        conn.execute(f'MATCH (n:MemoryNode) RETURN n.{col} LIMIT 0')
+    except Exception:
+        missing.append(col)
+if missing:
+    print(f'   ⚠️  LadybugDB schema drift — missing columns: {missing}')
+    print('      FIX: python3 scripts/init_ladybug.py')
+    sys.exit(2)
+else:
+    print('   ✅ LadybugDB schema: all required columns present')
 " 2>/dev/null || echo "   ⚠️  Could not connect to LadybugDB"
+if [ $? -eq 2 ]; then
+    ISSUES=$((ISSUES + 1))
+fi
+    else
+        echo "   ⚠️  NIMA_DB_BACKEND=ladybug but $LADYBUG_DB not found — run: python3 scripts/init_ladybug.py"
+        ISSUES=$((ISSUES + 1))
+    fi
+elif [ -f "$LADYBUG_DB" ]; then
+    echo "   ℹ️  LadybugDB file exists but NIMA_DB_BACKEND=sqlite — set NIMA_DB_BACKEND=ladybug to enable"
 else
-    echo "   ℹ️  LadybugDB not installed (optional)"
+    echo "   ℹ️  LadybugDB not configured (set NIMA_DB_BACKEND=ladybug to enable)"
 fi
 echo ""
 
