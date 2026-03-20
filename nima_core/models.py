@@ -87,7 +87,6 @@ class LLMConfig:
     endpoint: str
     response_path: List[str]  # Path to navigate JSON response
 
-
     def __repr__(self) -> str:
         return (
             f"LLMConfig(provider={self.provider!r}, model={self.model!r}, "

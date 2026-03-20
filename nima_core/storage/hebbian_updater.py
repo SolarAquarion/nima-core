@@ -162,7 +162,8 @@ class HebbianGraphUpdater:
         activated_node_ids = [
             int(n) if isinstance(n, float) else n
             for n in activated_node_ids
-            if isinstance(n, (int, float)) and not isinstance(n, bool)
+            if isinstance(n, (int, float))
+            and not isinstance(n, bool)
             and (not isinstance(n, float) or n.is_integer())
         ]
         activated_node_ids = list(dict.fromkeys(activated_node_ids))
@@ -177,42 +178,40 @@ class HebbianGraphUpdater:
         with get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             ts = self._now_ms()
-            updated = 0
 
-            for node_a, node_b in pairs:
-                row = conn.execute(
-                    "SELECT weight, co_activations"
-                    " FROM hebbian_edges"
-                    " WHERE node_a = ? AND node_b = ?",
-                    (node_a, node_b),
-                ).fetchone()
-
-                if row:
-                    old_w, old_count = row
-                    new_w = min(
+            # Batch UPSERT: single executemany() with ON CONFLICT DO UPDATE
+            conn.executemany(
+                """
+                INSERT INTO hebbian_edges (node_a, node_b, weight, co_activations, last_updated)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(node_a, node_b) DO UPDATE SET
+                    weight = MIN(?, weight + ? * (1.0 - weight)),
+                    co_activations = co_activations + 1,
+                    last_updated = ?
+                """,
+                [
+                    (
+                        na,
+                        nb,
+                        self.learning_rate,
+                        1,
+                        ts,
                         self.max_weight,
-                        old_w + self.learning_rate * (1.0 - old_w),
+                        self.learning_rate,
+                        ts,
                     )
-                    conn.execute(
-                        "UPDATE hebbian_edges"
-                        " SET weight = ?, co_activations = ?, last_updated = ?"
-                        " WHERE node_a = ? AND node_b = ?",
-                        (new_w, old_count + 1, ts, node_a, node_b),
-                    )
-                else:
-                    conn.execute(
-                        "INSERT INTO hebbian_edges"
-                        " (node_a, node_b, weight, co_activations, last_updated)"
-                        " VALUES (?, ?, ?, ?, ?)",
-                        (node_a, node_b, self.learning_rate, 1, ts),
-                    )
-                updated += 1
+                    for na, nb in pairs
+                ],
+            )
 
+            updated = len(pairs)
             conn.commit()
 
         elapsed_ms = (time.time() - t0) * 1_000
         if elapsed_ms > 50:
-            logger.warning("[hebbian] SLOW: %.1f ms for %d edges", elapsed_ms, len(pairs))
+            logger.warning(
+                "[hebbian] SLOW: %.1f ms for %d edges", elapsed_ms, len(pairs)
+            )
 
         return updated
 
@@ -240,20 +239,40 @@ class HebbianGraphUpdater:
         with get_pool(self.db_path).get_connection() as conn:
             boost_scores: Dict[int, float] = {}
 
+            # Collect all unique (node_a, node_b) pairs needed
+            pairs_needed: Set[Tuple[int, int]] = set()
+            for cand in candidate_node_ids:
+                for top in top_results:
+                    if cand != top:
+                        na, nb = self._ordered(cand, top)
+                        pairs_needed.add((na, nb))
+
+            if not pairs_needed:
+                return {}
+
+            # Build single batched query: WHERE (node_a, node_b) IN (VALUES ...)
+            pairs_list = list(pairs_needed)
+            placeholders = ",".join(f"({a},{b})" for a, b in pairs_list)
+            query = f"""
+                SELECT node_a, node_b, weight
+                FROM hebbian_edges
+                WHERE (node_a, node_b) IN (VALUES {placeholders})
+            """
+            rows = conn.execute(query).fetchall()
+
+            # Build weight lookup
+            pair_weights: Dict[Tuple[int, int], float] = {
+                (r[0], r[1]): r[2] for r in rows
+            }
+
+            # Aggregate weights per candidate
             n_top = len(top_results)
             for cand in candidate_node_ids:
                 total = 0.0
                 for top in top_results:
-                    if cand == top:
-                        continue
-                    na, nb = self._ordered(cand, top)
-                    row = conn.execute(
-                        "SELECT weight FROM hebbian_edges"
-                        " WHERE node_a = ? AND node_b = ?",
-                        (na, nb),
-                    ).fetchone()
-                    if row:
-                        total += row[0]
+                    if cand != top:
+                        na, nb = self._ordered(cand, top)
+                        total += pair_weights.get((na, nb), 0.0)
                 boost_scores[cand] = total / n_top if n_top else 0.0
 
         return boost_scores
@@ -275,13 +294,12 @@ class HebbianGraphUpdater:
 
         with get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            for node_a, node_b in pairs:
-                conn.execute(
-                    "INSERT OR IGNORE INTO hebbian_edges"
-                    " (node_a, node_b, weight, co_activations, last_updated)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (node_a, node_b, 0.0, 0, ts),
-                )
+            conn.executemany(
+                "INSERT OR IGNORE INTO hebbian_edges"
+                " (node_a, node_b, weight, co_activations, last_updated)"
+                " VALUES (?, ?, ?, ?, ?)",
+                [(node_a, node_b, 0.0, 0, ts) for node_a, node_b in pairs],
+            )
             conn.commit()
 
     def decay_unused_edges(self, activated_node_ids: Set[int]) -> int:
@@ -335,8 +353,7 @@ class HebbianGraphUpdater:
 
                 if new_w < 0.01:
                     conn.execute(
-                        "DELETE FROM hebbian_edges"
-                        " WHERE node_a = ? AND node_b = ?",
+                        "DELETE FROM hebbian_edges WHERE node_a = ? AND node_b = ?",
                         (node_a, node_b),
                     )
                 else:
@@ -381,9 +398,9 @@ class HebbianGraphUpdater:
             row = conn.execute(
                 "SELECT COUNT(*), AVG(weight), MAX(weight) FROM hebbian_edges"
             ).fetchone()
-            total  = row[0] or 0
-            avg_w  = row[1] or 0.0
-            max_w  = row[2] or 0.0
+            total = row[0] or 0
+            avg_w = row[1] or 0.0
+            max_w = row[2] or 0.0
 
             top_pairs = conn.execute(
                 "SELECT node_a, node_b, weight, co_activations"
@@ -393,11 +410,9 @@ class HebbianGraphUpdater:
 
             return {
                 "total_edges": total,
-                "avg_weight":  avg_w,
-                "max_weight":  max_w,
-                "top_pairs": [
-                    (r[0], r[1], r[2], r[3]) for r in top_pairs
-                ],
+                "avg_weight": avg_w,
+                "max_weight": max_w,
+                "top_pairs": [(r[0], r[1], r[2], r[3]) for r in top_pairs],
             }
 
 
@@ -424,7 +439,7 @@ if __name__ == "__main__":
     if args.test:
         # Use a fresh temp DB so tests never touch real data.
         tmp_dir = tempfile.mkdtemp()
-        tmp_db  = os.path.join(tmp_dir, "hebb_test.db")
+        tmp_db = os.path.join(tmp_dir, "hebb_test.db")
 
         # Bootstrap minimal schema that HebbianGraphUpdater depends on.
         conn = sqlite3.connect(tmp_db)
@@ -465,5 +480,7 @@ if __name__ == "__main__":
     else:
         u = HebbianGraphUpdater(args.db)
         s = u.stats()
-        print(f"📊 Hebbian Graph — {s['total_edges']} edges"
-              f" | avg={s['avg_weight']:.4f} | max={s['max_weight']:.4f}")
+        print(
+            f"📊 Hebbian Graph — {s['total_edges']} edges"
+            f" | avg={s['avg_weight']:.4f} | max={s['max_weight']:.4f}"
+        )
