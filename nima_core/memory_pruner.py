@@ -22,8 +22,9 @@ from pathlib import Path
 
 # ── Configuration via Environment ───────────────────────────────────────────────
 
-DATA_DIR = Path(os.environ.get('NIMA_DATA_DIR', str(Path.home() / '.nima' / 'memory')))
-DB_PATH = os.environ.get('NIMA_DB_PATH', str(DATA_DIR / 'ladybug.lbug'))
+from nima_core.config import NIMA_DATA_DIR, NIMA_DB_PATH as _cfg_db_path
+DATA_DIR = NIMA_DATA_DIR
+DB_PATH = str(_cfg_db_path)
 REGISTRY_PATH = DATA_DIR / 'suppression_registry.json'
 LOG_PATH = DATA_DIR / 'pruner_log.json'
 

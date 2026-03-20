@@ -33,12 +33,13 @@ from typing import Dict, List, Optional
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
-NIMA_HOME = Path(os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima")))
+from nima_core.config import NIMA_HOME, OPENCLAW_WORKSPACE, OPENCLAW_CONFIG  # noqa: F401
+# (env var reads consolidated into nima_core/config.py)
 PREP_DIR = NIMA_HOME / "precog_prep"
 PRECOG_DB = NIMA_HOME / "memory" / "precognitions.sqlite"
 PREP_TTL = 3600 * 4  # 4 hours before prep goes stale
-WORKSPACE = Path(os.environ.get("OPENCLAW_WORKSPACE", os.path.expanduser("~/.openclaw/workspace")))
-OPENCLAW_CONFIG = Path(os.environ.get("OPENCLAW_CONFIG", os.path.expanduser("~/.openclaw/openclaw.json")))
+WORKSPACE = OPENCLAW_WORKSPACE
+# OPENCLAW_CONFIG imported from nima_core.config above
 
 # ─── Model Tiers (capability-based, not provider-specific) ───────────────────
 #
@@ -315,6 +316,7 @@ def _recall(topic: str, top: int = 3) -> str:
 
 # Action implementations
 def git_status() -> str:
+    """Return a short git status summary for each tracked workspace repo."""
     repos = [WORKSPACE]
     results = []
     for repo in repos:
@@ -329,27 +331,11 @@ def git_status() -> str:
 
 
 def open_prs() -> str:
+    """Return a list of the three most recent open pull requests via the ``gh`` CLI."""
     return _run(["gh", "pr", "list", "--limit", "3", "--json", "number,title", "--jq", '.[] | "#\\(.number) \\(.title)"'], timeout=10)
 
 
-def recall_coding() -> str:
-    return _recall("coding development bugs fixes")
-
-
-def recall_research() -> str:
-    return _recall("research papers neuroscience NIMA")
-
-
-def recall_marketing() -> str:
-    return _recall("marketing brand content campaign")
-
-
-def recall_ops() -> str:
-    return _recall("deploy server infrastructure")
-
-
-def recall_personal() -> str:
-    return _recall("David family personal")
+# recall_* functions -> see RECALL_TOPICS dict below for consolidated implementation
 
 
 def check_topics() -> str:
@@ -504,43 +490,61 @@ def load_design_system() -> str:
     return " | ".join(f.name for f in files[:5]) if files else ""
 
 
-# ─── Recall functions for new categories ─────────────────────────────────────
+# Recall topic registry (replaces 17 identical one-liner functions)
 
-def recall_architecture() -> str:
-    return _recall("architecture system design API schema")
+RECALL_TOPICS: dict[str, str] = {
+    "coding":         "coding development bugs fixes",
+    "research":       "research papers neuroscience NIMA",
+    "marketing":      "marketing brand content campaign",
+    "ops":            "deploy server infrastructure",
+    "personal":       "David family personal",
+    "architecture":   "architecture system design API schema",
+    "debugging":      "debug error fix traceback exception",
+    "learning":       "learning tutorial concept explain",
+    "content":        "blog article content writing editorial",
+    "creative":       "design brand visual creative mockup",
+    "business":       "business strategy revenue product roadmap",
+    "finance":        "finance budget cost invoice expense",
+    "sales":          "sales deal pipeline prospect outreach",
+    "security":       "security auth vulnerability audit permission",
+    "data":           "data analytics dashboard SQL query report",
+    "communication":  "meeting email agenda presentation sync",
+    "philosophy":     "philosophy theology consciousness meaning soul",
+}
 
-def recall_debugging() -> str:
-    return _recall("debug error fix traceback exception")
 
-def recall_learning() -> str:
-    return _recall("learning tutorial concept explain")
+def recall_topic(topic: str) -> str:
+    """Recall memories by topic name. Replaces 17 identical one-liner functions."""
+    keywords = RECALL_TOPICS.get(topic, topic)
+    return _recall(keywords)
 
-def recall_content() -> str:
-    return _recall("blog article content writing editorial")
 
-def recall_creative() -> str:
-    return _recall("design brand visual creative mockup")
+def _make_recall(t: str):
+    """Generate a backward-compatible per-topic shim."""
+    def _recall_fn() -> str:
+        """Return recent memories for topic ``{t}``."""
+        return recall_topic(t)
+    _recall_fn.__name__ = f"recall_{t}"
+    return _recall_fn
 
-def recall_business() -> str:
-    return _recall("business strategy revenue product roadmap")
 
-def recall_finance() -> str:
-    return _recall("finance budget cost invoice expense")
-
-def recall_sales() -> str:
-    return _recall("sales deal pipeline prospect outreach")
-
-def recall_security() -> str:
-    return _recall("security auth vulnerability audit permission")
-
-def recall_data() -> str:
-    return _recall("data analytics dashboard SQL query report")
-
-def recall_communication() -> str:
-    return _recall("meeting email agenda presentation sync")
-
-def recall_philosophy() -> str:
-    return _recall("philosophy theology consciousness meaning soul")
+recall_coding        = _make_recall("coding")
+recall_research      = _make_recall("research")
+recall_marketing     = _make_recall("marketing")
+recall_ops           = _make_recall("ops")
+recall_personal      = _make_recall("personal")
+recall_architecture  = _make_recall("architecture")
+recall_debugging     = _make_recall("debugging")
+recall_learning      = _make_recall("learning")
+recall_content       = _make_recall("content")
+recall_creative      = _make_recall("creative")
+recall_business      = _make_recall("business")
+recall_finance       = _make_recall("finance")
+recall_sales         = _make_recall("sales")
+recall_security      = _make_recall("security")
+recall_data          = _make_recall("data")
+recall_communication = _make_recall("communication")
+recall_philosophy    = _make_recall("philosophy")
 
 
 ACTION_MAP = {

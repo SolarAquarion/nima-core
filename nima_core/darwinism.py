@@ -32,17 +32,20 @@ except ImportError:
 logger = logging.getLogger("nima.darwinism")
 
 # --- Config (all overridable via env vars) ---
-NIMA_HOME      = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
-DB_PATH        = os.environ.get("NIMA_DB", os.path.join(NIMA_HOME, "memory", "ladybug.lbug"))
-OPENCLAW_CFG   = os.environ.get("OPENCLAW_CONFIG", os.path.expanduser("~/.openclaw/openclaw.json"))
+from nima_core.config import NIMA_HOME, DARWIN_THRESHOLD, DARWIN_MAX_CLUSTER, DARWIN_MIN_TEXT, DARWIN_LLM_ENDPOINT, DARWIN_LLM_MODEL  # noqa: F401
+NIMA_HOME      = str(NIMA_HOME)
+from nima_core.config import NIMA_DB_PATH
+DB_PATH        = str(NIMA_DB_PATH)
+from nima_core.config import OPENCLAW_CONFIG
+OPENCLAW_CFG   = str(OPENCLAW_CONFIG)
 
-SIMILARITY_THRESHOLD = float(os.environ.get("DARWIN_THRESHOLD", "0.85"))
-MAX_CLUSTER_SIZE     = int(os.environ.get("DARWIN_MAX_CLUSTER", "5"))
-MIN_TEXT_LENGTH      = int(os.environ.get("DARWIN_MIN_TEXT", "20"))
+SIMILARITY_THRESHOLD = DARWIN_THRESHOLD
+MAX_CLUSTER_SIZE     = DARWIN_MAX_CLUSTER
+MIN_TEXT_LENGTH      = DARWIN_MIN_TEXT
 
 # LLM for merge verification — use cheap/fast model
-LLM_ENDPOINT = os.environ.get("DARWIN_LLM_ENDPOINT", "https://ollama.com/v1/chat/completions")
-LLM_MODEL    = os.environ.get("DARWIN_LLM_MODEL", "gemini-3-flash-preview")
+LLM_ENDPOINT = DARWIN_LLM_ENDPOINT
+LLM_MODEL    = DARWIN_LLM_MODEL
 
 
 def get_llm_api_key() -> Optional[str]:

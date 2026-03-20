@@ -69,7 +69,7 @@ except ImportError:
     PersistenceConfig = None  # type: ignore
     HAS_PERSISTENT = False
 try:
-    from .hyperbolic_memory import HyperbolicSemanticMemory, build_default_hierarchy
+    from nima_core.experimental.hyperbolic_memory import HyperbolicSemanticMemory, build_default_hierarchy
     HAS_HYPERBOLIC = True
 except ImportError:
     HyperbolicSemanticMemory = None  # type: ignore

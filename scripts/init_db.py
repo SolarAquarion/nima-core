@@ -211,6 +211,8 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
         CREATE INDEX IF NOT EXISTS idx_patterns_strength ON nima_patterns(strength);
         CREATE INDEX IF NOT EXISTS idx_suppressed_node ON nima_suppressed_memories(memory_id);
         CREATE INDEX IF NOT EXISTS idx_lucid_surfaced ON nima_lucid_moments(surfaced_at);
+        CREATE INDEX IF NOT EXISTS idx_nodes_layer_timestamp ON memory_nodes(layer, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_nodes_ghost_layer ON memory_nodes(is_ghost, layer);
     """)
     
         conn.commit()

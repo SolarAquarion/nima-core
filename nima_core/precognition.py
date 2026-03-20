@@ -89,9 +89,32 @@ class NimaPrecognition:
         self.lookback_days = lookback_days
         self._conn: Optional[sqlite3.Connection] = None
 
+    def close(self) -> None:
+        """Close the SQLite connection and release resources."""
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except (OSError, IOError, sqlite3.Error) as e:
+                logger.warning(f"Failed to close NimaPrecognition connection: {e}")
+            finally:
+                self._conn = None
+
+    def __del__(self) -> None:
+        """Ensure connection is closed on garbage collection."""
+        self.close()
+
+    def __enter__(self) -> "NimaPrecognition":
+        """Return self to support use as a context manager."""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        """Close the connection when exiting a ``with`` block."""
+        self.close()
+
     # ── SQLite (precognitions store) ──────────────────────────────────────────
 
     def _get_conn(self) -> sqlite3.Connection:
+        """Return a lazily-initialised SQLite connection, creating the DB schema on first use."""
         if self._conn is None:
             self.precog_db_path.parent.mkdir(parents=True, exist_ok=True)
             self._conn = sqlite3.connect(str(self.precog_db_path))

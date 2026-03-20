@@ -10,12 +10,7 @@ from .sparse_block_memory import (
     BlockSelectionLearner,
 )
 
-# Phi Estimator - Integrated Information measurement
-from .phi_estimator import (
-    PhiEstimator,
-    PhiMeasurement,
-    measure_workspace_integration,
-)
+# phi_estimator moved to nima_core.experimental
 
 
 # Schema Extractor - Knowledge extraction from memories
@@ -27,12 +22,7 @@ from .schema_extractor import (
     EventPattern,
 )
 
-# Theory of Mind - Mental state attribution
-from .theory_of_mind import (
-    TheoryOfMind,
-    MentalState,
-    PerspectiveFrame,
-)
+# theory_of_mind moved to nima_core.experimental
 
 # Cross-affect interactions
 from .affect_interactions import (
@@ -99,27 +89,12 @@ __all__ = [
     # Sparse Block Memory
     "SparseBlockMemory",
     "BlockSelectionLearner",
-    # Phi Estimator
-    "PhiEstimator",
-    "PhiMeasurement",
-    "measure_workspace_integration",
-    # Consciousness Workspace
-    "GlobalWorkspace",
-    "WorkspaceEntry",
-    "Agent",
-    "AffectiveCore",
-    "Affects",
-    "ConsciousnessMetacognitive",
     # Schema Extractor
     "SchemaExtractor",
     "Schema",
     "Entity",
     "Relationship",
     "EventPattern",
-    # Theory of Mind
-    "TheoryOfMind",
-    "MentalState",
-    "PerspectiveFrame",
     # Cross-affect interactions
     "apply_cross_affect_interactions",
     "get_interaction_effects",

@@ -25,7 +25,8 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-WORKSPACE_DIR = Path(os.environ.get("LILU_WORKSPACE", str(Path.home() / ".openclaw" / "workspace")))
+from nima_core.config import OPENCLAW_WORKSPACE
+WORKSPACE_DIR = OPENCLAW_WORKSPACE
 NIMA_CORE_DIR = WORKSPACE_DIR / "nima-core"
 MEMORY_DIR = NIMA_CORE_DIR / "storage" / "data"
 ARCHIVE_DIR = MEMORY_DIR / "archive"
