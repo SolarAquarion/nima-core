@@ -17,15 +17,6 @@ from .phi_estimator import (
     measure_workspace_integration,
 )
 
-# Consciousness Workspace - Global Workspace Theory implementation
-from .consciousness_workspace import (
-    GlobalWorkspace,
-    WorkspaceEntry,
-    Agent,
-    AffectiveCore,
-    Affects,
-    ConsciousnessMetacognitive,
-)
 
 # Schema Extractor - Knowledge extraction from memories
 from .schema_extractor import (
