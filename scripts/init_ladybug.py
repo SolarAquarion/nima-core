@@ -205,6 +205,13 @@ MEMORYNODE_COLUMN_MIGRATIONS = [
     ("fe_score",        "DOUBLE",  ""),
 ]
 
+# Turn table column migrations — columns added to Turn after initial schema.
+# The CREATE TABLE statement includes these, but existing DBs need ALTER TABLE.
+TURN_COLUMN_MIGRATIONS = [
+    ("affect_json",  "STRING", ""),
+    ("session_key",  "STRING", ""),
+]
+
 
 # ---------------------------------------------------------------------------
 # Init logic
@@ -274,6 +281,22 @@ def init_ladybug(db_path: Path, dry_run: bool = False) -> None:
     for col, typ, default in MEMORYNODE_COLUMN_MIGRATIONS:
         default_clause = f" {default}" if default else ""
         cypher = f"ALTER TABLE MemoryNode ADD IF NOT EXISTS {col} {typ}{default_clause}"
+        try:
+            conn.execute(cypher)
+            print(f"  ✅ {col} {typ}{default_clause}")
+            changes += 1
+        except Exception as exc:
+            msg = str(exc)
+            if "already exist" in msg.lower() or "already exists" in msg.lower():
+                print(f"  ✓  {col} (already present)")
+            else:
+                print(f"  ⚠️  {col}: {exc}")
+
+    # ── Turn column migrations ─────────────────────────────────────────
+    print("\nColumn migrations (Turn):")
+    for col, typ, default in TURN_COLUMN_MIGRATIONS:
+        default_clause = f" {default}" if default else ""
+        cypher = f"ALTER TABLE Turn ADD IF NOT EXISTS {col} {typ}{default_clause}"
         try:
             conn.execute(cypher)
             print(f"  ✅ {col} {typ}{default_clause}")
