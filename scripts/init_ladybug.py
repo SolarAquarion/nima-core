@@ -181,6 +181,7 @@ NODE_TABLES = NODE_TABLES + [
 # this list to match.
 # Format: (column_name, kuzu_type, default_clause_or_empty_string)
 MEMORYNODE_COLUMN_MIGRATIONS = [
+    # Columns added post-launch (safe to add to existing DBs via ALTER TABLE)
     ("strength",        "FLOAT",   "DEFAULT 1.0"),
     ("decay_rate",      "FLOAT",   "DEFAULT 0.01"),
     ("last_accessed",   "INT64",   "DEFAULT 0"),
@@ -193,6 +194,15 @@ MEMORYNODE_COLUMN_MIGRATIONS = [
     ("themes",          "STRING",  ""),
     ("source_agent",    "STRING",  ""),
     ("model",           "STRING",  ""),
+    # Columns present in current schema but absent from older DB versions
+    # (e.g. DBs created before the full schema was established)
+    ("affect_json",     "STRING",  ""),
+    ("session_key",     "STRING",  ""),
+    ("conversation_id", "STRING",  ""),
+    ("turn_id",         "STRING",  ""),
+    ("summary",         "STRING",  ""),
+    ("who",             "STRING",  ""),
+    ("fe_score",        "DOUBLE",  ""),
 ]
 
 
