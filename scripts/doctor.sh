@@ -29,7 +29,21 @@ else
 fi
 
 python3 -c "import numpy" 2>/dev/null && echo "   ✅ numpy" || { echo "   ❌ numpy missing"; echo "      FIX: pip install numpy"; ISSUES=$((ISSUES + 1)); }
-python3 -c "import real_ladybug; print(f'   ✅ real_ladybug {real_ladybug.version}')" 2>/dev/null || echo "   ℹ️  real_ladybug not installed (optional — needed for LadybugDB)"
+
+# real_ladybug — check version (0.15.2+ required for parameters= keyword arg)
+python3 -c "
+import real_ladybug as lb
+v = getattr(lb, 'version', getattr(lb, '__version__', '?'))
+parts = [int(x) for x in str(v).split('.')[:3] if x.isdigit()]
+ok = parts >= [0, 15, 2]
+icon = '✅' if ok else '❌'
+note = '' if ok else ' (0.15.2+ required — older versions silently fail kuzu param binding)'
+print(f'   {icon} real_ladybug {v}{note}')
+if not ok:
+    print('      FIX: pip install real-ladybug==0.15.2')
+    exit(1)
+" 2>/dev/null || { ISSUES=$((ISSUES + 1)); }
+python3 -c "import real_ladybug" 2>/dev/null || echo "   ℹ️  real_ladybug not installed (optional — needed for LadybugDB)"
 echo ""
 
 # ── Node.js ──────────────────────────────────────────────────────────────────
@@ -133,37 +147,94 @@ if [ "${NIMA_DB_BACKEND:-sqlite}" = "ladybug" ]; then
     if [ -f "$LADYBUG_DB" ]; then
         SIZE=$(du -h "$LADYBUG_DB" | cut -f1)
         echo "   ✅ LadybugDB: $LADYBUG_DB ($SIZE)"
-        python3 -c "
-import sys
-import real_ladybug as lb
-db = lb.Database('$LADYBUG_DB')
-conn = lb.Connection(db)
+        LB_EXIT=$(python3 << LBEOF
+import sys, sqlite3
 try:
-    conn.execute('LOAD VECTOR')
-    print('   ✅ LOAD VECTOR: works (mutations safe)')
+    import real_ladybug as lb
+except ImportError:
+    print("   ❌ real_ladybug not installed — cannot open LadybugDB")
+    print("      FIX: pip install real-ladybug==0.15.2")
+    sys.exit(3)
+
+db = lb.Database("$LADYBUG_DB")
+conn = lb.Connection(db)
+
+# 1. INSTALL + LOAD VECTOR
+try:
+    conn.execute("INSTALL vector")
+except Exception:
+    pass
+try:
+    conn.execute("LOAD VECTOR")
+    print("   ✅ LOAD VECTOR: OK")
 except Exception as e:
-    print(f'   ⚠️  LOAD VECTOR failed: {e}')
-nodes = list(conn.execute('MATCH (n:MemoryNode) RETURN count(n)'))[0][0]
-print(f'   📊 {nodes} LadybugDB nodes')
-# Schema drift check — verify critical columns exist
+    print(f"   ❌ LOAD VECTOR failed: {e}")
+    print("      FIX: Recreate the DB — real_ladybug version mismatch likely")
+    sys.exit(2)
+
+# 2. INSERT smoke test (catches the 0.15.1 vector-index-not-loaded bug)
+try:
+    conn.execute("CREATE (n:MemoryNode {id: -999, text: 'doctor_smoke_test', layer: 0, timestamp: 0})")
+    conn.execute("MATCH (n:MemoryNode WHERE n.id = -999) DETACH DELETE n")
+    print("   ✅ Insert smoke test: OK")
+except Exception as e:
+    print(f"   ❌ Insert smoke test FAILED: {e}")
+    print("      This usually means the DB was created with an older real_ladybug.")
+    print("      FIX: Backup + recreate DB:")
+    print(f"        cp $LADYBUG_DB $LADYBUG_DB.bak && rm -rf $LADYBUG_DB")
+    print(f"        python3 scripts/init_ladybug.py --db $LADYBUG_DB")
+    print(f"        python3 scripts/migrate_sqlite_to_ladybug.py --db $SQLITE_DB --ladybug $LADYBUG_DB")
+    sys.exit(2)
+
+# 3. Node count
+lbug_nodes = list(conn.execute("MATCH (n:MemoryNode) RETURN count(n)"))[0][0]
+lbug_non_ghost = list(conn.execute("MATCH (n:MemoryNode) WHERE n.is_ghost = false RETURN count(n)"))[0][0]
+print(f"   📊 {lbug_nodes} LadybugDB nodes ({lbug_non_ghost} non-ghost)")
+
+# 4. Schema drift — all columns from MEMORYNODE_COLUMN_MIGRATIONS plus base columns
+ALL_COLS = [
+    'is_ghost','strength','decay_rate','last_accessed','dismissal_count','recall_count',
+    'memory_type','importance','emotions','themes','source_agent','model',
+    'affect_json','session_key','conversation_id','turn_id','summary','who','fe_score',
+]
 missing = []
-for col in ['is_ghost', 'strength', 'decay_rate', 'dismissal_count', 'recall_count']:
+for col in ALL_COLS:
     try:
-        conn.execute(f'MATCH (n:MemoryNode) RETURN n.{col} LIMIT 0')
+        conn.execute(f"MATCH (n:MemoryNode) RETURN n.{col} LIMIT 0")
     except Exception:
         missing.append(col)
 if missing:
-    print(f'   ⚠️  LadybugDB schema drift — missing columns: {missing}')
-    print('      FIX: python3 scripts/init_ladybug.py')
+    print(f"   ❌ Schema drift — missing columns: {', '.join(missing)}")
+    print("      FIX: python3 scripts/init_ladybug.py --db $LADYBUG_DB")
     sys.exit(2)
 else:
-    print('   ✅ LadybugDB schema: all required columns present')
-" 2>/dev/null || echo "   ⚠️  Could not connect to LadybugDB"
-if [ $? -eq 2 ]; then
-    ISSUES=$((ISSUES + 1))
-fi
+    print("   ✅ Schema: all required columns present")
+
+# 5. SQLite vs LadybugDB node count drift
+try:
+    sq = sqlite3.connect("$SQLITE_DB")
+    sqlite_count = sq.execute("SELECT COUNT(*) FROM memory_nodes WHERE is_ghost = 0").fetchone()[0]
+    sq.close()
+    diff = sqlite_count - lbug_non_ghost
+    if diff > 100:
+        print(f"   ⚠️  SQLite has {sqlite_count} nodes but LadybugDB has {lbug_non_ghost} — {diff} un-migrated")
+        print(f"      FIX: python3 scripts/migrate_sqlite_to_ladybug.py --db $SQLITE_DB --ladybug $LADYBUG_DB")
+    elif diff > 0:
+        print(f"   ✅ Node sync: {diff} SQLite nodes pending migration (within tolerance)")
+    else:
+        print(f"   ✅ Node sync: LadybugDB in sync with SQLite ({lbug_non_ghost} nodes)")
+except Exception as e:
+    print(f"   ⚠️  Could not compare SQLite vs LadybugDB counts: {e}")
+
+sys.exit(0)
+LBEOF
+)
+        LB_STATUS=$?
+        if [ $LB_STATUS -eq 2 ]; then ISSUES=$((ISSUES + 1)); fi
+        if [ $LB_STATUS -eq 3 ]; then ISSUES=$((ISSUES + 1)); fi
     else
-        echo "   ⚠️  NIMA_DB_BACKEND=ladybug but $LADYBUG_DB not found — run: python3 scripts/init_ladybug.py"
+        echo "   ❌ NIMA_DB_BACKEND=ladybug but $LADYBUG_DB not found"
+        echo "      FIX: python3 scripts/init_ladybug.py --db $LADYBUG_DB"
         ISSUES=$((ISSUES + 1))
     fi
 elif [ -f "$LADYBUG_DB" ]; then
@@ -418,6 +489,121 @@ else
     echo "   ❌ nima-precognition-miner, nima-precognitive-actions"
     echo "   ⚠️  nima-delta-scorer, nima-deduplication, lucid-memory-moments"
     WARNINGS=$((WARNINGS + 1))
+fi
+echo ""
+
+# ── Environment Variables ─────────────────────────────────────────────────────
+echo "🌍 Environment"
+
+# NIMA_HOME
+if [ -n "$NIMA_HOME" ] && [ -d "$NIMA_HOME" ]; then
+    echo "   ✅ NIMA_HOME=$NIMA_HOME"
+else
+    echo "   ⚠️  NIMA_HOME not set or directory missing (defaults to ~/.nima)"
+    echo "      FIX: Set NIMA_HOME in ~/.nima/.env or openclaw.json env section"
+    WARNINGS=$((WARNINGS + 1))
+fi
+
+# NIMA_DB_BACKEND
+DB_BACKEND="${NIMA_DB_BACKEND:-sqlite}"
+if [ "$DB_BACKEND" = "ladybug" ]; then
+    echo "   ✅ NIMA_DB_BACKEND=ladybug"
+elif [ "$DB_BACKEND" = "sqlite" ]; then
+    echo "   ✅ NIMA_DB_BACKEND=sqlite"
+    [ -f "$LADYBUG_DB" ] && echo "   ℹ️  LadybugDB file exists — consider setting NIMA_DB_BACKEND=ladybug"
+else
+    echo "   ❌ NIMA_DB_BACKEND=$DB_BACKEND (invalid — use 'ladybug' or 'sqlite')"
+    ISSUES=$((ISSUES + 1))
+fi
+
+# Check for old/conflicting env vars
+python3 -c "
+import os
+old_vars = {
+    'NIMA_LADYBUG_ENABLED': 'use NIMA_DB_BACKEND=ladybug instead',
+    'NIMA_STORE':           'use NIMA_DB_BACKEND instead',
+    'NIMA_LLM_BASE':        'use NIMA_LLM_BASE_URL instead (missing _URL suffix)',
+    'NIMA_LLM_KEY':         'use NIMA_LLM_API_KEY instead',
+}
+found = []
+for var, note in old_vars.items():
+    if os.environ.get(var):
+        found.append((var, note))
+if found:
+    for var, note in found:
+        print(f'   ⚠️  {var} is set but deprecated — {note}')
+        print(f'      FIX: Remove {var} from ~/.nima/.env and openclaw.json env')
+else:
+    print('   ✅ No deprecated env vars found')
+" 2>/dev/null
+
+# NIMA_BOT_NAME / NIMA_IDENTITY_NAME
+[ -n "$NIMA_BOT_NAME" ] && echo "   ✅ NIMA_BOT_NAME=$NIMA_BOT_NAME" || { echo "   ⚠️  NIMA_BOT_NAME not set — affect identity may show as 'agent'"; echo "      FIX: Set NIMA_BOT_NAME=<botname> in openclaw.json env"; WARNINGS=$((WARNINGS + 1)); }
+[ -n "$NIMA_IDENTITY_NAME" ] && echo "   ✅ NIMA_IDENTITY_NAME=$NIMA_IDENTITY_NAME" || echo "   ⚠️  NIMA_IDENTITY_NAME not set (falls back to NIMA_BOT_NAME)"
+echo ""
+
+# ── LLM Configuration ────────────────────────────────────────────────────────
+echo "🤖 LLM (Precognition)"
+python3 -c "
+import os, urllib.request, json, sys
+
+provider  = os.environ.get('NIMA_LLM_PROVIDER', '')
+api_key   = os.environ.get('NIMA_LLM_API_KEY', '') or os.environ.get('OPENAI_API_KEY', '')
+base_url  = os.environ.get('NIMA_LLM_BASE_URL', 'https://api.openai.com/v1')
+model     = os.environ.get('NIMA_LLM_MODEL', 'gpt-4o-mini')
+
+if not api_key:
+    print('   ❌ No LLM API key found (NIMA_LLM_API_KEY or OPENAI_API_KEY)')
+    print('      Precognition mining will fail silently without an LLM key.')
+    print('      FIX: Set NIMA_LLM_API_KEY in openclaw.json env section')
+    print('           and NIMA_LLM_BASE_URL / NIMA_LLM_MODEL for non-OpenAI providers')
+    sys.exit(1)
+
+print(f'   ✅ NIMA_LLM_API_KEY: set ({len(api_key)} chars)')
+print(f'   ✅ NIMA_LLM_BASE_URL: {base_url}')
+print(f'   ✅ NIMA_LLM_MODEL: {model}')
+
+# Warn if base_url is OpenAI default but key looks like MiniMax/other
+if 'api.openai.com' in base_url and api_key.startswith('sk-cp-'):
+    print('   ⚠️  Key looks like MiniMax but NIMA_LLM_BASE_URL points to api.openai.com')
+    print('      FIX: Set NIMA_LLM_BASE_URL=https://api.minimax.io/v1')
+elif 'api.openai.com' in base_url and not api_key.startswith('sk-'):
+    print('   ⚠️  Unusual key format for OpenAI endpoint — verify NIMA_LLM_BASE_URL')
+" 2>/dev/null || ISSUES=$((ISSUES + 1))
+echo ""
+
+# ── Cron Job Quality ─────────────────────────────────────────────────────────
+echo "🔕 Cron Silence Gates"
+if [ -f "$CRON_FILE" ]; then
+    python3 -c "
+import json
+
+with open('$CRON_FILE') as f:
+    d = json.load(f)
+jobs = d.get('jobs', [])
+
+SIGNAL_JOBS = ['precognition-miner', 'precognitive-actions', 'lucid-memory-moments', 'lucid-moments']
+issues = 0
+ok = 0
+for j in jobs:
+    jid = j.get('id','')
+    name = j.get('name','').lower()
+    msg  = j.get('payload',{}).get('message','') or j.get('payload',{}).get('text','')
+    if any(k in jid.lower() or k in name for k in SIGNAL_JOBS):
+        if 'no_signal' in msg or 'NOTHING' in msg or 'output nothing' in msg.lower():
+            ok += 1
+        else:
+            print(f'   ⚠️  {jid} — missing silence gate (will report even when no data)')
+            print(f'      FIX: Add to message: \"If output contains no_signal, output NOTHING and stop.\"')
+            issues += 1
+
+if issues == 0 and ok > 0:
+    print(f'   ✅ All {ok} signal-gated cron jobs have silence gates')
+elif issues == 0 and ok == 0:
+    print('   ✅ No signal-gated jobs found')
+" 2>/dev/null
+else
+    echo "   ℹ️  No cron file found — skipping silence gate check"
 fi
 echo ""
 
