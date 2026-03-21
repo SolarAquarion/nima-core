@@ -145,14 +145,15 @@ def build_params(row: dict) -> dict:
         "last_accessed": int(row.get("last_accessed") or 0),
         "is_ghost": bool(row.get("is_ghost", 0)),
         "dismissal_count": int(row.get("dismissal_count") or 0),
-        "themes": row.get("themes") or "[]",
-        # LadybugDB-only columns — defaults
+        # kuzu treats "[]" as array literal in param binding, causing vector type errors
+        "themes": "" if row.get("themes") in (None, "[]", "{}") else row["themes"],
+        # LadybugDB-only columns — defaults (kuzu rejects None for typed columns)
         "recall_count": 0,
-        "memory_type": None,
-        "importance": None,
-        "emotions": None,
-        "source_agent": None,
-        "model": None,
+        "memory_type": row.get("memory_type") or "",
+        "importance": float(row["importance"]) if row.get("importance") is not None else 0.0,
+        "emotions": row.get("emotions") or "",
+        "source_agent": row.get("source_agent") or "",
+        "model": row.get("model") or "",
     }
 
     if embedding is not None:
@@ -324,9 +325,13 @@ def main():
 
     # CRITICAL: Load VECTOR extension before any CREATE/SET/DELETE on FLOAT[512] columns
     try:
+        conn.execute("INSTALL vector")
+    except Exception:
+        pass
+    try:
         conn.execute("LOAD VECTOR")
     except Exception as e:
-        logger.debug("LOAD VECTOR skipped (extension not installed): %s", e)
+        logger.warning("LOAD VECTOR failed — FLOAT[512] inserts will fail: %s", e)
 
     # Fetch all non-ghost rows
     cursor = sqlite_conn.execute(
