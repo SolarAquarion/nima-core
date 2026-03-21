@@ -5,6 +5,79 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-03-20
+
+### Added
+- **LadybugDB column migrations** (`init_ladybug.py`) — `MEMORYNODE_COLUMN_MIGRATIONS` list with idempotent `ALTER TABLE MemoryNode ADD IF NOT EXISTS` loop. Schema drift can no longer silently recur after install. Wired into `upgrade.sh` (Step 5) and `doctor.sh` (schema drift check).
+- **`scripts/migrate_sqlite_to_ladybug.py`** — Idempotent one-shot SQLite → LadybugDB migration. Supports `--dry-run`, `--force`, `--verbose`. Batch size 100; skips by `id` (safe to re-run).
+- **Canonical LLM env vars** (`nima_core/llm_config.py`) — `NIMA_LLM_PROVIDER`, `NIMA_LLM_API_KEY`, `NIMA_LLM_MODEL`, `NIMA_LLM_BASE_URL` as the single source of truth for all LLM config. Provider inferred from base URL when not set. Old provider-specific vars (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) preserved as silent-only fallbacks.
+- **Readiness thresholds for cron jobs** — Lucid moments and precognition are now silent no-ops until sufficient data exists. Configurable via CLI flags:
+  - Lucid moments: `--min-total-memories` (default 25), `--min-candidate-count` (default 3)
+  - Precognition: `--min-memory-count` (default 25), `--min-pattern-count` (default 2), `--min-pattern-confidence` (default 0.35), `--min-prediction-confidence` (default 0.6)
+  - Precog actions: `MIN_PRECOG_COUNT` (default 1), `MIN_PRECOG_CONFIDENCE` (default 0.6)
+- **`allowSubagentRecall`** feature in `nima-recall-live` — sub-agents can read NIMA memories when flag is set; writes are always blocked for sub-agents.
+- **Updated `.env.example`** — fully documents all current env vars with inline defaults and grouped sections.
+
+### Fixed
+- `ProtocolNode` schema: `INTEGER` → `INT64` (Kùzu does not accept `INTEGER` type).
+- `INSTALL.md`: venv path corrected from `~/.nima/.venv` → `~/.nima/venv`.
+- `before_response_send` hook removed from `nima-affect` (hook does not exist in OpenClaw); tone hint injection moved to `before_agent_start` via `formatAffectContext()`.
+- Shell quoting bug in safe `.env` parser — replaced `source`/`.` with `grep | cut` to prevent arbitrary shell execution.
+- `python3 -m pip` used throughout scripts instead of bare `pip`.
+- Bare `except` blocks replaced with specific exception types; `print()` debug calls replaced with proper `logging` calls.
+- Ghost export, recall dict, connection leak, and composite index issues.
+- N+1 queries in `hebbian_updater` — `executemany` UPSERT + batch `IN` query.
+
+### Changed
+- `NIMA_DB_BACKEND` is now the canonical backend selector (`sqlite` | `ladybug`). Legacy vars `NIMA_STORE` and `NIMA_LADYBUG_ENABLED=true` map via fallback chain.
+- `upgrade.sh` — `init_ladybug.py` gated on `NIMA_DB_BACKEND=ladybug`; decoupled from `HAS_SQLITE` gate.
+- `doctor.sh` — schema drift now increments `ISSUES` counter; `NIMA_STORE` refs replaced with `NIMA_DB_BACKEND`.
+- `install.sh` — added `--sqlite` / `--ladybug` / `--no-interactive` flags + interactive LadybugDB prompt (skipped when stdin is not a TTY).
+- All LLM-using modules refactored to use `resolve_llm_config()` from `nima_core/llm_config.py`: `llm_client.py`, `lucid_moments.py`, `precognition.py`, `memory_pruner.py`, `dream/*`, `darwinism.py`, `config.py`.
+
+## [3.0.4] - 2026-02-23
+
+### Fixed
+- Darwinian memory — ghost verification LLM call stability under high load
+- nima-query CLI — correct handling of empty result sets
+- install.sh — idempotent directory creation on fresh installs
+- Various README and documentation alignment fixes
+
+### Changed
+- Version bump: 3.0.0 → 3.0.4
+- All versions in README and SKILL.md aligned to 3.0.4
+
+## [3.0.0] - 2026-02-23
+
+### Added
+- **Darwinian Memory** (`nima_core/darwinism.py`) — Clusters similar memories via cosine similarity, marks duplicates as ghosts via LLM verification. Survival-of-the-fittest approach: semantically redundant memories fade out over time.
+- **Installer** (`install.sh`) — One-command setup: LadybugDB, hooks, directories, embedder config.
+- **OpenClaw hooks bundled** — All three hooks (`nima-memory`, `nima-recall-live`, `nima-affect`) ship with `index.js` entry points in `openclaw_hooks/`.
+- **nima-query CLI** — Unified database query interface across SQLite and LadybugDB backends.
+
+### Changed
+- All cognitive modules unified under single package import surface.
+- README rewritten with full architecture diagram and configuration reference.
+- Version bump: 2.5.0 → 3.0.0 (major — signals stable cognitive stack)
+
+## [2.5.0] - 2026-02-21
+
+### Added
+- **Hive Mind** (`nima_core/hive_mind.py`) — Multi-agent memory sharing via shared DB + optional Redis pub/sub. `build_agent_context()` aggregates memories across agents; `capture_agent_result()` stores agent outputs.
+- **Precognition** (`nima_core/precognition.py`) — Temporal pattern mining → predictive memory pre-loading. Mines recurring patterns from episodic memory; generates predictions for upcoming contexts.
+- **Lucid Moments** (`nima_core/lucid_moments.py`) — Spontaneous surfacing of emotionally-resonant memories. Safety features: trauma filtering, quiet hours, daily caps.
+
+### Changed
+- Version bump: 2.4.0 → 2.5.0
+
+## [2.4.0] - 2026-02-20
+
+### Added
+- **Dream Consolidation** (`nima_core/dream_consolidation.py`) — Nightly synthesis engine. Extracts insights and patterns from episodic memory via LLM; writes structured dream logs to `~/.nima/dreams/`.
+
+### Changed
+- Version bump: 2.3.0 → 2.4.0
+
 ## [2.3.0] - 2026-02-19
 
 ### Added
