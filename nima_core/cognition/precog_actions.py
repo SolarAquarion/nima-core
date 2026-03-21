@@ -22,26 +22,27 @@ API:
 """
 
 import json
-import os
+import logging
 import re
 import subprocess
 import sys
 import time
 from datetime import datetime
-from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-import logging
+from nima_core.config import NIMA_HOME, OPENCLAW_WORKSPACE, OPENCLAW_CONFIG
+
 logger = logging.getLogger(__name__)
 
 # ─── Config ───────────────────────────────────────────────────────────────────
-
-from nima_core.config import NIMA_HOME, OPENCLAW_WORKSPACE, OPENCLAW_CONFIG  # noqa: F401
 # (env var reads consolidated into nima_core/config.py)
 PREP_DIR = NIMA_HOME / "precog_prep"
 PRECOG_DB = NIMA_HOME / "memory" / "precognitions.sqlite"
 PREP_TTL = 3600 * 4  # 4 hours before prep goes stale
 WORKSPACE = OPENCLAW_WORKSPACE
+MIN_PRECOG_COUNT = 1
+MIN_PRECOG_CONFIDENCE = 0.6
+MIN_ACTIONABLE_CATEGORIES = 1
 # OPENCLAW_CONFIG imported from nima_core.config above
 
 # ─── Model Tiers (capability-based, not provider-specific) ───────────────────
@@ -607,6 +608,59 @@ ACTION_MAP = {
 }
 
 
+def get_useful_precognitions() -> List[Dict]:
+    """Return only precognitions strong enough to justify prep work."""
+    useful = []
+    for precog in get_active_precognitions():
+        confidence = float(precog.get("confidence", 0.0) or 0.0)
+        if confidence < MIN_PRECOG_CONFIDENCE:
+            continue
+        useful.append(precog)
+    return useful
+
+
+def assess_prepare_readiness() -> Dict[str, Any]:
+    """Assess whether precognitive prep has enough useful signal to run."""
+    active = get_active_precognitions()
+    useful = get_useful_precognitions()
+    categories = set()
+    for precog in useful:
+        categories.update(classify(precog.get("prediction_text", "")))
+
+    if len(active) < MIN_PRECOG_COUNT:
+        return {
+            "ready": False,
+            "reason": f"no active precognitions ({len(active)}/{MIN_PRECOG_COUNT})",
+            "active_count": len(active),
+            "useful_count": len(useful),
+            "categories": [],
+        }
+    if not useful:
+        return {
+            "ready": False,
+            "reason": f"no precognitions above confidence threshold ({MIN_PRECOG_CONFIDENCE:.0%})",
+            "active_count": len(active),
+            "useful_count": 0,
+            "categories": [],
+        }
+    if len(categories) < MIN_ACTIONABLE_CATEGORIES:
+        return {
+            "ready": False,
+            "reason": f"no actionable preparation categories ({len(categories)}/{MIN_ACTIONABLE_CATEGORIES})",
+            "active_count": len(active),
+            "useful_count": len(useful),
+            "categories": sorted(categories),
+        }
+    return {
+        "ready": True,
+        "reason": "ok",
+        "active_count": len(active),
+        "useful_count": len(useful),
+        "categories": sorted(categories),
+        "precogs": useful,
+    }
+
+
 # ─── Core API ────────────────────────────────────────────────────────────────
 
 def get_active_precognitions() -> List[Dict]:
@@ -636,9 +690,18 @@ def prepare() -> Dict:
     """Run all preparation actions based on active precognitions."""
     PREP_DIR.mkdir(parents=True, exist_ok=True)
     
-    precogs = get_active_precognitions()
-    if not precogs:
-        return {"status": "no_predictions", "actions": []}
+    readiness = assess_prepare_readiness()
+    if not readiness.get("ready"):
+        return {
+            "status": "no_signal",
+            "reason": readiness.get("reason", "not ready"),
+            "active_count": readiness.get("active_count", 0),
+            "useful_count": readiness.get("useful_count", 0),
+            "categories": readiness.get("categories", []),
+            "actions": {},
+        }
+
+    precogs = readiness.get("precogs", [])
     
     # Classify all predictions
     all_categories = set()
@@ -697,6 +760,16 @@ def prepare() -> Dict:
         "precog_count": len(precogs),
     }
     
+    if not results:
+        return {
+            "status": "no_signal",
+            "reason": "no actionable preparation work produced output",
+            "active_count": readiness.get("active_count", 0),
+            "useful_count": readiness.get("useful_count", 0),
+            "categories": list(all_categories),
+            "actions": {},
+        }
+
     cache_path = PREP_DIR / "latest.json"
     cache_path.write_text(json.dumps(prep, indent=2))
     
@@ -739,7 +812,12 @@ def status() -> str:
     """Show current prep status."""
     cache_path = PREP_DIR / "latest.json"
     if not cache_path.exists():
-        return "No preparation cached."
+        readiness = assess_prepare_readiness()
+        return (
+            "No preparation cached. "
+            f"Current readiness: {readiness.get('reason')} "
+            f"(active={readiness.get('active_count', 0)}, useful={readiness.get('useful_count', 0)})."
+        )
     
     prep = json.loads(cache_path.read_text())
     age_min = (int(time.time()) - prep.get("timestamp", 0)) / 60
@@ -780,7 +858,8 @@ if __name__ == "__main__":
     
     if cmd == "prepare":
         result = prepare()
-        print(json.dumps(result, indent=2))
+        if result.get("status") != "no_signal":
+            print(json.dumps(result, indent=2))
     elif cmd == "status":
         print(status())
     elif cmd == "clear":

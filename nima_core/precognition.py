@@ -32,7 +32,7 @@ import struct
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,12 @@ class NimaPrecognition:
         llm_model: Optional[str] = None,
         voyage_api_key: Optional[str] = None,
         lookback_days: int = 30,
+        min_memory_count: int = 25,
+        min_pattern_count: int = 2,
+        min_pattern_frequency: int = 3,
+        min_pattern_confidence: float = 0.35,
+        min_prediction_confidence: float = 0.6,
+        min_predictions_to_store: int = 1,
     ):
         """
         Args:
@@ -90,6 +96,12 @@ class NimaPrecognition:
         self.llm_model = llm_config.model
         self.voyage_api_key = voyage_api_key or os.environ.get("VOYAGE_API_KEY", "")
         self.lookback_days = lookback_days
+        self.min_memory_count = max(1, int(min_memory_count))
+        self.min_pattern_count = max(1, int(min_pattern_count))
+        self.min_pattern_frequency = max(1, int(min_pattern_frequency))
+        self.min_pattern_confidence = float(min_pattern_confidence)
+        self.min_prediction_confidence = float(min_prediction_confidence)
+        self.min_predictions_to_store = max(1, int(min_predictions_to_store))
         self._conn: Optional[sqlite3.Connection] = None
 
     def close(self) -> None:
@@ -229,6 +241,77 @@ class NimaPrecognition:
         return patterns
 
     # ── LLM Prediction Generation ─────────────────────────────────────────────
+
+    def assess_readiness(self) -> Dict[str, Any]:
+        """Assess whether there is enough history to mine useful precognitions."""
+        report: Dict[str, Any] = {
+            "ready": False,
+            "reason": "unknown",
+            "memory_count": 0,
+            "lookback_days": self.lookback_days,
+        }
+        if not HAS_LADYBUG or not self.db_path:
+            report["reason"] = "memory database unavailable"
+            return report
+        if not Path(self.db_path).exists():
+            report["reason"] = f"memory database missing: {self.db_path}"
+            return report
+
+        db = lb.Database(self.db_path)
+        conn = lb.Connection(db)
+        try:
+            conn.execute("LOAD VECTOR")
+        except Exception:
+            pass
+
+        cutoff_ms = int((datetime.now() - timedelta(days=self.lookback_days)).timestamp() * 1000)
+        query = f"""
+        MATCH (n:MemoryNode)
+        WHERE n.is_ghost = false AND n.timestamp >= {cutoff_ms}
+        RETURN COUNT(n)
+        """
+        try:
+            row = conn.execute(query).fetchone()
+            memory_count = int((row[0] if row else 0) or 0)
+        except Exception as e:
+            logger.error(f"Precognition readiness query failed: {e}")
+            report["reason"] = "readiness query failed"
+            return report
+
+        report["memory_count"] = memory_count
+        if memory_count < self.min_memory_count:
+            report["reason"] = f"insufficient recent memory history ({memory_count}/{self.min_memory_count})"
+            return report
+
+        report["ready"] = True
+        report["reason"] = "ok"
+        return report
+
+    def filter_useful_patterns(self, patterns: List[Dict]) -> List[Dict]:
+        """Keep only patterns that meet conservative usefulness thresholds."""
+        useful = []
+        for pattern in patterns:
+            confidence = float(pattern.get("confidence", 0.0) or 0.0)
+            frequency = int(pattern.get("frequency", 0) or 0)
+            if confidence < self.min_pattern_confidence:
+                continue
+            if frequency < self.min_pattern_frequency:
+                continue
+            useful.append(pattern)
+        return useful
+
+    def filter_useful_precognitions(self, precognitions: List[Dict]) -> List[Dict]:
+        """Drop low-confidence or empty predictions before storage."""
+        useful = []
+        for p in precognitions:
+            what = str(p.get("what", "") or "").strip()
+            confidence = float(p.get("confidence", 0.0) or 0.0)
+            if not what:
+                continue
+            if confidence < self.min_prediction_confidence:
+                continue
+            useful.append({**p, "what": what, "confidence": confidence})
+        return useful
 
     def generate_precognitions(self, patterns: List[Dict]) -> List[Dict]:
         """Call LLM to generate predictions from mined patterns."""
@@ -400,10 +483,61 @@ class NimaPrecognition:
         Full pipeline: mine patterns → generate predictions → store.
         Returns dict with counts.
         """
+        readiness = self.assess_readiness()
+        if not readiness.get("ready"):
+            return {
+                "status": "no_signal",
+                "reason": readiness.get("reason", "not ready"),
+                "memory_count": readiness.get("memory_count", 0),
+                "patterns": 0,
+                "useful_patterns": 0,
+                "generated": 0,
+                "useful_predictions": 0,
+                "stored": 0,
+            }
+
         patterns = self.mine_patterns()
-        precogs = self.generate_precognitions(patterns)
-        stored = self.store_precognitions(precogs)
-        return {"patterns": len(patterns), "generated": len(precogs), "stored": stored}
+        useful_patterns = self.filter_useful_patterns(patterns)
+        if len(useful_patterns) < self.min_pattern_count:
+            return {
+                "status": "no_signal",
+                "reason": f"not enough recurring patterns ({len(useful_patterns)}/{self.min_pattern_count})",
+                "memory_count": readiness.get("memory_count", 0),
+                "patterns": len(patterns),
+                "useful_patterns": len(useful_patterns),
+                "generated": 0,
+                "useful_predictions": 0,
+                "stored": 0,
+            }
+
+        precogs = self.generate_precognitions(useful_patterns)
+        useful_precogs = self.filter_useful_precognitions(precogs)
+        if len(useful_precogs) < self.min_predictions_to_store:
+            return {
+                "status": "no_signal",
+                "reason": (
+                    f"no actionable precognitions above confidence threshold "
+                    f"({len(useful_precogs)}/{self.min_predictions_to_store})"
+                ),
+                "memory_count": readiness.get("memory_count", 0),
+                "patterns": len(patterns),
+                "useful_patterns": len(useful_patterns),
+                "generated": len(precogs),
+                "useful_predictions": len(useful_precogs),
+                "stored": 0,
+            }
+
+        stored = self.store_precognitions(useful_precogs)
+        return {
+            "status": "ok",
+            "reason": "ok",
+            "memory_count": readiness.get("memory_count", 0),
+            "patterns": len(patterns),
+            "useful_patterns": len(useful_patterns),
+            "generated": len(precogs),
+            "useful_predictions": len(useful_precogs),
+            "stored": stored,
+        }
 
     def cleanup_expired(self) -> int:
         """Mark expired predictions as expired."""
@@ -431,17 +565,23 @@ if __name__ == "__main__":
 
     if cmd == "mine":
         result = pc.run_mining_cycle()
-        print(f"Mining complete: {result['patterns']} patterns → "
-              f"{result['generated']} predictions generated, "
-              f"{result['stored']} stored.")
-        print(json.dumps(result))
+        if result.get("status") == "ok":
+            print(f"Mining complete: {result['useful_patterns']} useful patterns → "
+                  f"{result['useful_predictions']} useful predictions, "
+                  f"{result['stored']} stored.")
+            print(json.dumps(result))
     elif cmd == "status":
+        readiness = pc.assess_readiness()
         conn = pc._get_conn()
         total = conn.execute("SELECT COUNT(*) FROM precognitions").fetchone()[0]
         active = conn.execute(
             "SELECT COUNT(*) FROM precognitions WHERE status IN ('active','pending')"
         ).fetchone()[0]
-        print(f"Precognitions: {total} total, {active} active/pending")
+        print(
+            f"Precognitions: {total} total, {active} active/pending | "
+            f"readiness: {readiness.get('reason')} | "
+            f"recent memories: {readiness.get('memory_count', 0)}"
+        )
         rows = conn.execute(
             "SELECT what, confidence, status FROM precognitions ORDER BY rowid DESC LIMIT 5"
         ).fetchall()
