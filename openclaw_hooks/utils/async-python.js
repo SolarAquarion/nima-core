@@ -62,7 +62,9 @@ export async function execPython(scriptOrCommand, args = [], options = {}) {
       cwd,
       maxBuffer: 10 * 1024 * 1024,
     });
-    return { stdout: stdout || "", stderr: stderr || "" };
+    // Return stdout string directly — callers use result.trim() / result directly.
+    // stderr is discarded here; callers that need it use their own execFile calls.
+    return stdout || "";
   } catch (error) {
     const msg = error.stderr || error.message || String(error);
     throw new Error(`Python execution failed: ${msg}`);
