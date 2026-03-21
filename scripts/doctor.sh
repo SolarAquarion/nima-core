@@ -563,12 +563,48 @@ print(f'   ✅ NIMA_LLM_API_KEY: set ({len(api_key)} chars)')
 print(f'   ✅ NIMA_LLM_BASE_URL: {base_url}')
 print(f'   ✅ NIMA_LLM_MODEL: {model}')
 
-# Warn if base_url is OpenAI default but key looks like MiniMax/other
-if 'api.openai.com' in base_url and api_key.startswith('sk-cp-'):
-    print('   ⚠️  Key looks like MiniMax but NIMA_LLM_BASE_URL points to api.openai.com')
-    print('      FIX: Set NIMA_LLM_BASE_URL=https://api.minimax.io/v1')
-elif 'api.openai.com' in base_url and not api_key.startswith('sk-'):
-    print('   ⚠️  Unusual key format for OpenAI endpoint — verify NIMA_LLM_BASE_URL')
+# Detect provider from base_url and validate key format matches
+KNOWN_PROVIDERS = {
+    'api.openai.com':        {'name': 'OpenAI',       'key_prefix': 'sk-',      'note': None},
+    'api.anthropic.com':     {'name': 'Anthropic',    'key_prefix': 'sk-ant-',  'note': None},
+    'api.minimax.io':        {'name': 'MiniMax',      'key_prefix': 'sk-cp-',   'note': None},
+    'api.groq.com':          {'name': 'Groq',         'key_prefix': 'gsk_',     'note': None},
+    'api.together.xyz':      {'name': 'Together',     'key_prefix': 'tog-',     'note': None},
+    'openrouter.ai':         {'name': 'OpenRouter',   'key_prefix': 'sk-or-',   'note': None},
+    'api.deepseek.com':      {'name': 'DeepSeek',     'key_prefix': 'sk-',      'note': None},
+    'api.mistral.ai':        {'name': 'Mistral',      'key_prefix': None,       'note': None},
+    'generativelanguage.google': {'name': 'Gemini',   'key_prefix': 'AI',       'note': None},
+    'localhost':             {'name': 'local/Ollama', 'key_prefix': None,       'note': 'local endpoint — no key needed'},
+    '127.0.0.1':             {'name': 'local/Ollama', 'key_prefix': None,       'note': 'local endpoint — no key needed'},
+    'litellm':               {'name': 'LiteLLM',      'key_prefix': None,       'note': 'proxy — key format varies'},
+}
+
+detected = None
+for host, info in KNOWN_PROVIDERS.items():
+    if host in base_url:
+        detected = info
+        break
+
+if detected:
+    name = detected['name']
+    prefix = detected['key_prefix']
+    note = detected.get('note')
+    if note:
+        print(f'   ✅ Provider detected: {name} ({note})')
+    elif prefix and not api_key.startswith(prefix):
+        print(f'   ⚠️  Provider looks like {name} (base_url: {base_url})')
+        print(f'      but key does not start with expected prefix \"{prefix}\"')
+        print(f'      This may cause auth failures — verify NIMA_LLM_API_KEY and NIMA_LLM_BASE_URL match')
+    else:
+        print(f'   ✅ Provider detected: {name} — key format looks correct')
+elif 'api.openai.com' not in base_url:
+    # Unknown provider — just confirm user has set a custom base
+    print(f'   ✅ Custom LLM endpoint: {base_url}')
+else:
+    # Default OpenAI endpoint
+    if not api_key.startswith('sk-'):
+        print(f'   ⚠️  Using OpenAI endpoint but key format is unexpected (does not start with sk-)')
+        print(f'      FIX: Verify NIMA_LLM_BASE_URL matches your provider')
 " 2>/dev/null || ISSUES=$((ISSUES + 1))
 echo ""
 
