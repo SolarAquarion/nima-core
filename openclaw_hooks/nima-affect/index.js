@@ -304,7 +304,9 @@ function loadState(statePath, baseline) {
 
 function saveState(statePath, state) {
   try {
-    const dir = statePath.substring(0, statePath.lastIndexOf("/"));
+    // Use dirname() to handle both Unix (/) and Windows (\) separators
+    // statePath.lastIndexOf("/") returns -1 on Windows, giving dirname ""
+    const dir = dirname(statePath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     // Atomic write: write to .tmp file, then rename
     const tmpPath = statePath + '.tmp';
