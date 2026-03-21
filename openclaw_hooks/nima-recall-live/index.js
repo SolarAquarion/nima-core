@@ -177,12 +177,13 @@ function extractUserMessage(prompt) {
     if (line.startsWith("[message_id:")) continue;
     if (line.startsWith("<media:") && !line.includes("<media:audio>")) continue;
     if (line.startsWith("{") || line.startsWith("}")) continue; // JSON fragments
-    if (line.startsWith('"') && line.endsWith(',')) continue; // JSON fields
+    // JSON key-value lines: "key": "value" or "key": value — with or without trailing comma
+    if (/^"[^"]+"\s*:\s*/.test(line)) continue;
     if (line.includes("doctorHint") || line.includes("sessionKey")) continue;
     if (line.includes("[NIMA RECALL")) continue; // Don't re-query our own output
     // Strip metadata injection lines
     if (line.includes("Conversation info (untrusted metadata)")) continue;
-    if (line.includes('"sender"') || line.includes('"message_id"')) continue;
+    if (line.includes("Sender (untrusted metadata)")) continue;
     if (line.startsWith("```json") || line.startsWith("```")) continue;
     if (line.includes("gateway-client")) continue;
     
