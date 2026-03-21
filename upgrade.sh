@@ -287,6 +287,43 @@ if ! $SKIP_HOOKS; then
     else
         echo "   ✅ Updated $PY_UPDATED nima_core Python file(s)"
     fi
+
+    # ── Step 4c: Sync nima_core/ to legacy clawd/skills path if it exists ────
+    # Some bots (e.g. Pinky) have a separate install under clawd/skills/nima-core
+    # that cron jobs may reference. Keep it in sync to prevent version drift.
+    LEGACY_NIMA_CORE=""
+    for candidate in \
+        "$HOME/clawd/skills/nima-core/nima_core" \
+        "$HOME/.clawd/skills/nima-core/nima_core" \
+        "/home/$(whoami)/clawd/skills/nima-core/nima_core"; do
+        if [ -d "$candidate" ] && [ "$candidate" != "$SCRIPT_DIR/nima_core" ]; then
+            LEGACY_NIMA_CORE="$candidate"
+            break
+        fi
+    done
+
+    if [ -n "$LEGACY_NIMA_CORE" ]; then
+        echo ""
+        echo "📋 Step 4c: Syncing nima_core to legacy path: $LEGACY_NIMA_CORE"
+        LEGACY_UPDATED=0
+        while IFS= read -r -d '' src_py; do
+            rel="$(realpath --relative-to="$PY_SRC" "$src_py" 2>/dev/null || echo "${src_py#$PY_SRC/}")"
+            dest_py="$LEGACY_NIMA_CORE/$rel"
+            if ! diff -q "$src_py" "$dest_py" > /dev/null 2>&1; then
+                if ! $DRY_RUN; then
+                    mkdir -p "$(dirname "$dest_py")"
+                    cp "$src_py" "$dest_py"
+                fi
+                echo "   🔄 legacy nima_core/$rel"
+                LEGACY_UPDATED=$((LEGACY_UPDATED + 1))
+            fi
+        done < <(find "$PY_SRC" -name "*.py" -not -path "*/__pycache__/*" -print0)
+        if [ "$LEGACY_UPDATED" -eq 0 ]; then
+            echo "   ✅ Legacy nima_core already up to date"
+        else
+            echo "   ✅ Updated $LEGACY_UPDATED legacy nima_core file(s)"
+        fi
+    fi
 else
     echo "📋 Step 4: Skipping hooks (--skip-hooks)"
 fi
