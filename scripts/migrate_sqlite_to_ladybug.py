@@ -118,8 +118,8 @@ def node_exists(conn, node_id: int) -> bool:
         result = conn.execute(
             "MATCH (n:MemoryNode {id: $id}) RETURN n.id",
             parameters={"id": node_id}
-        ).fetch()
-        return len(result) > 0
+        )
+        return result.has_next()
     except Exception:
         return False
 
