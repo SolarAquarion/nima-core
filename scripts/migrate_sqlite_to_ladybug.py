@@ -99,7 +99,7 @@ EMBEDDING_DIM = 512
 # Helpers
 # ---------------------------------------------------------------------------
 
-def parse_embedding(blob) -> list | None:
+def parse_embedding(blob) -> "list | None":
     """Unpack raw BLOB bytes into a list of 512 floats, or return None."""
     if blob is None:
         return None
