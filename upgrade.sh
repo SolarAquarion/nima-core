@@ -70,6 +70,21 @@ echo "================================="
 if $DRY_RUN; then echo "🔍 DRY RUN — no changes will be made"; fi
 echo ""
 
+# ── Step 0: Pull latest code ──────────────────────────────────────────────────
+echo "📋 Step 0: Pulling latest code..."
+if git -C "$SCRIPT_DIR" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    if ! $DRY_RUN; then
+        git -C "$SCRIPT_DIR" fetch origin main:refs/remotes/origin/main --force --quiet 2>/dev/null || true
+        git -C "$SCRIPT_DIR" reset --hard origin/main --quiet 2>/dev/null || true
+        echo "   ✅ Repo: $(git -C "$SCRIPT_DIR" log --oneline -1)"
+    else
+        echo "   [dry-run] Would pull: origin/main"
+    fi
+else
+    echo "   ⚠️  Not a git repo — skipping pull (running from extracted archive?)"
+fi
+echo ""
+
 # ── Step 1: Detect Current Installation ──────────────────────────────────────
 echo "📋 Step 1: Detecting current installation..."
 
@@ -235,6 +250,43 @@ if ! $SKIP_HOOKS; then
     done
     
     echo "   Updated: $UPDATED | Skipped: $SKIPPED | New: $ADDED"
+
+    # ── Step 4b: Sync core Python package (nima_core/) ───────────────────────
+    # nima_core/ Python files are NOT user-customizable — always overwrite.
+    # Cognitive modules (precog_actions, lucid_moments, precognition, etc.)
+    # must always match the repo version to pick up threshold/silence fixes.
+    echo ""
+    echo "📋 Step 4b: Syncing nima_core Python package..."
+    PY_SRC="$SCRIPT_DIR/nima_core"
+    PY_UPDATED=0
+    if [ -d "$PY_SRC" ]; then
+        for hook in nima-memory nima-recall-live nima-affect; do
+            HOOK_DEST="$EXTENSIONS_DIR/$hook"
+            if [ ! -d "$HOOK_DEST" ]; then continue; fi
+            DEST_NIMA="$HOOK_DEST/nima_core"
+            if [ -d "$DEST_NIMA" ]; then
+                # Sync all .py files, always overwrite (core logic, not user config)
+                while IFS= read -r -d '' src_py; do
+                    rel="$(realpath --relative-to="$PY_SRC" "$src_py" 2>/dev/null || echo "${src_py#$PY_SRC/}")"
+                    dest_py="$DEST_NIMA/$rel"
+                    if ! diff -q "$src_py" "$dest_py" > /dev/null 2>&1; then
+                        if ! $DRY_RUN; then
+                            mkdir -p "$(dirname "$dest_py")"
+                            cp "$src_py" "$dest_py"
+                        fi
+                        echo "   🔄 $hook/nima_core/$rel"
+                        PY_UPDATED=$((PY_UPDATED + 1))
+                    fi
+                done < <(find "$PY_SRC" -name "*.py" -not -path "*/__pycache__/*" -print0)
+                break  # nima_core is shared — only need to sync once
+            fi
+        done
+    fi
+    if [ "$PY_UPDATED" -eq 0 ]; then
+        echo "   ✅ nima_core Python package already up to date"
+    else
+        echo "   ✅ Updated $PY_UPDATED nima_core Python file(s)"
+    fi
 else
     echo "📋 Step 4: Skipping hooks (--skip-hooks)"
 fi
