@@ -325,8 +325,8 @@ def main():
     # CRITICAL: Load VECTOR extension before any CREATE/SET/DELETE on FLOAT[512] columns
     try:
         conn.execute("LOAD VECTOR")
-    except (OSError, RuntimeError) as e:
-        logger.debug("LOAD VECTOR skipped (may not exist yet): %s", e)
+    except Exception as e:
+        logger.debug("LOAD VECTOR skipped (extension not installed): %s", e)
 
     # Fetch all non-ghost rows
     cursor = sqlite_conn.execute(
