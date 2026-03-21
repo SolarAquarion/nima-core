@@ -117,7 +117,7 @@ def node_exists(conn, node_id: int) -> bool:
     try:
         result = conn.execute(
             "MATCH (n:MemoryNode {id: $id}) RETURN n.id",
-            {"id": node_id}
+            parameters={"id": node_id}
         ).fetch()
         return len(result) > 0
     except Exception:
@@ -220,7 +220,7 @@ def insert_node(conn, params: dict) -> None:
             model: $model
         })
         """
-    conn.execute(query, params)
+    conn.execute(query, parameters=params)
 
 
 def upsert_node(conn, params: dict) -> None:
@@ -278,7 +278,7 @@ def upsert_node(conn, params: dict) -> None:
             n.source_agent = $source_agent,
             n.model = $model
         """
-    conn.execute(query, params)
+    conn.execute(query, parameters=params)
 
 
 # ---------------------------------------------------------------------------
