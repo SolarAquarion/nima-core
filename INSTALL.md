@@ -616,7 +616,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognition mining. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.precognition mine. Report how many patterns and precognitions were generated.",
+      "message": "Run NIMA precognition mining. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.precognition mine. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"no_patterns\\\", output NOTHING and stop. Otherwise report how many patterns and precognitions were generated.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 120
     },
@@ -632,7 +632,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognitive actions preparation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.cognition.precog_actions prepare. Report winning tier, recommended model, mood, and actions completed.",
+      "message": "Run NIMA precognitive actions preparation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.cognition.precog_actions prepare. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 60
     },
@@ -664,7 +664,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA lucid memory moments. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.lucid_moments surface. Report any memories surfaced.",
+      "message": "Run NIMA lucid memory moments. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.lucid_moments surface. If the output is empty or contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report any memories surfaced.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 60
     },
