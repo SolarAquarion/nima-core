@@ -44,6 +44,24 @@ from nima_core.llm_config import resolve_llm_config
 
 logger = logging.getLogger(__name__)
 
+
+def _strip_thinking_tags(text: str) -> str:
+    """Strip <think>...</think> and similar reasoning blocks from LLM output.
+
+    Models like DeepSeek-R1, QwQ, and Claude with thinking enabled wrap
+    internal reasoning in XML-like tags that should not be shown to users.
+    """
+    import re
+    # Match <think>...</think> across multiple lines, non-greedy
+    text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    # Also strip other common reasoning tag patterns
+    text = re.sub(r'<reasoning>.*?</reasoning>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'\[thinking\].*?\[/thinking\]', '', text, flags=re.DOTALL | re.IGNORECASE)
+    # Clean up any leftover blank lines
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines).strip()
+
+
 try:
     import real_ladybug as lb
     HAS_LADYBUG = True
@@ -337,6 +355,9 @@ class LucidMoments:
         try:
             from nima_core.llm_client import llm_complete
             result = llm_complete(user_prompt, max_tokens=150, system=self.persona_prompt)
+            # Strip reasoning/thinking tags from models like DeepSeek, QwQ, etc.
+            if result:
+                result = _strip_thinking_tags(result)
             return result or memory.get("text", "")[:300]
         except ImportError:
             logger.info("LLM enrichment disabled: failed to import LLM client")
