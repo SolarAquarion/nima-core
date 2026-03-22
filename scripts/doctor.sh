@@ -194,6 +194,7 @@ print(f"   📊 {lbug_nodes} LadybugDB nodes ({lbug_non_ghost} non-ghost)")
 # 4. Schema drift — all columns from MEMORYNODE_COLUMN_MIGRATIONS plus base columns
 ALL_COLS = [
     'is_ghost','strength','decay_rate','last_accessed','dismissal_count','recall_count',
+    'recall_total','recall_successes','bayes_confidence',
     'memory_type','importance','emotions','themes','source_agent','model',
     'affect_json','session_key','conversation_id','turn_id','summary','who','fe_score',
 ]

@@ -97,10 +97,20 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-        cur = conn.execute(
-            "SELECT id, strength, decay_rate, last_accessed, recall_total, recall_successes "
-            "FROM memory_nodes WHERE is_ghost = 0"
-        )
+        
+        # Check which columns exist (handle schema drift)
+        cursor = conn.execute("PRAGMA table_info(memory_nodes)")
+        existing_cols = {row[1] for row in cursor.fetchall()}
+        has_recall_cols = 'recall_total' in existing_cols and 'recall_successes' in existing_cols
+        
+        # Build query based on available columns
+        if has_recall_cols:
+            query = "SELECT id, strength, decay_rate, last_accessed, recall_total, recall_successes FROM memory_nodes WHERE is_ghost = 0"
+        else:
+            query = "SELECT id, strength, decay_rate, last_accessed FROM memory_nodes WHERE is_ghost = 0"
+            logger.warning("recall_total/recall_successes columns missing — using defaults")
+        
+        cur = conn.execute(query)
         rows = cur.fetchall()
         if not rows:
             print("no_signal")
@@ -109,13 +119,23 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
         updates = []
         ghost_ids = []
 
-        for (nid, strength, decay_rate, last_acc, recall_total, recall_successes) in rows:
-            strength  = strength  or 1.0
-            decay_r   = decay_rate or DECAY_RATE
-            last_acc  = last_acc  or NOW_TS
-            days      = _days_since(last_acc)
-            new_str   = _decayed_strength(strength, days) if days > 0 else strength
-            new_fe    = _bayesian_fe(recall_total or 0, recall_successes or 0)
+        for row in rows:
+            nid = row[0]
+            strength = row[1] or 1.0
+            decay_r = row[2] or DECAY_RATE
+            last_acc = row[3] or NOW_TS
+            
+            # Use recall columns if available, otherwise default to 0
+            if has_recall_cols:
+                recall_total = row[4] or 0
+                recall_successes = row[5] or 0
+            else:
+                recall_total = 0
+                recall_successes = 0
+                
+            days = _days_since(last_acc)
+            new_str = _decayed_strength(strength, days) if days > 0 else strength
+            new_fe = _bayesian_fe(recall_total, recall_successes)
 
             if new_str < GHOST_THRESH:
                 ghost_ids.append(nid)

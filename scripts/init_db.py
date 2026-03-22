@@ -30,6 +30,26 @@ def get_db_path(args_path: Optional[str] = None) -> Path:
     return Path(nima_home) / 'memory' / 'graph.sqlite'
 
 
+def _migrate_memory_nodes_columns(conn: sqlite3.Connection) -> None:
+    """Add missing columns to memory_nodes table for existing databases."""
+    cursor = conn.execute("PRAGMA table_info(memory_nodes)")
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    
+    # Columns to add if missing: (name, type, default)
+    migrations = [
+        ('recall_total', 'INTEGER', '0'),
+        ('recall_successes', 'INTEGER', '0'),
+        ('bayes_confidence', 'REAL', '0.5'),
+    ]
+    
+    for col_name, col_type, default in migrations:
+        if col_name not in existing_cols:
+            try:
+                conn.execute(f"ALTER TABLE memory_nodes ADD COLUMN {col_name} {col_type} DEFAULT {default}")
+            except sqlite3.OperationalError:
+                pass  # Column might already exist or other error
+
+
 def init_database(db_path: Path, verbose: bool = False) -> None:
     """Initialize the NIMA database with tables, indexes, and FTS."""
     
@@ -65,7 +85,10 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
             last_accessed INTEGER DEFAULT 0,
             is_ghost INTEGER DEFAULT 0,
             dismissal_count INTEGER DEFAULT 0,
-            themes TEXT DEFAULT '[]'
+            themes TEXT DEFAULT '[]',
+            recall_total INTEGER DEFAULT 0,
+            recall_successes INTEGER DEFAULT 0,
+            bayes_confidence REAL DEFAULT 0.5
         );
 
         -- Memory relationships (graph edges)
@@ -214,6 +237,9 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
         CREATE INDEX IF NOT EXISTS idx_nodes_layer_timestamp ON memory_nodes(layer, timestamp);
         CREATE INDEX IF NOT EXISTS idx_nodes_ghost_layer ON memory_nodes(is_ghost, layer);
     """)
+    
+    # Migrate: add missing columns to existing memory_nodes table
+    _migrate_memory_nodes_columns(conn)
     
         conn.commit()
         
