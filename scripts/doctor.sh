@@ -724,23 +724,37 @@ for job in jobs:
         continue
     
     # Look for "python3 -m nima_core.X" or "-m nima_core.X" patterns
-    matches = re.findall(r'(?:python3\s+-m|\.venv/bin/python\d*\s+-m)\s+([\w.]+)', msg)
+    # Module names are alphanumeric with underscores, stop at non-word chars
+    matches = re.findall(r'(?:python3\s+-m|\.venv/bin/python\d*\s+-m)\s+([\w]+(?:\.[\w]+)*)', msg)
     for module in matches:
         # Check if module exists in nima_core
-        try:
-            result = subprocess.run(
-                ["python3", "-c", f"import {module}"],
-                capture_output=True,
-                timeout=5
-            )
-            if result.returncode != 0:
-                print(f"   ❌ {job.get('name', job.get('id', '?'))}")
-                print(f"      Module '{module}' not found in Python path")
-                print(f"      Command: {msg[:80]}...")
-                print(f"      FIX: Check module name or install nima_core properly")
-                issues += 1
-        except Exception as e:
-            print(f"   ⚠️  Could not validate {module}: {e}")
+        # Try system python first, then venv paths mentioned in the message
+        python_paths = ["python3"]
+        venv_match = re.search(r'(\.venv|venv)/bin/python(\d*(?:\.\d*)?)', msg)
+        if venv_match:
+            venv_path = venv_match.group(0)
+            python_paths.insert(0, venv_path)
+        
+        found = False
+        for py_path in python_paths:
+            try:
+                result = subprocess.run(
+                    [py_path, "-c", f"import {module}"],
+                    capture_output=True,
+                    timeout=5
+                )
+                if result.returncode == 0:
+                    found = True
+                    break
+            except Exception:
+                continue
+        
+        if not found:
+            print(f"   ❌ {job.get('name', job.get('id', '?'))}")
+            print(f"      Module '{module}' not found in Python path")
+            print(f"      Command: {msg[:80]}...")
+            print(f"      FIX: Check module name or install nima_core properly")
+            issues += 1
 
 if issues == 0:
     print("   ✅ All cron job Python modules found")
