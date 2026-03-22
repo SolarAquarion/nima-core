@@ -46,6 +46,45 @@ if not ok:
 python3 -c "import real_ladybug" 2>/dev/null || echo "   ℹ️  real_ladybug not installed (optional — needed for LadybugDB)"
 echo ""
 
+# ── uv Environment (Standard) ───────────────────────────────────────────────
+echo "🚀 uv Environment (Standard)"
+
+if command -v uv &> /dev/null; then
+    UV_VERSION=$(uv --version 2>&1)
+    echo "   ✅ uv: $UV_VERSION"
+    
+    REPO_DIR="${NIMA_HOME}/repo"
+    if [ -d "$REPO_DIR/.venv" ]; then
+        echo "   ✅ .venv exists at $REPO_DIR/.venv"
+        
+        if "$REPO_DIR/.venv/bin/python" -c "import nima_core" 2>/dev/null; then
+            echo "   ✅ nima_core importable"
+        else
+            echo "   ❌ nima_core not importable"
+            echo "      FIX: cd $REPO_DIR && uv pip install -e ."
+            ISSUES=$((ISSUES + 1))
+        fi
+        
+        if "$REPO_DIR/.venv/bin/python" -c "import real_ladybug" 2>/dev/null; then
+            echo "   ✅ real_ladybug in .venv"
+        else
+            echo "   ⚠️  real_ladybug not in .venv"
+            echo "      FIX: cd $REPO_DIR && uv pip install real-ladybug==0.15.2"
+        fi
+    else
+        echo "   ❌ .venv not found at $REPO_DIR/.venv"
+        echo "      FIX: cd $REPO_DIR && uv venv .venv && uv pip install -e ."
+        echo "      Or run: ./install.sh (fresh) or ./migrate-to-uv.sh (migrate)"
+        ISSUES=$((ISSUES + 1))
+    fi
+else
+    echo "   ❌ uv not installed"
+    echo "      FIX: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "      Then: ./install.sh or ./migrate-to-uv.sh"
+    ISSUES=$((ISSUES + 1))
+fi
+echo ""
+
 # ── Node.js ──────────────────────────────────────────────────────────────────
 echo "📦 Node.js"
 if command -v node &> /dev/null; then
