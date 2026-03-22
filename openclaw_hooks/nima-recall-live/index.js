@@ -673,6 +673,64 @@ export const metadata = {
   version: "1.0.0"
 };
 
+// ─── Lucid Moments Integration ────────────────────────────────────────────
+// Option 1: Auto-inject pending lucid moments into context
+const PENDING_LUCID_FILE = join(os.homedir(), ".nima", "memory", "pending_lucid_moment.txt");
+const LUCID_ACK_FILE = join(os.homedir(), ".nima", "memory", "lucid_acknowledged.json");
+
+function getAcknowledgedLucids() {
+  try {
+    if (existsSync(LUCID_ACK_FILE)) {
+      return JSON.parse(readFileSync(LUCID_ACK_FILE, "utf-8"));
+    }
+  } catch (e) {}
+  return {};
+}
+
+function acknowledgeLucid(lucidText) {
+  try {
+    const acks = getAcknowledgedLucids();
+    acks[Buffer.from(lucidText).toString("base64").substring(0, 32)] = Date.now();
+    writeFileSync(LUCID_ACK_FILE, JSON.stringify(acks, null, 2));
+  } catch (e) {}
+}
+
+function isLucidAcknowledged(lucidText) {
+  const acks = getAcknowledgedLucids();
+  const hash = Buffer.from(lucidText).toString("base64").substring(0, 32);
+  const ackTime = acks[hash];
+  if (!ackTime) return false;
+  // Auto-expire acknowledgments after 24 hours
+  return (Date.now() - ackTime) < 24 * 60 * 60 * 1000;
+}
+
+function injectPendingLucidMoment(event) {
+  try {
+    if (!existsSync(PENDING_LUCID_FILE)) return false;
+    const lucidText = readFileSync(PENDING_LUCID_FILE, "utf-8").trim();
+    if (!lucidText || isLucidAcknowledged(lucidText)) return false;
+    
+    // Inject into prompt context
+    const injection = `\n\n[💭 A memory just surfaced — relevant to your thoughts:]\n${lucidText}\n`;
+    if (typeof event.prompt === "string") {
+      event.prompt = injection + event.prompt;
+    } else if (event.messages && Array.isArray(event.messages)) {
+      // For structured messages, prepend as system context
+      event.messages.unshift({
+        role: "system",
+        content: `[Recently surfaced memory]: ${lucidText}`
+      });
+    }
+    
+    console.error(`[nima-recall-live] 💭 Injected lucid moment into context`);
+    return true;
+  } catch (e) {
+    console.error(`[nima-recall-live] Lucid injection error: ${e.message}`);
+    return false;
+  }
+}
+// ─── End Lucid Moments Integration ────────────────────────────────────────
+
 export default function nimaRecallLivePlugin(api, config) {
   const log = api.log || console;
   const skipSubagents = config?.skipSubagents !== false;
@@ -681,6 +739,9 @@ export default function nimaRecallLivePlugin(api, config) {
   log.info?.("[nima-recall-live] Live recall hook loaded");
   
   api.on("before_agent_start", async (event, ctx) => {
+    // 💭 Option 1: Inject pending lucid moments before recall
+    const lucidInjected = injectPendingLucidMoment(event);
+    
     // Extract conversation ID from prompt format: [Telegram David Dorta id:5556407150 ...]
     const promptText = typeof event?.prompt === 'string' ? event.prompt : '';
     const channelMatch = promptText.match(/\[(Telegram|Discord|Signal|WhatsApp)\s+[^\]]*id:(\d+)/i);

@@ -114,6 +114,7 @@ class LucidMoments:
         trauma_keywords: Optional[List[str]] = None,
         min_total_memories: int = 25,
         min_candidate_count: int = 3,
+        session_key: Optional[str] = None,
     ):
         """
         Args:
@@ -158,6 +159,7 @@ class LucidMoments:
         self.trauma_keywords = trauma_keywords or _TRAUMA_KEYWORDS
         self.min_total_memories = max(1, int(min_total_memories))
         self.min_candidate_count = max(1, int(min_candidate_count))
+        self.session_key = session_key  # For session linking (Option 3)
 
     # ── State ─────────────────────────────────────────────────────────────────
 
@@ -390,6 +392,10 @@ class LucidMoments:
         if not enriched:
             return None
 
+        # Option 2: Boost memory strength (make it stickier)
+        # Option 3: Link to current session
+        self._strengthen_and_link_memory(candidate["id"], self.session_key or "cron")
+
         # Update state
         state = self._load_state()
         state["last_surfaced_at"] = datetime.now().isoformat()
@@ -407,6 +413,50 @@ class LucidMoments:
                 logger.error(f"Delivery callback failed: {e}")
 
         return enriched
+
+    def _strengthen_and_link_memory(self, memory_id: str, session_key: str) -> None:
+        """Option 2: Boost memory strength. Option 3: Link to session."""
+        if not HAS_LADYBUG or not self.db_path:
+            return
+        
+        try:
+            db = lb.Database(str(self.db_path))
+            conn = lb.Connection(db)
+            now_ts = int(datetime.now().timestamp() * 1000)
+            
+            # Option 2: Boost strength by 50%, increment surface_count
+            try:
+                conn.execute(
+                    f"MATCH (n:MemoryNode) WHERE n.id = {memory_id} "
+                    f"SET n.strength = n.strength * 1.5, "
+                    f"    n.surface_count = coalesce(n.surface_count, 0) + 1, "
+                    f"    n.last_surfaced = {now_ts}"
+                )
+                logger.debug(f"Boosted strength for memory {memory_id}")
+            except Exception as e:
+                logger.warning(f"Strength boost failed: {e}")
+            
+            # Option 3: Create session edge if session_key provided
+            if session_key and session_key != "unknown":
+                try:
+                    # First ensure Session node exists
+                    conn.execute(
+                        f"MERGE (s:Session {{id: '{session_key}'}}) "
+                        f"SET s.last_active = {now_ts}"
+                    )
+                    # Create edge from memory to session
+                    conn.execute(
+                        f"MATCH (n:MemoryNode), (s:Session) "
+                        f"WHERE n.id = {memory_id} AND s.id = '{session_key}' "
+                        f"MERGE (n)-[r:SURFACED_IN]->(s) "
+                        f"SET r.at = {now_ts}, r.type = 'lucid'"
+                    )
+                    logger.debug(f"Linked memory {memory_id} to session {session_key}")
+                except Exception as e:
+                    logger.warning(f"Session linking failed: {e}")
+            
+        except Exception as e:
+            logger.error(f"Strengthen/link failed: {e}")
 
     def force_surface(self) -> Optional[str]:
         """Surface a memory immediately, ignoring timing gates."""
@@ -439,11 +489,13 @@ def main():
     parser.add_argument("--model",    default=None, help="LLM model override (defaults to NIMA_LLM_MODEL)")
     parser.add_argument("--min-total-memories", type=int, default=25, help="Minimum memory count required before surfacing")
     parser.add_argument("--min-candidate-count", type=int, default=3, help="Minimum eligible candidate count required after filtering")
+    parser.add_argument("--session-key", default=None, help="Session key for memory linking (Option 3)")
     args = parser.parse_args()
 
     nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
     db_path   = args.db or os.path.join(nima_home, "memory", "ladybug.lbug")
     api_key   = args.api_key
+    session_key = args.session_key or os.environ.get("OPENCLAW_SESSION_KEY", "cron")
 
     delivered_text = []
 
@@ -466,6 +518,7 @@ def main():
         delivery_callback=capture_or_print,
         min_total_memories=args.min_total_memories,
         min_candidate_count=args.min_candidate_count,
+        session_key=session_key,  # Store for linking
     )
 
     if args.status:
