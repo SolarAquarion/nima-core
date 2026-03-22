@@ -124,18 +124,26 @@ except:
 conn.close()
 " 2>/dev/null
 
-    # Check themes column (v3.3.3+)
+    # Check SQLite schema columns (including delta_scorer requirements)
     python3 -c "
-import sqlite3
+import sqlite3, sys
 conn = sqlite3.connect('$SQLITE_DB')
-cols = [c[1] for c in conn.execute('PRAGMA table_info(memory_nodes)').fetchall()]
-if 'themes' in cols:
-    print('   ✅ Schema: themes column present (v3.3.3+)')
+cols = {c[1] for c in conn.execute('PRAGMA table_info(memory_nodes)').fetchall()}
+ALL_REQUIRED = [
+    'themes', 'recall_total', 'recall_successes', 'bayes_confidence',
+    'is_ghost', 'strength', 'decay_rate', 'last_accessed', 'fe_score',
+    'dismissal_count', 'affect_json', 'session_key', 'conversation_id',
+    'turn_id', 'summary', 'who',
+]
+missing = [c for c in ALL_REQUIRED if c not in cols]
+if missing:
+    print(f'   ❌ SQLite schema drift — missing columns: {\", \".join(missing)}')
+    print(f'      FIX: python3 scripts/init_db.py --verbose')
+    sys.exit(1)
 else:
-    print('   ❌ Schema: themes column MISSING')
-    print('      FIX: python3 scripts/init_db.py --verbose')
+    print(f'   ✅ SQLite schema: all {len(ALL_REQUIRED)} required columns present')
 conn.close()
-" 2>/dev/null
+" 2>/dev/null || ISSUES=$((ISSUES + 1))
 else
     echo "   ⚠️  SQLite not found — run init_db.py to create it"
     echo "      FIX: python3 scripts/init_db.py --verbose"

@@ -238,15 +238,15 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
         CREATE INDEX IF NOT EXISTS idx_nodes_ghost_layer ON memory_nodes(is_ghost, layer);
     """)
     
-    # Migrate: add missing columns to existing memory_nodes table
-    _migrate_memory_nodes_columns(conn)
+        # Migrate: add missing columns to existing memory_nodes table
+        _migrate_memory_nodes_columns(conn)
     
-    conn.commit()
+        conn.commit()
     
-    # Verify tables created
-    cursor = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-    )
+        # Verify tables created
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        )
         tables = [row[0] for row in cursor.fetchall()]
     finally:
         conn.close()
