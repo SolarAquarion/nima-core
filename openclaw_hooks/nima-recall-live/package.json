@@ -2,8 +2,10 @@
   "name": "nima-recall-live",
   "version": "3.0.7",
   "type": "module",
-  "main": "index.js",
+  "main": "./index.js",
   "openclaw": {
+    "id": "nima-recall-live",
+    "main": "./index.js",
     "hooks": {
       "before_agent_start": {
         "priority": 15

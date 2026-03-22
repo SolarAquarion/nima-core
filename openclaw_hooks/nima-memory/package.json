@@ -2,5 +2,9 @@
   "name": "nima-memory",
   "version": "3.0.7",
   "type": "module",
-  "main": "index.js"
+  "main": "./index.js",
+  "openclaw": {
+    "id": "nima-memory",
+    "main": "./index.js"
+  }
 }

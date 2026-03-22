@@ -256,13 +256,7 @@ if [ -d "openclaw_hooks" ]; then
     echo "🔌 Installing OpenClaw hooks..."
     mkdir -p "$EXTENSIONS_DIR"
     
-    # Copy shared utils first (required by nima-recall-live)
-    if [ -d "openclaw_hooks/utils" ]; then
-        cp -r openclaw_hooks/utils "$EXTENSIONS_DIR/"
-        echo "   ✅ utils/async-python.js"
-    fi
-    
-    # Copy each hook directory
+    # Copy each hook directory (utils/ is NOT copied — code is now inlined per plugin)
     for hook in nima-memory nima-recall-live nima-affect skill-router; do
         if [ -d "openclaw_hooks/$hook" ]; then
             cp -r "openclaw_hooks/$hook" "$EXTENSIONS_DIR/"

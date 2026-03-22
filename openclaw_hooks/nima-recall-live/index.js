@@ -2,21 +2,56 @@
  * NIMA Live Recall Hook
  * ======================
  * Queries experiential memory on EVERY message via before_agent_start.
- * Lightweight: FTS5 search only (no full graph traversal), ~50-100ms.
  * 
- * Hooks:
- *   before_agent_start → query recent user message against graph → prepend memories
- * 
- * Author: NIMA Core Team
- * Date: Feb 14, 2026
+ * NOTE: This plugin is self-contained per OpenClaw security requirements.
+ * All utilities are inlined — no cross-directory imports allowed.
  */
 
-import { execFileSync } from "node:child_process";
-import { execPython } from "../utils/async-python.js"; // Async wrapper
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdtempSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
+
+// ─── Inlined from utils/async-python.js (Security: no cross-dir imports) ───
+const execFilePromise = promisify(execFile);
+
+function resolvePythonBin(override) {
+  if (override) return override;
+  if (process.env.NIMA_PYTHON) return process.env.NIMA_PYTHON;
+  if (process.platform === "win32") return "python";
+  return "python3";
+}
+
+async function execPython(scriptOrCommand, args = [], options = {}) {
+  const { timeout = 30000, env = {}, cwd, pythonBin } = options;
+  const mergedEnv = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", ...env };
+  const python = resolvePythonBin(pythonBin);
+
+  try {
+    let bin, binArgs;
+    if (scriptOrCommand === "python3" || scriptOrCommand === "python") {
+      bin = python;
+      binArgs = args;
+    } else {
+      bin = python;
+      binArgs = [scriptOrCommand, ...args];
+    }
+
+    const { stdout } = await execFilePromise(bin, binArgs, {
+      timeout,
+      env: mergedEnv,
+      cwd,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    return stdout || "";
+  } catch (error) {
+    const msg = error.stderr || error.message || String(error);
+    throw new Error(`Python execution failed: ${msg}`);
+  }
+}
+// ─── End inlined utils ─────────────────────────────────────────────────────
 
 // Process guard - prevent multiple gateways
 import { acquireGatewayLock } from "./process_guard.js";
