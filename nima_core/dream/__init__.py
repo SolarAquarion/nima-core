@@ -238,6 +238,21 @@ def _cmd_run(dc: "DreamConsolidator", hours: int, verbose: bool) -> None:
         print(f"❌ {result['error']}", file=sys.stderr)
         sys.exit(1)
 
+    # Silence gate: emit nothing when there's no signal (cron-safe)
+    memories = result.get("memories_in", 0)
+    patterns = result.get("patterns", 0)
+    insights = result.get("insights", 0)
+    summary = result.get("summary", "")
+    
+    if memories == 0 and patterns == 0 and insights == 0:
+        # No data to process — emit no_signal for cron silence
+        print("no_signal")
+        return
+    
+    if summary and ("No memories" in summary or "Nothing to process" in summary):
+        print("no_signal")
+        return
+
     print(f"\n🌙 Dream Consolidation — {result.get('session_id','')}")
     print(f"   {result['summary']}")
     print(f"   VSA blending: {'✅' if result.get('vsa_available') else '⚠️ numpy not installed'}")
