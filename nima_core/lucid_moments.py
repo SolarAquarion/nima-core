@@ -424,27 +424,36 @@ class LucidMoments:
             conn = lb.Connection(db)
             now_ts = int(datetime.now().timestamp() * 1000)
             
-            # Option 2: Boost strength by 50%, increment surface_count
+            # Option 2: Boost strength by 50% (property always exists)
             try:
                 conn.execute(
                     f"MATCH (n:MemoryNode) WHERE n.id = {memory_id} "
-                    f"SET n.strength = n.strength * 1.5, "
-                    f"    n.surface_count = coalesce(n.surface_count, 0) + 1, "
-                    f"    n.last_surfaced = {now_ts}"
+                    f"SET n.strength = n.strength * 1.5"
                 )
                 logger.debug(f"Boosted strength for memory {memory_id}")
             except Exception as e:
                 logger.warning(f"Strength boost failed: {e}")
             
-            # Option 3: Create session edge if session_key provided
+            # Option 3: Create session edge (graceful if Session table missing)
             if session_key and session_key != "unknown":
                 try:
-                    # First ensure Session node exists
+                    # Create Session node table if not exists (Kùzu syntax)
+                    conn.execute(
+                        "CREATE NODE TABLE IF NOT EXISTS Session(id STRING PRIMARY KEY, last_active INT64)"
+                    )
+                    
+                    # Create relationship table if not exists
+                    conn.execute(
+                        "CREATE REL TABLE IF NOT EXISTS SURFACED_IN(FROM MemoryNode TO Session, at INT64, type STRING)"
+                    )
+                    
+                    # Now MERGE should work
                     conn.execute(
                         f"MERGE (s:Session {{id: '{session_key}'}}) "
                         f"SET s.last_active = {now_ts}"
                     )
-                    # Create edge from memory to session
+                    
+                    # Create edge
                     conn.execute(
                         f"MATCH (n:MemoryNode), (s:Session) "
                         f"WHERE n.id = {memory_id} AND s.id = '{session_key}' "
@@ -453,7 +462,8 @@ class LucidMoments:
                     )
                     logger.debug(f"Linked memory {memory_id} to session {session_key}")
                 except Exception as e:
-                    logger.warning(f"Session linking failed: {e}")
+                    # Silent fail - session linking is optional
+                    logger.debug(f"Session linking skipped: {e}")
             
         except Exception as e:
             logger.error(f"Strengthen/link failed: {e}")
@@ -465,8 +475,11 @@ class LucidMoments:
         if not candidate:
             return None
         enriched = self.enrich(candidate)
-        if enriched and self.delivery_callback:
-            self.delivery_callback(enriched)
+        if enriched:
+            # Option 2 & 3: Strengthen and link even on forced surface
+            self._strengthen_and_link_memory(candidate["id"], self.session_key or "cron")
+            if self.delivery_callback:
+                self.delivery_callback(enriched)
         return enriched
 
 
