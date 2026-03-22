@@ -725,14 +725,15 @@ for job in jobs:
     
     # Look for "python3 -m nima_core.X" or "-m nima_core.X" patterns
     # Module names are alphanumeric with underscores, stop at non-word chars
-    matches = re.findall(r'(?:python3\s+-m|\.venv/bin/python\d*\s+-m)\s+([\w]+(?:\.[\w]+)*)', msg)
+    matches = re.findall(r'(?:python3\s+-m|\.venv/bin/python\d*\s+-m|/[^\s]*/python\d*\s+-m)\s+([\w]+(?:\.[\w]+)*)', msg)
     for module in matches:
         # Check if module exists in nima_core
         # Try system python first, then venv paths mentioned in the message
         python_paths = ["python3"]
-        venv_match = re.search(r'(\.venv|venv)/bin/python(\d*(?:\.\d*)?)', msg)
+        # Match full path to Python: /Users/.../venv/bin/python3 or /home/.../.venv/bin/python3
+        venv_match = re.search(r'(/[^\s]*(?:\.venv|venv)/bin/python\d*)', msg)
         if venv_match:
-            venv_path = venv_match.group(0)
+            venv_path = venv_match.group(1)
             python_paths.insert(0, venv_path)
         
         found = False
