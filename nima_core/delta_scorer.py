@@ -203,7 +203,7 @@ def _score_ladybug(db_path: Path) -> Tuple[int, int, int]:
             f"SKIP {offset} LIMIT {BATCH_SIZE}"
         )
         batch = []
-        while True:
+        while rows.has_next():
             row = rows.get_next()
             if row is None:
                 break
