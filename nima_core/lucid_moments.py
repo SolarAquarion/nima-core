@@ -354,7 +354,7 @@ class LucidMoments:
 
         try:
             from nima_core.llm_client import llm_complete
-            result = llm_complete(user_prompt, max_tokens=150, system=self.persona_prompt)
+            result = llm_complete(user_prompt, max_tokens=250, system=self.persona_prompt)
             # Strip reasoning/thinking tags from models like DeepSeek, QwQ, etc.
             if result:
                 result = _strip_thinking_tags(result)
