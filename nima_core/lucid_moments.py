@@ -496,7 +496,8 @@ def main():
             else:
                 print("⏸ No lucid signal yet (timing gate or readiness threshold not met).")
         else:
-            pass
+            # Print no_signal for cron silence gate detection
+            print("no_signal")
     elif args.dry_run:
         preview = delivered_text[-1] if delivered_text else result
         print(f"[DRY RUN] Would deliver:\n{preview}")
