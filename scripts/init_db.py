@@ -241,12 +241,12 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
     # Migrate: add missing columns to existing memory_nodes table
     _migrate_memory_nodes_columns(conn)
     
-        conn.commit()
-        
-        # Verify tables created
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-        )
+    conn.commit()
+    
+    # Verify tables created
+    cursor = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+    )
         tables = [row[0] for row in cursor.fetchall()]
     finally:
         conn.close()
