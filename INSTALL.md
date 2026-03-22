@@ -584,7 +584,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA embedding index rebuild. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.build_embedding_index. Report the results.",
+      "message": "Run NIMA embedding backfill. Execute: VOYAGE_API_KEY=YOUR_VOYAGE_KEY NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON /path/to/embeddings.py backfill 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
@@ -600,7 +600,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA delta scoring. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.delta_scorer score. Report the results.",
+      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME NIMA_DB_BACKEND=ladybug YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 120
     },
@@ -648,7 +648,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA memory deduplication. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.deduplication deduplicate. Report the results.",
+      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME NIMA_DB_BACKEND=ladybug YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/ladybug.lbug. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
