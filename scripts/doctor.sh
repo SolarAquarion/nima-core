@@ -672,6 +672,126 @@ case $EMBEDDER in
 esac
 echo ""
 
+# ── Python Package Dependencies ──────────────────────────────────────────────
+echo "📦 Python Package Dependencies (for cron jobs)"
+python3 -c "
+import importlib, sys
+
+packages = [
+    ('voyageai', '⚠️  voyageai not installed — embedding backfill will fail', 'pip install voyageai', False),
+    ('faiss', '⚠️  faiss-cpu not installed — semantic search uses brute force (slow)', 'pip install faiss-cpu', False),
+    ('real_ladybug', '❌ real_ladybug not installed — LadybugDB backend will fail', 'pip install real-ladybug==0.15.2', True),
+]
+
+issues = 0
+for pkg, warn_msg, fix_cmd, critical in packages:
+    try:
+        importlib.import_module(pkg)
+        print(f'   ✅ {pkg}')
+    except ImportError:
+        icon = '❌' if critical else '⚠️ '
+        print(f'   {icon} {warn_msg}')
+        print(f'      FIX: {fix_cmd}')
+        issues += 1
+
+sys.exit(issues)
+" 2>/dev/null
+PKG_ISSUES=$?
+ISSUES=$((ISSUES + PKG_ISSUES))
+echo ""
+
+# ── Cron Command Validation ──────────────────────────────────────────────────
+echo "🔍 Cron Command Validation"
+python3 << 'PYEOF'
+import json, sys, os, re
+import subprocess
+
+cron_file = os.path.expanduser("~/.openclaw/cron/jobs.json")
+if not os.path.exists(cron_file):
+    print("   ℹ️  No cron file found — skipping validation")
+    sys.exit(0)
+
+with open(cron_file) as f:
+    data = json.load(f)
+jobs = data.get("jobs", [])
+
+issues = 0
+for job in jobs:
+    if not job.get("enabled", True):
+        continue
+    msg = job.get("payload", {}).get("message", "")
+    if not msg:
+        continue
+    
+    # Look for "python3 -m nima_core.X" or "-m nima_core.X" patterns
+    matches = re.findall(r'(?:python3\s+-m|\.venv/bin/python\d*\s+-m)\s+([\w.]+)', msg)
+    for module in matches:
+        # Check if module exists in nima_core
+        try:
+            result = subprocess.run(
+                ["python3", "-c", f"import {module}"],
+                capture_output=True,
+                timeout=5
+            )
+            if result.returncode != 0:
+                print(f"   ❌ {job.get('name', job.get('id', '?'))}")
+                print(f"      Module '{module}' not found in Python path")
+                print(f"      Command: {msg[:80]}...")
+                print(f"      FIX: Check module name or install nima_core properly")
+                issues += 1
+        except Exception as e:
+            print(f"   ⚠️  Could not validate {module}: {e}")
+
+if issues == 0:
+    print("   ✅ All cron job Python modules found")
+else:
+    print(f"   Found {issues} issue(s) with cron commands")
+PYEOF
+echo ""
+
+# ── Auto-Migration Check ─────────────────────────────────────────────────────
+echo "🔄 Schema Migration Check"
+python3 << 'PYEOF'
+import sqlite3, os, sys
+
+NIMA_HOME = os.path.expanduser(os.environ.get('NIMA_HOME', '~/.nima'))
+sqlite_db = os.path.join(NIMA_HOME, 'memory', 'graph.sqlite')
+
+if not os.path.exists(sqlite_db):
+    print("   ℹ️  SQLite DB not found — skipping migration check")
+    sys.exit(0)
+
+try:
+    conn = sqlite3.connect(sqlite_db)
+    cursor = conn.execute("PRAGMA table_info(memory_nodes)")
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    conn.close()
+    
+    required_cols = [
+        'recall_total', 'recall_successes', 'bayes_confidence',
+        'is_ghost', 'strength', 'decay_rate', 'last_accessed', 
+        'fe_score', 'themes', 'affect_json', 'session_key'
+    ]
+    
+    missing = [c for c in required_cols if c not in existing_cols]
+    
+    if missing:
+        print(f"   ⚠️  Schema drift detected — missing columns: {', '.join(missing)}")
+        print(f"      FIX: python3 scripts/init_db.py --verbose")
+        print(f"      (This will auto-migrate existing databases)")
+        sys.exit(1)
+    else:
+        print("   ✅ SQLite schema up to date")
+        sys.exit(0)
+except Exception as e:
+    print(f"   ⚠️  Could not check schema: {e}")
+    sys.exit(0)
+PYEOF
+if [ $? -ne 0 ]; then
+    WARNINGS=$((WARNINGS + 1))
+fi
+echo ""
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 echo "════════════════════════════════════════════════"
 if [ "$ISSUES" -eq 0 ] && [ "$WARNINGS" -eq 0 ]; then
