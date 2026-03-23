@@ -739,6 +739,50 @@ PKG_ISSUES=$?
 ISSUES=$((ISSUES + PKG_ISSUES))
 echo ""
 
+# ── Hook ESM Validation ──────────────────────────────────────────────────────
+echo "🧩 Hook ESM Validation"
+python3 << 'PYEOF'
+import json, os, sys, re
+from pathlib import Path
+
+repo_root = Path.cwd()
+hooks_dir = repo_root / 'openclaw_hooks'
+issues = 0
+
+if not hooks_dir.exists():
+    print("   ℹ️  openclaw_hooks not found — skipping")
+else:
+    for pkg_json in hooks_dir.glob('*/package.json'):
+        try:
+            pkg = json.loads(pkg_json.read_text())
+        except Exception as e:
+            print(f"   ❌ {pkg_json.parent.name} — invalid package.json: {e}")
+            issues += 1
+            continue
+
+        if pkg.get('type') != 'module':
+            continue
+
+        for js_file in pkg_json.parent.glob('*.js'):
+            try:
+                content = js_file.read_text()
+            except Exception as e:
+                print(f"   ❌ {pkg_json.parent.name} — cannot read {js_file.name}: {e}")
+                issues += 1
+                continue
+
+            if re.search(r'\brequire\s*\(', content):
+                print(f"   ❌ {pkg_json.parent.name} — CommonJS require() found in ESM file: {js_file.name}")
+                print("      FIX: use node: imports or dynamic import()")
+                issues += 1
+
+if issues == 0:
+    print("   ✅ No require() usage found in ESM hook files")
+else:
+    print(f"   Found {issues} ESM/CJS compatibility issue(s)")
+PYEOF
+echo ""
+
 # ── Cron Command Validation ──────────────────────────────────────────────────
 echo "🔍 Cron Command Validation"
 python3 << 'PYEOF'

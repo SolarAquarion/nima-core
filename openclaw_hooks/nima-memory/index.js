@@ -622,22 +622,20 @@ function isHeartbeatNoise(text) {
 let nimaIgnorePatterns = null;
 function loadNimaIgnore() {
   if (nimaIgnorePatterns !== null) return nimaIgnorePatterns;
-  
-  const fs = require('fs');
-  const path = require('path');
-  const homedir = require('os').homedir();
-  
+
+  const homedir = os.homedir();
+
   // Try multiple locations
   const locations = [
-    path.join(homedir, '.nima', '.nimaignore'),
-    path.join(__dirname, '..', '..', '.nimaignore'),
-    path.join(__dirname, '.nimaignore'),
+    join(homedir, '.nima', '.nimaignore'),
+    join(__dirname, '..', '..', '.nimaignore'),
+    join(__dirname, '.nimaignore'),
   ];
-  
+
   for (const loc of locations) {
     try {
-      if (fs.existsSync(loc)) {
-        const content = fs.readFileSync(loc, 'utf8');
+      if (existsSync(loc)) {
+        const content = readFileSync(loc, 'utf8');
         const lines = content.split('\n');
         nimaIgnorePatterns = lines
           .map(l => l.trim())
