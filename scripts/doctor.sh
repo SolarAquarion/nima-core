@@ -776,6 +776,11 @@ else:
                 print("      FIX: use node: imports or dynamic import()")
                 issues += 1
 
+            if '__dirname' in content and 'const __dirname = dirname(__filename);' not in content:
+                print(f"   ❌ {pkg_json.parent.name} — __dirname used without ESM polyfill: {js_file.name}")
+                print("      FIX: define __filename/fileURLToPath(import.meta.url) and __dirname")
+                issues += 1
+
 if issues == 0:
     print("   ✅ No require() usage found in ESM hook files")
 else:

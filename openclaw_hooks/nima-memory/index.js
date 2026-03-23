@@ -35,6 +35,9 @@ import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+
 // --- Error Handling Utilities ---
 
 function sleep(ms) {
