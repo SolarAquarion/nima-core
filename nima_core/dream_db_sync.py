@@ -356,14 +356,14 @@ def sync_insights_to_ladybug(conn, insights: List[Dict]) -> int:
         try:
             # SECURITY: Escape all external data before embedding in Cypher
             insight_id = _escape_cypher(ins.get('id', ''))
-            
-            # Check if exists — use insight_id (primary key in schema)
+
+            # Check if exists — use id (primary key in schema, not insight_id)
             r = conn.execute(
-                f"MATCH (n:InsightNode) WHERE n.insight_id = '{insight_id}' RETURN count(n) AS cnt"
+                f"MATCH (n:InsightNode) WHERE n.id = '{insight_id}' RETURN count(n) AS cnt"
             )
-            if r.get_next()[0] > 0:
+            if r.has_next() and r.get_next()[0] > 0:
                 continue
-            
+
             # SECURITY: Escape all fields properly
             content = _escape_cypher(ins.get('content', ''))[:2000]
             domains = _escape_cypher(json.dumps(ins.get('domains', [])))
@@ -377,17 +377,18 @@ def sync_insights_to_ladybug(conn, insights: List[Dict]) -> int:
                 timestamp = 0
             confidence = float(ins.get('confidence', 0.5))
             importance = float(ins.get('importance', 0.5))
-            
+
             conn.execute(f"""
                 CREATE (n:InsightNode {{
-                    insight_id: '{insight_id}',
+                    id: '{insight_id}',
                     content: '{content}',
-                    insight_type: '{ins_type}',
+                    type: '{ins_type}',
                     confidence: {confidence},
-                    source_ids: '{sources}',
+                    sources: '{sources}',
                     domains: '{domains}',
                     timestamp: {timestamp},
-                    strength: {importance}
+                    importance: {importance},
+                    validated: false
                 }})
             """)
             count += 1
@@ -427,7 +428,7 @@ def sync_patterns_to_ladybug(conn, patterns: List[Dict]) -> int:
                 r = conn.execute(
                     f"MATCH (n:PatternNode) WHERE n.id = '{pat_id}' RETURN count(n) AS cnt"
                 )
-                if r.get_next()[0] > 0:
+                if r.has_next() and r.get_next()[0] > 0:
                     # SECURITY: Escape update fields
                     occurrences = int(pat.get('occurrences', 1))
                     last_seen = _escape_cypher(pat.get('last_seen', ''))
