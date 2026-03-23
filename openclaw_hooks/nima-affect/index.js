@@ -708,8 +708,26 @@ ${modifierSection}
 // PLUGIN REGISTRATION
 // =============================================================================
 
+const __nimaPluginRegistry = globalThis.__nimaPluginRegistry || (globalThis.__nimaPluginRegistry = new Set());
+
+function shouldSkipNimaRuntime(ctx, skipSubagents = true) {
+  const sessionKey = ctx?.sessionKey || "";
+  const workspaceDir = ctx?.workspaceDir || "";
+  if (sessionKey.includes("heartbeat")) return true;
+  if (!skipSubagents) return false;
+  if (sessionKey.includes(":subagent:")) return true;
+  if (workspaceDir.includes("workspace-")) return true;
+  return false;
+}
+
 export default function register(api) {
   const log = api.logger;
+  const pluginKey = `nima-affect:${process.pid}`;
+  if (__nimaPluginRegistry.has(pluginKey)) {
+    log.info?.("[nima-affect] already registered in this process — skipping duplicate init");
+    return;
+  }
+  __nimaPluginRegistry.add(pluginKey);
   
   // Get configuration (env vars override config for OpenClaw validation bug workaround)
   const pluginConfig = api.config?.plugins?.["nima-affect"] || {};
@@ -766,10 +784,7 @@ export default function register(api) {
   
   // ─── Hook 2: before_agent_start (blocking, VADER detection + inject context) ───
   api.on("before_agent_start", resilientHook("before_agent_start", async (event, ctx) => {
-    if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
-    // Only inject affect state for main agent
-    const _affectWorkspace = ctx.workspaceDir || "";
-    if (skipSubagents && _affectWorkspace.includes("workspace-")) return;
+    if (shouldSkipNimaRuntime(ctx, skipSubagents)) return;
 
     // Extract conversation ID for isolation (if available)
     const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
@@ -809,9 +824,7 @@ export default function register(api) {
   // ─── Hook 3: agent_end (fire-and-forget) ───
   api.on("agent_end", (event, ctx) => {
     try {
-      if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
-      const _aeWorkspace = ctx.workspaceDir || "";
-      if (skipSubagents && _aeWorkspace.includes("workspace-")) return;
+      if (shouldSkipNimaRuntime(ctx, skipSubagents)) return;
       const conversationId = ctx.conversationId || ctx.channelId || ctx.chatId || null;
       const affect = getCurrentAffect(identityName, baseline, conversationId);
       log.info(`[nima-affect] session end: ${affect.dominant.name}(${affect.dominant.val.toFixed(2)}) dev=${affect.deviation.toFixed(3)}`);

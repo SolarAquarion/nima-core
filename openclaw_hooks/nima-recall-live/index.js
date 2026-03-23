@@ -61,6 +61,18 @@ acquireGatewayLock();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+const __nimaPluginRegistry = globalThis.__nimaPluginRegistry || (globalThis.__nimaPluginRegistry = new Set());
+
+function shouldSkipNimaRuntime(ctx, skipSubagents = true, allowSubagentRecall = false) {
+  const sessionKey = ctx?.sessionKey || "";
+  const workspaceDir = ctx?.workspaceDir || "";
+  if (sessionKey.includes("heartbeat")) return true;
+  if (!skipSubagents || allowSubagentRecall) return false;
+  if (sessionKey.includes(":subagent:")) return true;
+  if (workspaceDir.includes("workspace-")) return true;
+  return false;
+}
+
 const GRAPH_DB = join(os.homedir(), ".nima", "memory", "graph.sqlite");
 const DEBUG_RECALL = process.env.NIMA_DEBUG_RECALL === "1" || process.env.NIMA_DEBUG_RECALL === "true";
 const LADYBUG_DB = join(os.homedir(), ".nima", "memory", "ladybug.lbug");
@@ -733,6 +745,12 @@ function injectPendingLucidMoment(event) {
 
 export default function nimaRecallLivePlugin(api, config) {
   const log = api.log || console;
+  const pluginKey = `nima-recall-live:${process.pid}`;
+  if (__nimaPluginRegistry.has(pluginKey)) {
+    log.info?.("[nima-recall-live] already registered in this process — skipping duplicate init");
+    return;
+  }
+  __nimaPluginRegistry.add(pluginKey);
   const skipSubagents = config?.skipSubagents !== false;
   const allowSubagentRecall = config?.allowSubagentRecall === true;
   
@@ -772,18 +790,13 @@ export default function nimaRecallLivePlugin(api, config) {
       console.error(`[nima-recall-live] event.prompt first 200: ${String(event?.prompt || "").substring(0, 200)}`);
       
       // Skip subagents, non-main agents, and heartbeats
-      if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
-      if (ctx.sessionKey?.includes("heartbeat")) return;
-      // Only inject NIMA memories for the main agent — sub-agents have their own identity
-      // Use sessionKey parsing as source of truth (ctx.agentId may be wrong for named agents)
-      const agentIdFromSession = ctx.sessionKey?.split(":")?.[1] || "main";
-      const agentId = agentIdFromSession;
-      // Use workspaceDir to identify subagents — more reliable than sessionKey/agentId
       const workspaceDir = ctx.workspaceDir || "";
       const isSubagent = workspaceDir.includes("workspace-");
       console.error(`[nima-recall-live] agentId check: ctx.agentId=${ctx.agentId}, sessionKey=${ctx.sessionKey}, workspaceDir=${workspaceDir}, isSubagent=${isSubagent}`);
-      if (skipSubagents && isSubagent && !allowSubagentRecall) {
-        console.error(`[nima-recall-live] SKIP: subagent workspace detected: ${workspaceDir}`);
+      if (shouldSkipNimaRuntime(ctx, skipSubagents, allowSubagentRecall)) {
+        if (isSubagent) {
+          console.error(`[nima-recall-live] SKIP: subagent workspace detected: ${workspaceDir}`);
+        }
         return;
       }
       
@@ -890,11 +903,11 @@ export default function nimaRecallLivePlugin(api, config) {
       }
 
       // Skip subagents, non-main agents, and heartbeats
-      if (ctx.sessionKey?.includes(":subagent:")) return;
-      if (ctx.sessionKey?.includes("heartbeat")) return;
       const _compWorkspace = ctx.workspaceDir || "";
-      if (_compWorkspace.includes("workspace-")) {
-        console.error(`[nima-recall-live] SKIP compaction: subagent workspace ${_compWorkspace}`);
+      if (shouldSkipNimaRuntime(ctx, true, false)) {
+        if (_compWorkspace.includes("workspace-")) {
+          console.error(`[nima-recall-live] SKIP compaction: subagent workspace ${_compWorkspace}`);
+        }
         return;
       }
 

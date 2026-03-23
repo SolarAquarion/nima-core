@@ -212,6 +212,18 @@ const venvPython = process.env.NIMA_PYTHON ||
 // END INLINED UTILITIES
 // ═══════════════════════════════════════════════════════════════════════════════
 
+const __nimaPluginRegistry = globalThis.__nimaPluginRegistry || (globalThis.__nimaPluginRegistry = new Set());
+
+function shouldSkipNimaRuntime(ctx, skipSubagents = true) {
+  const sessionKey = ctx?.sessionKey || "";
+  const workspaceDir = ctx?.workspaceDir || "";
+  if (sessionKey.includes("heartbeat")) return true;
+  if (!skipSubagents) return false;
+  if (sessionKey.includes(":subagent:")) return true;
+  if (workspaceDir.includes("workspace-")) return true;
+  return false;
+}
+
 // Circuit breaker to prevent cascading failures to SQLite
 const dbCircuitBreaker = createCircuitBreaker({
   failureThreshold: 5,
@@ -1474,6 +1486,14 @@ function escapeLikePattern(pattern) {
 // import nimaRecallLivePlugin from "./recall-hook.js";
 
 export default function nimaMemoryPlugin(api, config) {
+  const log = api.log || console;
+  const pluginKey = `nima-memory:${process.pid}`;
+  if (__nimaPluginRegistry.has(pluginKey)) {
+    log.info?.("[nima-memory] already registered in this process — skipping duplicate init");
+    return;
+  }
+  __nimaPluginRegistry.add(pluginKey);
+
   // ─── Config with defaults ───
   const identityName = config?.identity_name || "agent";
   const skipSubagents = config?.skip_subagents !== false;
@@ -1504,8 +1524,6 @@ export default function nimaMemoryPlugin(api, config) {
     filterEmptyExchanges: config?.noise_filtering?.filter_empty_exchanges !== false,
     minExchangeLength: config?.noise_filtering?.min_exchange_length || 5,
   };
-
-  const log = api.log || console;
 
   // ─── Health Check on Gateway Start ───
   if (config?.database?.health_check_on_startup !== false) {
@@ -1572,12 +1590,12 @@ export default function nimaMemoryPlugin(api, config) {
       }
 
       // Skip subagents, non-main agents, and heartbeats
-      if (skipSubagents && ctx.sessionKey?.includes(":subagent:")) return;
-      const _memWorkspace = ctx.workspaceDir || "";
-      const _isSubagentMem = _memWorkspace.includes("workspace-");
-      if (skipSubagents && _isSubagentMem) {
-        log.info?.(`[nima-memory] SKIP: subagent workspace ${_memWorkspace}`);
-        return;
+      if (shouldSkipNimaRuntime(ctx, skipSubagents)) {
+        const _memWorkspace = ctx.workspaceDir || "";
+        if (_memWorkspace.includes("workspace-")) {
+          log.info?.(`[nima-memory] SKIP: subagent workspace ${_memWorkspace}`);
+        }
+        if (skipHeartbeats || _memWorkspace.includes("workspace-")) return;
       }
       if (skipHeartbeats && ctx.sessionKey?.includes("heartbeat")) {
         captureMetrics.filteredHeartbeat++;
