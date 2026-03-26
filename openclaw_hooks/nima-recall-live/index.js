@@ -113,12 +113,20 @@ function adaptiveMaxSurfaces(base, pct) {
 }
 
 // Session-level memory tracking for deduplication and budget
-const SESSION_MEMORY_IDS = new Set();
+// All state namespaced under a single globalThis key to share across plugin instances/reloads
+const NIMA_RECALL_GLOBAL = globalThis.__nimaRecall || (globalThis.__nimaRecall = {
+  sessionIds: new Set(),
+  sessionTokens: 0,
+  lastConv: null,
+});
+const SESSION_MEMORY_IDS = (NIMA_RECALL_GLOBAL.sessionIds instanceof Set)
+  ? NIMA_RECALL_GLOBAL.sessionIds
+  : (NIMA_RECALL_GLOBAL.sessionIds = new Set());
 let recallCounter = 0; // Cycles for dedup reset
 const SESSION_TOKEN_BUDGET = 3000; // Max memory tokens per session (increased from 500)
 const USE_COMPRESSED_FORMAT = true; // Compressed format saves ~80% tokens
-let sessionTokensUsed = 0;
-let lastConversationId = null; // Track conversation changes
+let sessionTokensUsed = NIMA_RECALL_GLOBAL.sessionTokens || 0;
+let lastConversationId = NIMA_RECALL_GLOBAL.lastConv || null; // Track conversation changes
 
 /**
  * Reset session state when conversation changes
@@ -131,6 +139,8 @@ function resetSessionIfNeeded(conversationId) {
     SESSION_MEMORY_IDS.clear();
     sessionTokensUsed = 0;
     lastConversationId = conversationId;
+    NIMA_RECALL_GLOBAL.sessionTokens = 0;
+    NIMA_RECALL_GLOBAL.lastConv = conversationId;
   }
 }
 
@@ -535,6 +545,7 @@ function formatMemories(memories) {
     const compressed = lines.join(" | ");
     const tokens = Math.ceil(compressed.length / 4);
     sessionTokensUsed += tokens;
+    NIMA_RECALL_GLOBAL.sessionTokens = sessionTokensUsed;
     
     console.error(`[nima-recall-live] 📊 Tokens: ${tokens} (session total: ${sessionTokensUsed}/${SESSION_TOKEN_BUDGET})`);
     
@@ -545,6 +556,7 @@ function formatMemories(memories) {
     const formatted = `\n[NIMA RECALL — relevant memories from past conversations]\n${lines.join("\n")}\n[End recall — use naturally, don't announce]\n`;
     const tokens = Math.ceil(formatted.length / 4);
     sessionTokensUsed += tokens;
+    NIMA_RECALL_GLOBAL.sessionTokens = sessionTokensUsed;
     return formatted;
   }
 }
