@@ -3,6 +3,8 @@
 LadybugDB storage for NIMA Memory.
 Called from index.js via execFileSync.
 
+# EMBEDDING STANDARD: Use nima_core.embeddings — see docs/EMBEDDING_STANDARD.md
+
 Author: Lilu
 Date: 2026-02-15
 """
@@ -10,6 +12,12 @@ import sys
 import json
 import os
 import time
+
+# ── Resolve nima_core on path ─────────────────────────────────────────────────
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, "..", ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 # Try importing real_ladybug directly (installed for python3.13 system-wide)
 # Avoid injecting venv paths — causes circular import when wrong Python version's
@@ -42,18 +50,14 @@ MAX_SUMMARY_LENGTH = 500
 
 
 def _get_embedding(text: str):
-    """Generate Voyage embedding for semantic search. Returns bytes blob or None."""
-    api_key = os.environ.get("VOYAGE_API_KEY")
-    if not api_key or not text.strip():
+    """Generate embedding via nomic-embed-text (Ollama). Returns bytes blob or None."""
+    if not text or not text.strip():
         return None
     try:
-        import struct
-        import voyageai
-        client = voyageai.Client(api_key=api_key)
-        result = client.embed([text[:2000]], model="voyage-3-lite")
-        vec = result.embeddings[0]
-        return struct.pack(f'{len(vec)}f', *vec)
-    except Exception:
+        from nima_core.embeddings import embed_to_bytes
+        return embed_to_bytes(text[:2000])
+    except Exception as exc:
+        print(f"[ladybug_store] Embedding failed (non-fatal): {exc}", file=sys.stderr)
         return None
 
 
@@ -91,14 +95,22 @@ def _dual_write_sqlite(data: dict, input_id: int, contemplation_id: int, output_
         
             # Generate embedding for output layer (most searchable)
             embedding_blob = _get_embedding(text) if layer == "output" else None
-        
+            embedding_dim = 768 if embedding_blob is not None else None
+
+            # Ensure embedding_dim column exists (migration guard)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_nodes)").fetchall()}
+            if "embedding_dim" not in cols:
+                conn.execute(
+                    "ALTER TABLE memory_nodes ADD COLUMN embedding_dim INTEGER DEFAULT NULL"
+                )
+
             cur = conn.execute(
-                """INSERT INTO memory_nodes 
-                    (id, timestamp, layer, text, summary, who, affect_json, 
-                     session_key, turn_id, fe_score, embedding)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO memory_nodes
+                    (id, timestamp, layer, text, summary, who, affect_json,
+                     session_key, turn_id, fe_score, embedding, embedding_dim)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (ladybug_id, timestamp, layer, text, summary, who,
-                 affect_json, session_key, turn_id, fe_score, embedding_blob)
+                 affect_json, session_key, turn_id, fe_score, embedding_blob, embedding_dim)
             )
             node_ids.append(cur.lastrowid)
     
@@ -218,7 +230,7 @@ def store_memory(data_file: str) -> bool:
         # Load vector extension if available
         try:
             conn.execute("LOAD VECTOR")
-        except:
+        except Exception:
             pass
         
         # Get next IDs
@@ -382,7 +394,7 @@ def store_memory(data_file: str) -> bool:
     finally:
         try:
             conn.close()
-        except:
+        except Exception:
             pass
 
 

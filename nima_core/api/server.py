@@ -47,7 +47,6 @@ from nima_core.config import (  # noqa: E402
     NIMA_LADYBUG_DB,
     NIMA_LOG_LEVEL,
     NIMA_USE_LADYBUG,
-    VOYAGE_API_KEY,
 )
 
 # ── Logging ────────────────────────────────────────────────────────────────────
@@ -156,11 +155,10 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
     t0 = time.monotonic()
 
     try:
-        from ladybug_recall import lazy_recall, get_voyage_embedding
+        from ladybug_recall import lazy_recall, get_voyage_embedding  # compat shim (now uses Ollama)
 
         embedding: Optional[List[float]] = None
-        if VOYAGE_API_KEY:
-            embedding = get_voyage_embedding(req.query)
+        embedding = get_voyage_embedding(req.query)
 
         raw_results: List[Dict[str, Any]] = lazy_recall(
             req.query,
