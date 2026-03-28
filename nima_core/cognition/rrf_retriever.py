@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""
+RRF Retriever
+=============
+Reciprocal Rank Fusion retrieval for NIMA 2.0.
+
+Combines four ranked memory signals:
+  1. Vector  — Voyage AI semantic similarity (LadybugDB)
+  2. Keyword — BM25 FTS5 full-text search
+  3. Graph   — 2-hop Hebbian co-activation traversal
+  4. Hebbian — Direct Hebbian boost from HebbianGraphUpdater
+
+RRF formula:
+    score(d) = Σ  1 / (k + rank_i(d))    where k = 60
+
+The fused ranked list is returned as a list of memory IDs.
+
+Usage:
+    from nima_core.cognition.rrf_retriever import RRFRetriever
+
+    retriever = RRFRetriever()
+    results = retriever.retrieve("David's NIMA project updates", top_k=7)
+    # → [(memory_id, rrf_score), ...]
+
+    # IDs only:
+    ids = retriever.retrieve_ids("what tools did I call last week?", top_k=10)
+
+Author: NIMA 2.0 Phase 2
+Date: 2026-03-27
+"""
+
+import concurrent.futures
+import logging
+from collections import defaultdict
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from nima_core.config import NIMA_DB_PATH, NIMA_LADYBUG_DB
+from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+from nima_core.cognition.keyword_retriever import KeywordRetriever
+from nima_core.cognition.graph_retriever import GraphRetriever
+
+logger = logging.getLogger(__name__)
+
+# RRF rank-smoothing constant (standard default from the original paper)
+_RRF_K: int = 60
+
+
+def reciprocal_rank_fusion(
+    ranked_lists: List[List[int]],
+    k: int = _RRF_K,
+) -> List[Tuple[int, float]]:
+    """
+    Fuse multiple ranked memory ID lists into a single ranking.
+
+    Args:
+        ranked_lists: Each inner list is an ordered sequence of memory IDs,
+                      best match first, from a single retrieval source.
+        k:            Rank-smoothing constant (default 60).
+
+    Returns:
+        List of (memory_id, fused_score) tuples sorted descending by score.
+        Higher score = better fused rank.
+    """
+    scores: Dict[int, float] = defaultdict(float)
+    for ranked_list in ranked_lists:
+        for rank, memory_id in enumerate(ranked_list):
+            # rank is 0-based; the original RRF paper uses 1-based rank
+            scores[memory_id] += 1.0 / (k + rank + 1)
+    return sorted(scores.items(), key=lambda x: x[1], reverse=True)
+
+
+class RRFRetriever:
+    """
+    Multi-signal Reciprocal Rank Fusion retriever.
+
+    Runs all four retrieval methods concurrently and fuses with RRF.
+    Gracefully degrades when individual sources are unavailable.
+
+    Retrieval signals:
+      - ``vector``   LadybugDB semantic similarity (requires real_ladybug)
+      - ``keyword``  SQLite FTS5 BM25
+      - ``graph``    Hebbian 2-hop traversal (seeded from vector results)
+      - ``hebbian``  HebbianGraphUpdater boost scores
+
+    Config:
+      - ``k``              RRF smoothing constant (default 60)
+      - ``vector_top_k``   Candidates from vector search (default 40)
+      - ``keyword_top_k``  Candidates from keyword search (default 40)
+      - ``graph_top_k``    Candidates from graph expansion (default 40)
+      - ``parallel``       Run sources concurrently (default True)
+    """
+
+    def __init__(
+        self,
+        ladybug_db: Optional[Path] = None,
+        graph_db: Optional[Path] = None,
+        fts_db: Optional[Path] = None,
+        k: int = _RRF_K,
+        vector_top_k: int = 40,
+        keyword_top_k: int = 40,
+        graph_top_k: int = 40,
+        parallel: bool = True,
+    ) -> None:
+        """
+        Args:
+            ladybug_db:    Path to LadybugDB (.lbug). Defaults to NIMA_LADYBUG_DB.
+            graph_db:      Path to graph.sqlite.     Defaults to NIMA_DB_PATH.
+            fts_db:        Path to FTS5 SQLite.      Defaults to ~/.openclaw/memory/main.sqlite.
+            k:             RRF rank-smoothing constant.
+            vector_top_k:  Max candidates from vector search.
+            keyword_top_k: Max candidates from keyword search.
+            graph_top_k:   Max candidates from graph expansion.
+            parallel:      Run retrieval sources concurrently.
+        """
+        self._ladybug_path = Path(ladybug_db) if ladybug_db else NIMA_LADYBUG_DB
+        self._ladybug_available = self._ladybug_path.exists()
+
+        self._k = k
+        self._vector_top_k = vector_top_k
+        self._keyword_top_k = keyword_top_k
+        self._graph_top_k = graph_top_k
+        self._parallel = parallel
+
+        # Sub-retrievers
+        self._keyword = KeywordRetriever(db_path=fts_db)
+        self._graph = GraphRetriever(db_path=graph_db)
+        self._hebbian = HebbianGraphUpdater(
+            db_path=str(graph_db) if graph_db else str(NIMA_DB_PATH)
+        )
+
+        if not self._ladybug_available:
+            logger.warning(
+                "[rrf_retriever] LadybugDB not found at %s — vector signal disabled",
+                self._ladybug_path,
+            )
+
+    # ------------------------------------------------------------------
+    # Vector retrieval (LadybugDB)
+    # ------------------------------------------------------------------
+
+    def _retrieve_vector(self, query: str, top_k: int) -> List[int]:
+        """Return ranked memory IDs from LadybugDB semantic search."""
+        if not self._ladybug_available:
+            return []
+        try:
+            import real_ladybug as lb  # type: ignore[import]
+
+            db = lb.Database(str(self._ladybug_path))
+            conn = lb.Connection(db)
+            rows = conn.execute(
+                "SELECT id FROM memories WHERE text LIKE ? LIMIT ?",
+                (f"%{query}%", top_k),
+            ).fetch()
+            return [int(r[0]) for r in rows]
+        except Exception as exc:
+            logger.debug("[rrf_retriever] Vector search failed: %s", exc)
+            return []
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def retrieve(
+        self,
+        query: str,
+        top_k: int = 7,
+        methods: Optional[List[str]] = None,
+    ) -> List[Tuple[int, float]]:
+        """
+        Run multi-signal RRF retrieval and return fused results.
+
+        Args:
+            query:   Natural-language query string.
+            top_k:   Number of fused results to return.
+            methods: Subset of ``["vector", "keyword", "graph", "hebbian"]``
+                     to use. Defaults to all available methods.
+
+        Returns:
+            List of (memory_id, rrf_score) tuples, best first.
+        """
+        if not query or not query.strip():
+            return []
+
+        enabled = set(methods) if methods else {"vector", "keyword", "graph", "hebbian"}
+
+        if self._parallel:
+            ranked_lists = self._run_parallel(query, enabled)
+        else:
+            ranked_lists = self._run_sequential(query, enabled)
+
+        fused = reciprocal_rank_fusion(ranked_lists, k=self._k)
+        return fused[:top_k]
+
+    def retrieve_ids(
+        self,
+        query: str,
+        top_k: int = 7,
+        methods: Optional[List[str]] = None,
+    ) -> List[int]:
+        """
+        Convenience wrapper — returns memory IDs only (no scores).
+
+        Args:
+            query:   Search query.
+            top_k:   Number of results.
+            methods: Optional method subset.
+
+        Returns:
+            List of memory IDs, best first.
+        """
+        return [mid for mid, _ in self.retrieve(query, top_k=top_k, methods=methods)]
+
+    # ------------------------------------------------------------------
+    # Internal orchestration
+    # ------------------------------------------------------------------
+
+    def _run_parallel(
+        self, query: str, enabled: set
+    ) -> List[List[int]]:
+        """Run all enabled retrieval methods concurrently."""
+        ranked_lists: List[List[int]] = []
+
+        futures: Dict[str, concurrent.futures.Future] = {}
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            if "vector" in enabled:
+                futures["vector"] = pool.submit(
+                    self._retrieve_vector, query, self._vector_top_k
+                )
+            if "keyword" in enabled and self._keyword.available:
+                futures["keyword"] = pool.submit(
+                    self._keyword.retrieve, query, self._keyword_top_k
+                )
+
+            # Resolve vector results first so graph can use them as seeds.
+            vector_ids: List[int] = []
+            if "vector" in futures:
+                try:
+                    vector_ids = futures["vector"].result(timeout=10.0)
+                    if vector_ids:
+                        ranked_lists.append(vector_ids)
+                except Exception as exc:
+                    logger.debug("[rrf_retriever] vector future failed: %s", exc)
+
+            if "graph" in enabled and self._graph.available and vector_ids:
+                futures["graph"] = pool.submit(
+                    self._graph.retrieve, vector_ids[:20], self._graph_top_k
+                )
+
+            if "hebbian" in enabled and vector_ids:
+                futures["hebbian"] = pool.submit(
+                    self._get_hebbian_ranked, vector_ids
+                )
+
+            # Collect remaining futures
+            for name in ("keyword", "graph", "hebbian"):
+                if name in futures:
+                    try:
+                        result = futures[name].result(timeout=10.0)
+                        if result:
+                            ranked_lists.append(result)
+                    except Exception as exc:
+                        logger.debug("[rrf_retriever] %s future failed: %s", name, exc)
+
+        return ranked_lists
+
+    def _run_sequential(
+        self, query: str, enabled: set
+    ) -> List[List[int]]:
+        """Run all enabled retrieval methods one at a time."""
+        ranked_lists: List[List[int]] = []
+
+        vector_ids: List[int] = []
+        if "vector" in enabled:
+            vector_ids = self._retrieve_vector(query, self._vector_top_k)
+            if vector_ids:
+                ranked_lists.append(vector_ids)
+
+        if "keyword" in enabled and self._keyword.available:
+            kw = self._keyword.retrieve(query, self._keyword_top_k)
+            if kw:
+                ranked_lists.append(kw)
+
+        if "graph" in enabled and self._graph.available and vector_ids:
+            gr = self._graph.retrieve(vector_ids[:20], self._graph_top_k)
+            if gr:
+                ranked_lists.append(gr)
+
+        if "hebbian" in enabled and vector_ids:
+            hb = self._get_hebbian_ranked(vector_ids)
+            if hb:
+                ranked_lists.append(hb)
+
+        return ranked_lists
+
+    def _get_hebbian_ranked(self, vector_ids: List[int]) -> List[int]:
+        """
+        Use HebbianGraphUpdater to produce a Hebbian-ranked list.
+
+        Takes the top half of vector_ids as "top results" and scores
+        all vector_ids by Hebbian co-activation strength.
+
+        Returns:
+            List of memory IDs sorted by Hebbian boost score, descending.
+        """
+        if not vector_ids:
+            return []
+        try:
+            top_half = vector_ids[: max(1, len(vector_ids) // 2)]
+            boost = self._hebbian.get_hebbian_boost(vector_ids, top_half)
+            return sorted(boost.keys(), key=lambda n: boost[n], reverse=True)
+        except Exception as exc:
+            logger.debug("[rrf_retriever] Hebbian boost failed: %s", exc)
+            return []

@@ -436,6 +436,105 @@ def get_default_migrations() -> List[Migration]:
         """
     ))
     
+    # Migration 4: Phase 3 — Tool-call persistence columns + index table
+    migrations.append(Migration(
+        version=4,
+        name="phase3_tool_call_persistence",
+        description="Phase 3: Add tool_calls/tool_results columns to memory_nodes; create tool_call_memories index table",
+        sql="""
+            -- Add tool lifecycle columns to memory_nodes (idempotent via IF NOT EXISTS workaround)
+            -- SQLite does not support IF NOT EXISTS on ALTER TABLE, so we use a shadow table approach.
+            -- The server already creates tool_call_memories via CREATE TABLE IF NOT EXISTS;
+            -- this migration makes it official and adds the index.
+
+            CREATE TABLE IF NOT EXISTS tool_call_memories (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+                tool_name TEXT NOT NULL,
+                tool_params TEXT,
+                tool_result TEXT,
+                success   INTEGER NOT NULL DEFAULT 1,
+                timestamp INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tcm_tool_name
+            ON tool_call_memories(tool_name);
+
+            CREATE INDEX IF NOT EXISTS idx_tcm_memory_id
+            ON tool_call_memories(memory_id);
+
+            CREATE INDEX IF NOT EXISTS idx_tcm_timestamp
+            ON tool_call_memories(timestamp);
+        """
+    ))
+
+    # Migration 5: Phase 4 — MemCell structured extraction columns on memory_nodes
+    migrations.append(Migration(
+        version=5,
+        name="phase4_memcell_columns",
+        description="Phase 4: Add MemCell extraction columns (core_fact, entities, topic, affect_signal, importance_hint, memory_type) to memory_nodes",
+        sql="""
+            -- MemCell structured fields — stored as TEXT/REAL on memory_nodes.
+            -- SQLite ALTER TABLE ADD COLUMN is idempotent-safe when wrapped in a
+            -- try/except at the application layer; here we add them via separate
+            -- statements so the migration runner can execute them.
+            ALTER TABLE memory_nodes ADD COLUMN core_fact TEXT;
+            ALTER TABLE memory_nodes ADD COLUMN entities TEXT;
+            ALTER TABLE memory_nodes ADD COLUMN topic TEXT;
+            ALTER TABLE memory_nodes ADD COLUMN affect_signal TEXT;
+            ALTER TABLE memory_nodes ADD COLUMN importance_hint REAL DEFAULT 0.5;
+            ALTER TABLE memory_nodes ADD COLUMN memory_type TEXT DEFAULT 'episodic';
+            ALTER TABLE memory_nodes ADD COLUMN relationships TEXT;
+            ALTER TABLE memory_nodes ADD COLUMN extraction_status TEXT DEFAULT 'pending';
+
+            CREATE INDEX IF NOT EXISTS idx_mn_memory_type
+            ON memory_nodes(memory_type);
+
+            CREATE INDEX IF NOT EXISTS idx_mn_topic
+            ON memory_nodes(topic);
+
+            CREATE INDEX IF NOT EXISTS idx_mn_importance_hint
+            ON memory_nodes(importance_hint);
+
+            CREATE INDEX IF NOT EXISTS idx_mn_extraction_status
+            ON memory_nodes(extraction_status);
+        """
+    ))
+
+    # Migration 6: Phase 5 — User profiles table
+    migrations.append(Migration(
+        version=6,
+        name="phase5_user_profiles",
+        description="Phase 5: Create user_profiles table for ProfileManager",
+        sql="""
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id     TEXT NOT NULL,
+                version     INTEGER NOT NULL DEFAULT 1,
+                profile_json TEXT NOT NULL DEFAULT '{}',
+                updated_at  TEXT NOT NULL,
+                UNIQUE(user_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_up_user_id
+            ON user_profiles(user_id);
+
+            CREATE TABLE IF NOT EXISTS profile_facts (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id         TEXT NOT NULL,
+                fact            TEXT NOT NULL,
+                confidence      REAL NOT NULL DEFAULT 0.6,
+                first_seen      TEXT NOT NULL,
+                last_confirmed  TEXT NOT NULL,
+                source_memory_ids TEXT DEFAULT '[]',
+                FOREIGN KEY(user_id) REFERENCES user_profiles(user_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pf_user_id
+            ON profile_facts(user_id);
+        """
+    ))
+
     return migrations
 
 

@@ -53,7 +53,7 @@ if command -v uv &> /dev/null; then
     UV_VERSION=$(uv --version 2>&1)
     echo "   ✅ uv: $UV_VERSION"
     
-    REPO_DIR="${NIMA_HOME}/repo"
+    REPO_DIR="${HOME}/.openclaw/workspace/nima-core"
     if [ -d "$REPO_DIR/.venv" ]; then
         echo "   ✅ .venv exists at $REPO_DIR/.venv"
         
