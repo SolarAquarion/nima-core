@@ -149,8 +149,8 @@ def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
         from nima_core.llm_client import llm_complete
         content = llm_complete(prompt, max_tokens=1000, timeout=15)
         if not content:
-            logger.warning("LLM unavailable — using cosine-only grouping")
-            return [[m["id"] for m in memories]]
+            logger.warning("LLM unavailable — skipping duplicate verification")
+            return []
         if "```" in content:
             content = content.split("```")[1]
             if content.startswith("json"):
@@ -161,11 +161,11 @@ def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
             return [g for g in groups if isinstance(g, list) and len(g) > 1]
         return []
     except ImportError:
-        logger.warning("llm_client not available — using cosine-only grouping")
-        return [[m["id"] for m in memories]]
+        logger.warning("llm_client not available — skipping duplicate verification")
+        return []
     except Exception as e:
-        logger.warning("LLM verification failed (%s) — falling back to cosine-only", e)
-        return [[m["id"] for m in memories]]
+        logger.warning("LLM verification failed (%s) — skipping duplicate verification", e)
+        return []
 
 
 # ---------------------------------------------------------------------------

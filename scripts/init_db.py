@@ -22,12 +22,15 @@ from typing import Optional
 
 
 def get_db_path(args_path: Optional[str] = None) -> Path:
-    """Resolve database path from args, env, or default."""
+    """Resolve database path from args, nima_core.config, env, or default."""
     if args_path:
         return Path(args_path)
-    
-    nima_home = os.environ.get('NIMA_HOME') or os.environ.get('NIMA_DATA_DIR', os.path.expanduser('~/.nima'))
-    return Path(nima_home) / 'memory' / 'graph.sqlite'
+    try:
+        from nima_core.config import NIMA_DB_PATH
+        return NIMA_DB_PATH
+    except ImportError:
+        nima_home = os.environ.get('NIMA_HOME', os.path.expanduser('~/.nima'))
+        return Path(nima_home) / 'memory' / 'nima.db'
 
 
 def _migrate_memory_nodes_columns(conn: sqlite3.Connection) -> None:
@@ -266,7 +269,7 @@ def main() -> int:
     parser.add_argument(
         '--db-path',
         type=str,
-        help='Path to database file (default: ~/.nima/memory/graph.sqlite)'
+        help='Path to database file (default: ~/.nima/memory/nima.db)'
     )
     parser.add_argument(
         '--verbose', '-v',
