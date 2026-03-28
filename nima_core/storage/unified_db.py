@@ -1,0 +1,329 @@
+"""Unified SQLite database for NIMA 2.0 — single file, all extensions."""
+from __future__ import annotations
+
+import os
+import struct
+from pathlib import Path
+
+import sqlite_vec
+import sqlean
+import sqlean.extensions as _sqlean_ext
+
+_NIMA_HOME = Path(os.environ.get("NIMA_HOME", Path.home() / ".nima"))
+_DB_PATH = _NIMA_HOME / "memory" / "nima.db"
+
+
+def _db_path() -> Path:
+    return Path(os.environ.get("NIMA_DB_PATH", str(_DB_PATH)))
+
+
+def get_unified_conn(db_path: str | Path | None = None) -> sqlean.Connection:
+    """Return a sqlean connection with all NIMA extensions loaded."""
+    path = Path(db_path) if db_path else _db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _sqlean_ext.enable_all()
+    conn = sqlean.connect(str(path))
+    conn.enable_load_extension(True)
+    sqlite_vec.load(conn)
+    conn.enable_load_extension(False)
+    _create_schema(conn)
+    return conn
+
+
+def _create_schema(conn: sqlean.Connection) -> None:
+    """Create all tables if they don't exist."""
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript("""
+        -- Core memory nodes
+        CREATE TABLE IF NOT EXISTS memory_nodes (
+            id INTEGER PRIMARY KEY,
+            timestamp INTEGER,
+            layer TEXT,
+            text TEXT,
+            summary TEXT,
+            who TEXT,
+            affect_json TEXT,
+            session_key TEXT,
+            conversation_id TEXT,
+            turn_id TEXT,
+            created_at INTEGER,  -- Unix epoch
+            embedding BLOB,
+            fe_score REAL,
+            strength REAL,
+            decay_rate REAL,
+            last_accessed INTEGER,
+            is_ghost INTEGER DEFAULT 0,
+            dismissal_count INTEGER DEFAULT 0,
+            themes TEXT,
+            recall_total INTEGER DEFAULT 0,
+            recall_successes INTEGER DEFAULT 0,
+            bayes_confidence REAL DEFAULT 0.5
+        );
+
+        -- Semantic edges between memories
+        CREATE TABLE IF NOT EXISTS memory_edges (
+            id INTEGER PRIMARY KEY,
+            source_id INTEGER REFERENCES memory_nodes(id),
+            target_id INTEGER REFERENCES memory_nodes(id),
+            relation TEXT,
+            weight REAL DEFAULT 1.0,
+            created_at INTEGER  -- Unix epoch
+        );
+
+        -- Turn-level conversation structure
+        CREATE TABLE IF NOT EXISTS memory_turns (
+            id INTEGER PRIMARY KEY,
+            turn_id TEXT UNIQUE,
+            input_node_id INTEGER REFERENCES memory_nodes(id) ON DELETE SET NULL,
+            contemplation_node_id INTEGER REFERENCES memory_nodes(id) ON DELETE SET NULL,
+            output_node_id INTEGER REFERENCES memory_nodes(id) ON DELETE SET NULL,
+            timestamp INTEGER,
+            affect_json TEXT,
+            created_at INTEGER  -- Unix epoch
+        );
+
+        -- Full-text search index
+        CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+            text, who, layer,
+            content=memory_nodes,
+            content_rowid=id,
+            tokenize='unicode61'
+        );
+
+        -- FTS5 sync triggers for memory_nodes (external content table)
+        CREATE TRIGGER IF NOT EXISTS memory_fts_ai AFTER INSERT ON memory_nodes BEGIN
+            INSERT INTO memory_fts(rowid, text, who, layer) VALUES (new.id, new.text, new.who, new.layer);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS memory_fts_au AFTER UPDATE ON memory_nodes BEGIN
+            INSERT INTO memory_fts(memory_fts, rowid, text, who, layer) VALUES ('delete', old.id, old.text, old.who, old.layer);
+            INSERT INTO memory_fts(rowid, text, who, layer) VALUES (new.id, new.text, new.who, new.layer);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS memory_fts_ad AFTER DELETE ON memory_nodes BEGIN
+            INSERT INTO memory_fts(memory_fts, rowid, text, who, layer) VALUES ('delete', old.id, old.text, old.who, old.layer);
+        END;
+
+        -- Bayesian confidence scores
+        CREATE TABLE IF NOT EXISTS bayes_scores (
+            node_id INTEGER PRIMARY KEY REFERENCES memory_nodes(id),
+            prior REAL DEFAULT 0.5,
+            likelihood REAL DEFAULT 1.0,
+            posterior REAL DEFAULT 0.5,
+            updated_at INTEGER  -- Unix epoch
+        );
+
+        -- Hebbian edge weights
+        CREATE TABLE IF NOT EXISTS hebbian_edges (
+            id INTEGER PRIMARY KEY,
+            source_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            target_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            weight REAL DEFAULT 1.0,
+            co_occurrences INTEGER DEFAULT 1,
+            last_updated INTEGER  -- Unix epoch
+        );
+
+        -- Embedding cache
+        CREATE TABLE IF NOT EXISTS embedding_cache (
+            text_hash TEXT PRIMARY KEY,
+            embedding BLOB NOT NULL,
+            text_preview TEXT,
+            created_at INTEGER NOT NULL,
+            last_accessed INTEGER NOT NULL,
+            hit_count INTEGER DEFAULT 0
+        );
+
+        -- Dream run metadata
+        CREATE TABLE IF NOT EXISTS nima_dream_runs (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT,
+            started_at INTEGER,  -- Unix epoch
+            ended_at INTEGER,    -- Unix epoch
+            hours REAL,
+            memories_processed INTEGER,
+            patterns_found INTEGER,
+            insights_generated INTEGER,
+            top_domains TEXT,
+            dominant_emotion TEXT,
+            narrative TEXT,
+            bot_name TEXT,
+            created_at INTEGER   -- Unix epoch
+        );
+
+        -- Insights from dream analysis
+        CREATE TABLE IF NOT EXISTS nima_insights (
+            id TEXT PRIMARY KEY,
+            type TEXT,
+            content TEXT,
+            confidence REAL,
+            sources TEXT,
+            domains TEXT,
+            timestamp INTEGER,   -- Unix epoch
+            importance REAL,
+            bot_name TEXT,
+            validated INTEGER DEFAULT 0,
+            created_at INTEGER,  -- Unix epoch
+            dream_run_id INTEGER REFERENCES nima_dream_runs(id) ON DELETE SET NULL
+        );
+
+        -- Patterns from dream analysis
+        CREATE TABLE IF NOT EXISTS nima_patterns (
+            id TEXT PRIMARY KEY,
+            name TEXT,
+            description TEXT,
+            occurrences INTEGER DEFAULT 1,
+            domains TEXT,
+            examples TEXT,
+            first_seen INTEGER,  -- Unix epoch
+            last_seen INTEGER,   -- Unix epoch
+            strength REAL DEFAULT 1.0,
+            bot_name TEXT,
+            created_at INTEGER,  -- Unix epoch
+            dream_run_id INTEGER REFERENCES nima_dream_runs(id) ON DELETE SET NULL,
+            source_insight_id TEXT REFERENCES nima_insights(id) ON DELETE SET NULL
+        );
+
+        -- Memory suppression / distillation
+        CREATE TABLE IF NOT EXISTS nima_suppressed_memories (
+            memory_id TEXT PRIMARY KEY,
+            suppressed_at INTEGER,  -- Unix epoch
+            reason TEXT,
+            distillate TEXT,
+            expires INTEGER          -- Unix epoch
+        );
+
+        -- Pruner run tracking
+        CREATE TABLE IF NOT EXISTS nima_pruner_runs (
+            id INTEGER PRIMARY KEY,
+            timestamp INTEGER,  -- Unix epoch
+            suppressed INTEGER,
+            distilled INTEGER,
+            total_registry_size INTEGER,
+            bot_name TEXT
+        );
+
+        -- Lucid moment surfacing
+        CREATE TABLE IF NOT EXISTS nima_lucid_moments (
+            id INTEGER PRIMARY KEY,
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            surfaced_at INTEGER,  -- Unix epoch
+            bot_name TEXT
+        );
+
+        -- User profiles
+        CREATE TABLE IF NOT EXISTS profiles (
+            id INTEGER PRIMARY KEY,
+            user_id TEXT UNIQUE,
+            data_json TEXT,
+            created_at INTEGER,  -- Unix epoch
+            updated_at INTEGER   -- Unix epoch
+        );
+
+        -- Tool call memories (Phase 3)
+        CREATE TABLE IF NOT EXISTS tool_call_memories (
+            id INTEGER PRIMARY KEY,
+            turn_id TEXT,
+            tool_name TEXT,
+            input_json TEXT,
+            output_json TEXT,
+            timestamp INTEGER,
+            session_key TEXT,
+            created_at INTEGER  -- Unix epoch
+        );
+
+        -- Indexes
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_layer ON memory_nodes(layer);
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_timestamp ON memory_nodes(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_who ON memory_nodes(who);
+        CREATE INDEX IF NOT EXISTS idx_memory_edges_source ON memory_edges(source_id);
+        CREATE INDEX IF NOT EXISTS idx_memory_edges_target ON memory_edges(target_id);
+        CREATE INDEX IF NOT EXISTS idx_tool_call_memories_turn ON tool_call_memories(turn_id);
+        CREATE INDEX IF NOT EXISTS idx_tool_call_memories_tool ON tool_call_memories(tool_name);
+        CREATE INDEX IF NOT EXISTS idx_embedding_cache_last_accessed ON embedding_cache(last_accessed);
+    """)
+
+    # Vector table — created separately (sqlite-vec syntax)
+    # memory_id corresponds to memory_nodes(id), enforced by application
+    conn.execute("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
+        USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[1024])
+    """)
+    conn.commit()
+
+
+def unified_retrieve(
+    conn: sqlean.Connection,
+    query_text: str,
+    query_vec: list[float] | None,
+    limit: int = 7,
+) -> list[dict]:
+    """Reciprocal Rank Fusion retrieval: vector + FTS combined."""
+    if query_vec is not None:
+        vec_bytes = struct.pack(f"{len(query_vec)}f", *query_vec)
+        vec_rows = conn.execute(
+            """
+            SELECT memory_id, distance
+            FROM memories_vec
+            WHERE embedding MATCH ?
+            ORDER BY distance
+            LIMIT ?
+            """,
+            (vec_bytes, limit * 3),
+        ).fetchall()
+        vec_scores = {row[0]: row[1] for row in vec_rows}
+    else:
+        vec_scores = {}
+
+    if query_text:
+        fts_rows = conn.execute(
+            """
+            SELECT rowid, rank FROM memory_fts
+            WHERE memory_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (query_text, limit * 3),
+        ).fetchall()
+        fts_scores = {row[0]: row[1] for row in fts_rows}
+    else:
+        fts_scores = {}
+
+    # RRF fusion
+    all_ids = set(vec_scores.keys()) | set(fts_scores.keys())
+    if not all_ids:
+        return []
+
+    rrf_scores: dict[int, float] = {}
+    vec_ranked = sorted(vec_scores.items(), key=lambda x: x[1])
+    fts_ranked = sorted(fts_scores.items(), key=lambda x: x[1], reverse=True)
+    for rank, (mid, _) in enumerate(vec_ranked):
+        rrf_scores[mid] = rrf_scores.get(mid, 0) + 1.0 / (60 + rank + 1)
+    for rank, (mid, _) in enumerate(fts_ranked):
+        rrf_scores[mid] = rrf_scores.get(mid, 0) + 1.0 / (60 + rank + 1)
+
+    top_ids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)[:limit]  # type: ignore[arg-type]
+
+    if not top_ids:
+        return []
+
+    # Validate all IDs are integers before using in the parameterized IN clause.
+    # Values come from database rowid results (always int), but we enforce this
+    # explicitly to prevent any future code path from passing untrusted data.
+    int_ids = [int(mid) for mid in top_ids]
+    placeholders = ",".join("?" * len(int_ids))
+    rows = conn.execute(
+        f"SELECT id, text, who, layer, fe_score FROM memory_nodes WHERE id IN ({placeholders})",  # noqa: S608
+        int_ids,
+    ).fetchall()
+
+    return [
+        {
+            "id": r[0],
+            "text": r[1],
+            "who": r[2],
+            "layer": r[3],
+            "fe_score": r[4],
+            "rrf_score": rrf_scores.get(r[0], 0),
+        }
+        for r in rows
+    ]
