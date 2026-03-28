@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import struct
 from pathlib import Path
 
 import sqlite_vec
@@ -31,6 +32,7 @@ def get_unified_conn(db_path: str | Path | None = None) -> sqlean.Connection:
 
 def _create_schema(conn: sqlean.Connection) -> None:
     """Create all tables if they don't exist."""
+    conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript("""
         -- Core memory nodes
         CREATE TABLE IF NOT EXISTS memory_nodes (
@@ -44,7 +46,7 @@ def _create_schema(conn: sqlean.Connection) -> None:
             session_key TEXT,
             conversation_id TEXT,
             turn_id TEXT,
-            created_at TEXT,
+            created_at INTEGER,  -- Unix epoch
             embedding BLOB,
             fe_score REAL,
             strength REAL,
@@ -65,19 +67,19 @@ def _create_schema(conn: sqlean.Connection) -> None:
             target_id INTEGER REFERENCES memory_nodes(id),
             relation TEXT,
             weight REAL DEFAULT 1.0,
-            created_at TEXT
+            created_at INTEGER  -- Unix epoch
         );
 
         -- Turn-level conversation structure
         CREATE TABLE IF NOT EXISTS memory_turns (
             id INTEGER PRIMARY KEY,
             turn_id TEXT UNIQUE,
-            input_node_id INTEGER,
-            contemplation_node_id INTEGER,
-            output_node_id INTEGER,
+            input_node_id INTEGER REFERENCES memory_nodes(id) ON DELETE SET NULL,
+            contemplation_node_id INTEGER REFERENCES memory_nodes(id) ON DELETE SET NULL,
+            output_node_id INTEGER REFERENCES memory_nodes(id) ON DELETE SET NULL,
             timestamp INTEGER,
             affect_json TEXT,
-            created_at TEXT
+            created_at INTEGER  -- Unix epoch
         );
 
         -- Full-text search index
@@ -92,17 +94,17 @@ def _create_schema(conn: sqlean.Connection) -> None:
             prior REAL DEFAULT 0.5,
             likelihood REAL DEFAULT 1.0,
             posterior REAL DEFAULT 0.5,
-            updated_at TEXT
+            updated_at INTEGER  -- Unix epoch
         );
 
         -- Hebbian edge weights
         CREATE TABLE IF NOT EXISTS hebbian_edges (
             id INTEGER PRIMARY KEY,
-            source_id INTEGER,
-            target_id INTEGER,
+            source_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            target_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
             weight REAL DEFAULT 1.0,
             co_occurrences INTEGER DEFAULT 1,
-            last_updated TEXT
+            last_updated INTEGER  -- Unix epoch
         );
 
         -- Embedding cache
@@ -119,8 +121,8 @@ def _create_schema(conn: sqlean.Connection) -> None:
         CREATE TABLE IF NOT EXISTS nima_dream_runs (
             id INTEGER PRIMARY KEY,
             session_id TEXT,
-            started_at TEXT,
-            ended_at TEXT,
+            started_at INTEGER,  -- Unix epoch
+            ended_at INTEGER,    -- Unix epoch
             hours REAL,
             memories_processed INTEGER,
             patterns_found INTEGER,
@@ -129,7 +131,7 @@ def _create_schema(conn: sqlean.Connection) -> None:
             dominant_emotion TEXT,
             narrative TEXT,
             bot_name TEXT,
-            created_at TEXT
+            created_at INTEGER   -- Unix epoch
         );
 
         -- Insights from dream analysis
@@ -140,11 +142,12 @@ def _create_schema(conn: sqlean.Connection) -> None:
             confidence REAL,
             sources TEXT,
             domains TEXT,
-            timestamp TEXT,
+            timestamp INTEGER,   -- Unix epoch
             importance REAL,
             bot_name TEXT,
             validated INTEGER DEFAULT 0,
-            created_at TEXT
+            created_at INTEGER,  -- Unix epoch
+            dream_run_id INTEGER REFERENCES nima_dream_runs(id) ON DELETE SET NULL
         );
 
         -- Patterns from dream analysis
@@ -155,26 +158,28 @@ def _create_schema(conn: sqlean.Connection) -> None:
             occurrences INTEGER DEFAULT 1,
             domains TEXT,
             examples TEXT,
-            first_seen TEXT,
-            last_seen TEXT,
+            first_seen INTEGER,  -- Unix epoch
+            last_seen INTEGER,   -- Unix epoch
             strength REAL DEFAULT 1.0,
             bot_name TEXT,
-            created_at TEXT
+            created_at INTEGER,  -- Unix epoch
+            dream_run_id INTEGER REFERENCES nima_dream_runs(id) ON DELETE SET NULL,
+            source_insight_id TEXT REFERENCES nima_insights(id) ON DELETE SET NULL
         );
 
         -- Memory suppression / distillation
         CREATE TABLE IF NOT EXISTS nima_suppressed_memories (
             memory_id TEXT PRIMARY KEY,
-            suppressed_at TEXT,
+            suppressed_at INTEGER,  -- Unix epoch
             reason TEXT,
             distillate TEXT,
-            expires TEXT
+            expires INTEGER          -- Unix epoch
         );
 
         -- Pruner run tracking
         CREATE TABLE IF NOT EXISTS nima_pruner_runs (
             id INTEGER PRIMARY KEY,
-            timestamp TEXT,
+            timestamp INTEGER,  -- Unix epoch
             suppressed INTEGER,
             distilled INTEGER,
             total_registry_size INTEGER,
@@ -184,8 +189,8 @@ def _create_schema(conn: sqlean.Connection) -> None:
         -- Lucid moment surfacing
         CREATE TABLE IF NOT EXISTS nima_lucid_moments (
             id INTEGER PRIMARY KEY,
-            memory_id INTEGER,
-            surfaced_at TEXT,
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            surfaced_at INTEGER,  -- Unix epoch
             bot_name TEXT
         );
 
@@ -194,8 +199,8 @@ def _create_schema(conn: sqlean.Connection) -> None:
             id INTEGER PRIMARY KEY,
             user_id TEXT UNIQUE,
             data_json TEXT,
-            created_at TEXT,
-            updated_at TEXT
+            created_at INTEGER,  -- Unix epoch
+            updated_at INTEGER   -- Unix epoch
         );
 
         -- Tool call memories (Phase 3)
@@ -207,7 +212,7 @@ def _create_schema(conn: sqlean.Connection) -> None:
             output_json TEXT,
             timestamp INTEGER,
             session_key TEXT,
-            created_at TEXT
+            created_at INTEGER  -- Unix epoch
         );
 
         -- Indexes
@@ -222,6 +227,7 @@ def _create_schema(conn: sqlean.Connection) -> None:
     """)
 
     # Vector table — created separately (sqlite-vec syntax)
+    # memory_id corresponds to memory_nodes(id), enforced by application
     conn.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
         USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[1024])
@@ -237,34 +243,58 @@ def unified_retrieve(
 ) -> list[dict]:
     """Reciprocal Rank Fusion retrieval: vector + FTS combined."""
     if query_vec is not None:
-        rows = conn.execute(
+        vec_bytes = struct.pack(f"{len(query_vec)}f", *query_vec)
+        vec_rows = conn.execute(
             """
-            SELECT m.id, m.text, m.who, m.layer, m.fe_score,
-                   v.distance AS vec_distance,
-                   NULL AS text_rank
-            FROM memory_nodes m
-            LEFT JOIN memories_vec v ON m.id = v.memory_id
-            WHERE v.distance IS NOT NULL
-            ORDER BY (COALESCE(1.0/(60+v.distance), 0)) DESC
+            SELECT memory_id, distance
+            FROM memories_vec
+            WHERE embedding MATCH ?
+            ORDER BY distance
             LIMIT ?
             """,
-            (limit,),
+            (vec_bytes, limit * 3),
         ).fetchall()
+        vec_scores = {row[0]: row[1] for row in vec_rows}
     else:
-        rows = conn.execute(
+        vec_scores = {}
+
+    if query_text:
+        fts_rows = conn.execute(
             """
-            SELECT m.id, m.text, m.who, m.layer, m.fe_score,
-                   NULL AS vec_distance,
-                   fts.rank AS text_rank
-            FROM memory_nodes m
-            LEFT JOIN memory_fts fts ON fts.rowid = m.id
-                AND memory_fts MATCH ?
-            WHERE fts.rank IS NOT NULL
-            ORDER BY (-fts.rank/1000.0) DESC
+            SELECT rowid, rank FROM memory_fts
+            WHERE memory_fts MATCH ?
+            ORDER BY rank
             LIMIT ?
             """,
-            (query_text, limit),
+            (query_text, limit * 3),
         ).fetchall()
+        fts_scores = {row[0]: row[1] for row in fts_rows}
+    else:
+        fts_scores = {}
+
+    # RRF fusion
+    all_ids = set(vec_scores.keys()) | set(fts_scores.keys())
+    if not all_ids:
+        return []
+
+    rrf_scores: dict[int, float] = {}
+    vec_ranked = sorted(vec_scores.items(), key=lambda x: x[1])
+    fts_ranked = sorted(fts_scores.items(), key=lambda x: x[1], reverse=True)
+    for rank, (mid, _) in enumerate(vec_ranked):
+        rrf_scores[mid] = rrf_scores.get(mid, 0) + 1.0 / (60 + rank + 1)
+    for rank, (mid, _) in enumerate(fts_ranked):
+        rrf_scores[mid] = rrf_scores.get(mid, 0) + 1.0 / (60 + rank + 1)
+
+    top_ids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)[:limit]  # type: ignore[arg-type]
+
+    if not top_ids:
+        return []
+
+    placeholders = ",".join("?" * len(top_ids))
+    rows = conn.execute(
+        f"SELECT id, text, who, layer, fe_score FROM memory_nodes WHERE id IN ({placeholders})",  # noqa: S608
+        top_ids,
+    ).fetchall()
 
     return [
         {
@@ -273,8 +303,7 @@ def unified_retrieve(
             "who": r[2],
             "layer": r[3],
             "fe_score": r[4],
-            "vec_distance": r[5],
-            "text_rank": r[6],
+            "rrf_score": rrf_scores.get(r[0], 0),
         }
         for r in rows
     ]

@@ -10,6 +10,7 @@ LadybugDB (ladybug.lbug) is NOT migrated -- embeddings regenerate on demand.
 """
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import sys
@@ -18,6 +19,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from nima_core.storage.unified_db import get_unified_conn
+
+logger = logging.getLogger(__name__)
 
 _NIMA_HOME = Path(os.environ.get("NIMA_HOME", Path.home() / ".nima"))
 _MEM_DIR = _NIMA_HOME / "memory"
@@ -60,8 +63,8 @@ def migrate_table(src_conn: sqlite3.Connection, dst_conn, table: str) -> int:
                 row,
             )
             inserted += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Row insert failed: %s", exc)
     dst_conn.commit()
     print(f"  [ok] {table}: {inserted}/{len(rows)} rows migrated")
     return inserted
@@ -82,14 +85,15 @@ def migrate_embeddings(src_conn: sqlite3.Connection, dst_conn) -> int:
                 (node_id, emb_blob),
             )
             inserted += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Row insert failed: %s", exc)
     dst_conn.commit()
     print(f"  [ok] memories_vec: {inserted} embeddings migrated")
     return inserted
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.WARNING)
     print(f"Target: {TARGET_DB}")
     if TARGET_DB.exists():
         print("[warn] nima.db already exists -- running incremental migration (INSERT OR IGNORE)")
@@ -100,20 +104,18 @@ def main() -> None:
     # --- Migrate from graph.sqlite ---
     if GRAPH_DB.exists():
         print(f"\nMigrating from {GRAPH_DB} ...")
-        src_conn = sqlite3.connect(str(GRAPH_DB))
-        for table in GRAPH_TABLES:
-            summary[table] = migrate_table(src_conn, dst_conn, table)
-        summary["memories_vec"] = migrate_embeddings(src_conn, dst_conn)
-        src_conn.close()
+        with sqlite3.connect(str(GRAPH_DB)) as src_conn:
+            for table in GRAPH_TABLES:
+                summary[table] = migrate_table(src_conn, dst_conn, table)
+            summary["memories_vec"] = migrate_embeddings(src_conn, dst_conn)
     else:
         print(f"[skip] {GRAPH_DB} not found")
 
     # --- Migrate embedding_cache ---
     if CACHE_DB.exists():
         print(f"\nMigrating from {CACHE_DB} ...")
-        src_conn = sqlite3.connect(str(CACHE_DB))
-        summary["embedding_cache"] = migrate_table(src_conn, dst_conn, "embedding_cache")
-        src_conn.close()
+        with sqlite3.connect(str(CACHE_DB)) as src_conn:
+            summary["embedding_cache"] = migrate_table(src_conn, dst_conn, "embedding_cache")
     else:
         print(f"[skip] {CACHE_DB} not found")
 
