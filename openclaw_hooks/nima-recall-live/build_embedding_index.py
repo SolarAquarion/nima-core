@@ -29,7 +29,7 @@ import numpy as np
 from datetime import datetime, timedelta
 import argparse
 
-DB_PATH = os.path.expanduser("~/.nima/memory/graph.sqlite")
+DB_PATH = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
 INDEX_PATH = os.path.expanduser("~/.nima/memory/embedding_index.npy")
 META_PATH = os.path.expanduser("~/.nima/memory/embedding_index_meta.json")
 
@@ -171,7 +171,7 @@ def build_index(incremental=False):
     similarities = cosine_similarity_matrix(query_vec, embedding_matrix)
     top_k = np.argsort(similarities)[-5:][::-1]
     print(f"Query: turn_id={metadata[query_idx]['turn_id'][:30]}...")
-    print(f"Top 5 similar:")
+    print("Top 5 similar:")
     for idx in top_k:
         print(f"  {metadata[idx]['turn_id'][:30]}... sim={similarities[idx]:.3f}")
 

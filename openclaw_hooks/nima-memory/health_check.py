@@ -19,9 +19,8 @@ import json
 import sys
 import os
 import time
-from pathlib import Path
 
-DEFAULT_DB = os.path.expanduser("~/.nima/memory/graph.sqlite")
+DEFAULT_DB = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
 
 def health_check(db_path: str = DEFAULT_DB, verbose: bool = False):
     """
@@ -139,28 +138,28 @@ def main():
             print("✅ NIMA Memory Health Check: PASSED")
             print()
             stats = result["stats"]
-            print(f"📊 Database Stats:")
+            print("📊 Database Stats:")
             print(f"  Location: {args.db}")
             print(f"  Size: {stats['db_size_mb']} MB")
             print(f"  Nodes: {stats['nodes']:,}")
             print(f"  Turns: {stats['turns']:,}")
             print(f"  Recent (24h): {stats['recent_24h']:,}")
             print()
-            print(f"📁 Layer Distribution:")
+            print("📁 Layer Distribution:")
             for layer, count in sorted(stats['layers'].items(), key=lambda x: x[1], reverse=True):
                 pct = (count / stats['nodes'] * 100) if stats['nodes'] > 0 else 0
                 print(f"  {layer:20s} {count:6,} ({pct:5.1f}%)")
             print()
-            print(f"⏰ Timeline:")
+            print("⏰ Timeline:")
             print(f"  First memory: {stats.get('first_memory', 'N/A')}")
             print(f"  Last memory:  {stats.get('last_memory', 'N/A')}")
             print()
-            print(f"🔍 Features:")
+            print("🔍 Features:")
             print(f"  FTS search: {'✅ Enabled' if stats['fts_enabled'] else '❌ Disabled'}")
             
             if args.verbose and "top_contributors" in stats:
                 print()
-                print(f"👥 Top Contributors:")
+                print("👥 Top Contributors:")
                 for contrib in stats["top_contributors"]:
                     print(f"  {contrib['who']:20s} {contrib['count']:6,} memories")
                 
@@ -168,7 +167,7 @@ def main():
                     print()
                     print(f"🧠 Average Free Energy: {stats['avg_fe_score']:.3f}")
         else:
-            print(f"❌ NIMA Memory Health Check: FAILED")
+            print("❌ NIMA Memory Health Check: FAILED")
             print()
             print(f"Error: {result['error']}")
             if result.get("path"):

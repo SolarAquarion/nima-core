@@ -43,8 +43,8 @@ except ImportError:
                 continue
 
 LADYBUG_DB = os.path.expanduser("~/.nima/memory/ladybug.lbug")
-SQLITE_DB = os.path.expanduser(os.environ.get("NIMA_SQLITE_DB",
-    os.path.join(os.environ.get("NIMA_HOME", "~/.nima"), "memory", "graph.sqlite")))
+SQLITE_DB = os.path.expanduser(os.environ.get("NIMA_DB_PATH",
+    os.environ.get("NIMA_SQLITE_DB", "~/.nima/memory/nima.db")))
 MAX_TEXT_LENGTH = 2000
 MAX_SUMMARY_LENGTH = 500
 
