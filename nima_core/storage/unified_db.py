@@ -306,10 +306,14 @@ def unified_retrieve(
     if not top_ids:
         return []
 
-    placeholders = ",".join("?" * len(top_ids))
+    # Validate all IDs are integers before using in the parameterized IN clause.
+    # Values come from database rowid results (always int), but we enforce this
+    # explicitly to prevent any future code path from passing untrusted data.
+    int_ids = [int(mid) for mid in top_ids]
+    placeholders = ",".join("?" * len(int_ids))
     rows = conn.execute(
         f"SELECT id, text, who, layer, fe_score FROM memory_nodes WHERE id IN ({placeholders})",  # noqa: S608
-        top_ids,
+        int_ids,
     ).fetchall()
 
     return [

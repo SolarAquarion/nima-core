@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import struct
 import sys
 from pathlib import Path
 
@@ -41,9 +42,25 @@ GRAPH_TABLES = [
     "nima_lucid_moments",
 ]
 
+# Allowlist of valid table names — prevents SQL injection via table parameter.
+_ALLOWED_TABLES: frozenset[str] = frozenset(
+    GRAPH_TABLES + ["embedding_cache"]
+)
+
+# Expected embedding dimension for memories_vec (float[1024]).
+# Source embeddings from graph.sqlite may be 512D (Voyage-3-lite) or 768D
+# (nomic-embed-text).  Only 1024D passes directly; other sizes are skipped.
+_VEC_DIM = 1024
+
 
 def migrate_table(src_conn: sqlite3.Connection, dst_conn, table: str) -> int:
-    """Copy all rows from src table to dst. Returns row count."""
+    """Copy all rows from src table to dst. Returns row count.
+
+    *table* must be in _ALLOWED_TABLES — names are validated before use in SQL
+    to prevent SQL-injection via the table-name parameter.
+    """
+    if table not in _ALLOWED_TABLES:
+        raise ValueError(f"migrate_table: table '{table}' not in allowlist")
     try:
         rows = src_conn.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
     except Exception as exc:
@@ -52,6 +69,7 @@ def migrate_table(src_conn: sqlite3.Connection, dst_conn, table: str) -> int:
     if not rows:
         print(f"  [empty] {table}")
         return 0
+    # Column names come from PRAGMA (trusted schema metadata, not user input).
     cols = [d[0] for d in src_conn.execute(f"PRAGMA table_info({table})").fetchall()]  # noqa: S608
     placeholders = ", ".join("?" for _ in cols)
     col_list = ", ".join(cols)
@@ -64,31 +82,78 @@ def migrate_table(src_conn: sqlite3.Connection, dst_conn, table: str) -> int:
             )
             inserted += 1
         except Exception as exc:
-            logger.warning("Row insert failed: %s", exc)
+            logger.warning("Row insert failed for table %s: %s", table, exc)
     dst_conn.commit()
     print(f"  [ok] {table}: {inserted}/{len(rows)} rows migrated")
     return inserted
 
 
+def _decode_embedding(emb_blob: bytes) -> bytes | None:
+    """Decode a source embedding BLOB into the format expected by vec0.
+
+    Source format (set by embeddings.py ``encode_vector``):
+        struct.pack(f'{n}f', *vector) — raw little-endian 32-bit floats.
+
+    vec0 (sqlite-vec) accepts the same struct-packed bytes, but the declared
+    column dimension must match (``float[1024]`` in memories_vec).  Embeddings
+    from the legacy graph.sqlite were generated with Voyage-3-lite (512D) or
+    nomic-embed-text (768D), so only blobs whose length matches ``_VEC_DIM``
+    floats are accepted.
+
+    Returns the blob ready for insertion, or None if the format is wrong.
+    """
+    if not emb_blob:
+        return None
+    n_floats, remainder = divmod(len(emb_blob), 4)
+    if remainder != 0:
+        logger.warning("Embedding BLOB length %d is not a multiple of 4 — skipping", len(emb_blob))
+        return None
+    if n_floats != _VEC_DIM:
+        logger.warning(
+            "Embedding dimension mismatch: expected %d floats, got %d — skipping",
+            _VEC_DIM,
+            n_floats,
+        )
+        return None
+    # Validate that the bytes actually unpack as floats (catches corrupt data).
+    try:
+        struct.unpack(f"{n_floats}f", emb_blob)
+    except struct.error as exc:
+        logger.warning("Embedding BLOB failed to unpack as float32: %s — skipping", exc)
+        return None
+    return emb_blob
+
+
 def migrate_embeddings(src_conn: sqlite3.Connection, dst_conn) -> int:
-    """Migrate embeddings from memory_nodes into memories_vec virtual table."""
+    """Migrate embeddings from memory_nodes into memories_vec virtual table.
+
+    Each row is individually validated and decoded before insertion.  Rows with
+    incompatible embedding formats are logged and skipped rather than silently
+    inserted as garbage data.
+    """
     rows = src_conn.execute(
         "SELECT id, embedding FROM memory_nodes WHERE embedding IS NOT NULL"
     ).fetchall()
     inserted = 0
+    skipped = 0
     for node_id, emb_blob in rows:
         if emb_blob is None:
             continue
         try:
+            vec_bytes = _decode_embedding(bytes(emb_blob))
+            if vec_bytes is None:
+                skipped += 1
+                continue
             dst_conn.execute(
                 "INSERT OR IGNORE INTO memories_vec(memory_id, embedding) VALUES (?, ?)",
-                (node_id, emb_blob),
+                (node_id, vec_bytes),
             )
             inserted += 1
         except Exception as exc:
-            logger.warning("Row insert failed: %s", exc)
+            logger.warning("memories_vec insert failed for node_id=%s: %s", node_id, exc)
+            skipped += 1
     dst_conn.commit()
-    print(f"  [ok] memories_vec: {inserted} embeddings migrated")
+    print(f"  [ok] memories_vec: {inserted} embeddings migrated, {skipped} skipped (dim/format mismatch)")
     return inserted
 
 
