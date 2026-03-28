@@ -3,11 +3,8 @@ NIMA Lucid Memory Moments — Proposal #8
 ========================================
 Surface memories unbidden — like consciousness does.
 
-Not when asked. Just: "hey, this just came to me."
-
-The system selects emotionally-resonant memories from 3–30 days ago,
-enriches them via LLM into natural-sounding flashbacks, and delivers
-them via a user-supplied callback.
+v2.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
+LadybugDB Cypher. Compatible with both pre- and post-migration deployments.
 
 Usage:
     from nima_core.lucid_moments import LucidMoments
@@ -15,59 +12,27 @@ Usage:
     def send_to_user(text: str):
         print(f"💭 {text}")
 
-    lm = LucidMoments(
-        db_path="~/.nima/memory/ladybug.lbug",
-        llm_base_url="https://api.openai.com/v1",
-        llm_api_key="sk-...",
-        llm_model="gpt-4o-mini",
-        delivery_callback=send_to_user,
-        quiet_hours=(23, 9),    # quiet from 11 PM to 9 AM
-        min_gap_hours=4,        # at most once per 4 hours
-    )
+    lm = LucidMoments(delivery_callback=send_to_user)
 
-    # Run this on a heartbeat / periodic cron
+    # Run on a heartbeat / periodic cron
     delivered = lm.maybe_surface()
-    if delivered:
-        print("A memory just surfaced")
 """
+
+from __future__ import annotations
 
 import json
 import logging
 import math
 import os
 import random
+import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from nima_core.llm_config import resolve_llm_config
 
 logger = logging.getLogger(__name__)
-
-
-def _strip_thinking_tags(text: str) -> str:
-    """Strip <think>...</think> and similar reasoning blocks from LLM output.
-
-    Models like DeepSeek-R1, QwQ, and Claude with thinking enabled wrap
-    internal reasoning in XML-like tags that should not be shown to users.
-    """
-    import re
-    # Match <think>...</think> across multiple lines, non-greedy
-    text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL | re.IGNORECASE)
-    # Also strip other common reasoning tag patterns
-    text = re.sub(r'<reasoning>.*?</reasoning>', '', text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r'\[thinking\].*?\[/thinking\]', '', text, flags=re.DOTALL | re.IGNORECASE)
-    # Clean up any leftover blank lines
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    return "\n".join(lines).strip()
-
-
-try:
-    import real_ladybug as lb
-    HAS_LADYBUG = True
-except ImportError:
-    HAS_LADYBUG = False
-
 
 # Keywords that indicate a memory should never be surfaced
 _TRAUMA_KEYWORDS = [
@@ -79,19 +44,41 @@ _TRAUMA_KEYWORDS = [
 ]
 
 
+def _strip_thinking_tags(text: str) -> str:
+    """Strip <think>…</think> and similar reasoning blocks from LLM output."""
+    import re
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE)
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines).strip()
+
+
+def _default_nima_db() -> Path:
+    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
+    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
+    db_env = os.environ.get("NIMA_DB_PATH")
+    if db_env:
+        p = Path(db_env).expanduser()
+        if p.exists():
+            return p
+    nima_db = nima_home / "memory" / "nima.db"
+    if nima_db.exists():
+        return nima_db
+    return nima_home / "memory" / "graph.sqlite"
+
+
 class LucidMoments:
     """
     Selects and surfaces emotionally resonant memories as spontaneous flashbacks.
 
-    Memory selection criteria:
+    Reads from unified SQLite (nima.db or graph.sqlite) — no LadybugDB dependency.
+
+    Memory selection:
     - Age: 3–30 days old (configurable)
     - Layer: contemplation > episodic > semantic
-    - Content: emotional richness, not previously surfaced recently
-    - Safety: no trauma keywords, positive/warm affect only
-
-    Enrichment: raw memory → natural-sounding "this just came to me" message via LLM.
-
-    Delivery: via any callback you supply (Telegram, email, webhook, print…).
+    - Content: emotional richness, not previously surfaced
+    - Safety: no trauma keywords
     """
 
     DEFAULT_STATE_PATH = "~/.nima/memory/lucid_moments_state.json"
@@ -116,34 +103,24 @@ class LucidMoments:
         min_candidate_count: int = 3,
         session_key: Optional[str] = None,
     ):
-        """
-        Args:
-            db_path:            LadybugDB path (.lbug). Required for memory selection.
-            llm_base_url:       LLM endpoint override. Defaults to resolved NIMA_LLM_BASE_URL.
-            llm_api_key:        API key override. Defaults to the resolved canonical LLM API key.
-            llm_model:          Model override. Defaults to the resolved canonical LLM model.
-            delivery_callback:  Function to call with the enriched flashback text.
-                                If None, the text is returned but not delivered.
-            state_path:         Path to persist surfacing state (prevents repeats).
-            suppression_path:   Path to JSON file of suppressed memory IDs.
-            quiet_hours:        (start_hour, end_hour) when surfacing is disabled.
-                                E.g. (23, 9) = quiet from 11 PM to 9 AM.
-            min_gap_hours:      Minimum hours between lucid moments.
-            max_per_day:        Maximum lucid moments per day.
-            ideal_age_range:    (min_days, max_days) for memory age scoring.
-            warm_keywords:      Extra keywords that boost a memory's candidacy score.
-            persona_prompt:     System-level persona instruction for the enrichment LLM.
-                                Defaults to a generic "you're an AI with deep memory" prompt.
-            trauma_keywords:    Override the default list of keywords that block surfacing.
-        """
-        self.db_path = str(Path(db_path).expanduser()) if db_path else None
-        llm_config = resolve_llm_config(api_key=llm_api_key, model=llm_model, base_url=llm_base_url)
+        # Resolve SQLite DB path
+        if db_path is not None:
+            self.db_path: Optional[Path] = Path(db_path).expanduser()
+        else:
+            candidate = _default_nima_db()
+            self.db_path = candidate if candidate.exists() else None
+
+        llm_config = resolve_llm_config(
+            api_key=llm_api_key, model=llm_model, base_url=llm_base_url
+        )
         self.llm_base_url = llm_config.base_url
         self.llm_api_key = llm_config.api_key
         self.llm_model = llm_config.model
         self.delivery_callback = delivery_callback
         self.state_path = Path(state_path or self.DEFAULT_STATE_PATH).expanduser()
-        self.suppression_path = Path(suppression_path).expanduser() if suppression_path else None
+        self.suppression_path = (
+            Path(suppression_path).expanduser() if suppression_path else None
+        )
         self.quiet_hours = quiet_hours
         self.min_gap_hours = min_gap_hours
         self.max_per_day = max_per_day
@@ -159,7 +136,7 @@ class LucidMoments:
         self.trauma_keywords = trauma_keywords or _TRAUMA_KEYWORDS
         self.min_total_memories = max(1, int(min_total_memories))
         self.min_candidate_count = max(1, int(min_candidate_count))
-        self.session_key = session_key  # For session linking (Option 3)
+        self.session_key = session_key
 
     # ── State ─────────────────────────────────────────────────────────────────
 
@@ -169,28 +146,35 @@ class LucidMoments:
                 return json.loads(self.state_path.read_text())
             except Exception:
                 pass
-        return {"last_surfaced_at": None, "surfaced_ids": [], "count_today": 0, "last_day": None}
+        return {
+            "last_surfaced_at": None,
+            "surfaced_ids": [],
+            "count_today": 0,
+            "last_day": None,
+        }
 
-    def _save_state(self, state: dict):
+    def _save_state(self, state: dict) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps(state, indent=2))
 
     def _get_suppressed_ids(self) -> set:
         if self.suppression_path and self.suppression_path.exists():
             try:
-                return set(str(k) for k in json.loads(self.suppression_path.read_text()).keys())
+                return set(
+                    str(k)
+                    for k in json.loads(self.suppression_path.read_text()).keys()
+                )
             except Exception:
                 pass
         return set()
 
-    # ── Timing Gate ───────────────────────────────────────────────────────────
+    # ── Timing gate ───────────────────────────────────────────────────────────
 
     def _is_good_timing(self) -> Tuple[bool, str]:
         """Return (ok, reason) for whether now is a good time to surface."""
         now = datetime.now()
         hour = now.hour
         qs, qe = self.quiet_hours
-        in_quiet = (qs <= 23 and qe <= 23 and (hour >= qs or hour < qe))
         if qs > qe:  # wraps midnight
             in_quiet = hour >= qs or hour < qe
         else:
@@ -212,7 +196,9 @@ class LucidMoments:
         last = state.get("last_surfaced_at")
         if last:
             try:
-                hours_since = (now - datetime.fromisoformat(last)).total_seconds() / 3600
+                hours_since = (
+                    now - datetime.fromisoformat(last)
+                ).total_seconds() / 3600
                 if hours_since < self.min_gap_hours:
                     return False, f"only {hours_since:.1f}h since last"
             except Exception:
@@ -220,7 +206,7 @@ class LucidMoments:
 
         return True, "ok"
 
-    # ── Candidate Scoring ─────────────────────────────────────────────────────
+    # ── Candidate scoring ─────────────────────────────────────────────────────
 
     def _score_memory(self, text: str, timestamp_ms: float, layer: str) -> float:
         """Score a memory for flashback candidacy (0 = skip, >0 = candidate)."""
@@ -235,26 +221,42 @@ class LucidMoments:
         age_score = math.exp(-0.5 * ((age_days - ideal_peak) / spread) ** 2)
 
         layer_bonus = {
-            "contemplation": 1.0, "episodic": 0.8, "semantic": 0.7,
-            "legacy_vsa": 0.6, "input": 0.1, "output": 0.1,
+            "contemplation": 1.0,
+            "episodic": 0.8,
+            "semantic": 0.7,
+            "legacy_vsa": 0.6,
+            "input": 0.1,
+            "output": 0.1,
         }.get(str(layer), 0.4)
 
         richness = min(1.0, len(str(text or "")) / 300)
         text_lower = str(text or "").lower()
-        warm_score = min(1.0, sum(1 for w in self.warm_keywords if w in text_lower) / 3)
+        warm_score = min(
+            1.0,
+            sum(1 for w in self.warm_keywords if w in text_lower) / 3,
+        )
 
-        return round(0.35 * age_score + 0.25 * layer_bonus + 0.20 * richness + 0.20 * warm_score, 3)
+        return round(
+            0.35 * age_score + 0.25 * layer_bonus + 0.20 * richness + 0.20 * warm_score,
+            3,
+        )
 
     def _passes_safety(self, text: str) -> bool:
-        """Return True if memory is safe to surface."""
         text_lower = str(text or "").lower()
         return not any(kw in text_lower for kw in self.trauma_keywords)
 
-    # ── Selection ─────────────────────────────────────────────────────────────
+    # ── Candidate pool (SQLite) ───────────────────────────────────────────────
 
-    def inspect_candidate_pool(self) -> Dict[str, object]:
-        """Inspect lucid-memory readiness and candidate pool details."""
-        report: Dict[str, object] = {
+    def _open_source(self) -> Optional[sqlite3.Connection]:
+        if self.db_path is None or not self.db_path.exists():
+            return None
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def inspect_candidate_pool(self) -> Dict[str, Any]:
+        """Inspect the memory pool and select a candidate if ready."""
+        report: Dict[str, Any] = {
             "ready": False,
             "reason": "unknown",
             "total_memories": 0,
@@ -263,7 +265,8 @@ class LucidMoments:
             "top_candidates": [],
         }
 
-        if not HAS_LADYBUG or not self.db_path:
+        src = self._open_source()
+        if src is None:
             report["reason"] = "memory database unavailable"
             return report
 
@@ -271,34 +274,38 @@ class LucidMoments:
         state = self._load_state()
         recently_surfaced = set(str(i) for i in state.get("surfaced_ids", [])[-50:])
 
-        db = lb.Database(self.db_path)
-        conn = lb.Connection(db)
         try:
-            conn.execute("LOAD VECTOR")
-        except Exception:
-            pass
-
-        try:
-            rows = list(conn.execute(
-                'MATCH (n:MemoryNode) '
-                'WHERE n.is_ghost = false AND n.layer IN ["contemplation", "episodic", "legacy_vsa"] '
-                'RETURN n.id, n.text, n.timestamp, n.layer '
-                'LIMIT 3000'
-            ))
+            rows = src.execute(
+                """
+                SELECT id, text, timestamp, layer
+                FROM memory_nodes
+                WHERE is_ghost = 0
+                  AND layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
+                LIMIT 3000
+                """
+            ).fetchall()
         except Exception as e:
-            logger.error(f"Candidate query failed: {e}")
+            logger.error("Candidate query failed: %s", e)
             report["reason"] = "candidate query failed"
+            src.close()
             return report
+        finally:
+            src.close()
 
         report["total_memories"] = len(rows)
         if len(rows) < self.min_total_memories:
-            report["reason"] = f"insufficient memory history ({len(rows)}/{self.min_total_memories})"
+            report["reason"] = (
+                f"insufficient memory history ({len(rows)}/{self.min_total_memories})"
+            )
             return report
 
         candidates = []
         for row in rows:
-            mid, text, ts_ms, layer = row[0], row[1], row[2], row[3]
-            mid_str = str(int(mid)) if mid is not None else ""
+            mid = row[0]
+            text = row[1]
+            ts_ms = row[2]
+            layer = row[3]
+            mid_str = str(mid) if mid is not None else ""
             if mid_str in suppressed or mid_str in recently_surfaced:
                 continue
             ts = float(ts_ms or 0)
@@ -308,14 +315,24 @@ class LucidMoments:
                 continue
             score = self._score_memory(str(text or ""), ts, str(layer or ""))
             if score > 0.1:
-                candidates.append({"id": int(mid), "text": str(text or ""), "timestamp": ts, "score": score})
+                candidates.append(
+                    {
+                        "id": int(mid),
+                        "text": str(text or ""),
+                        "timestamp": ts,
+                        "score": score,
+                    }
+                )
 
         report["eligible_candidates"] = len(candidates)
         if len(candidates) < self.min_candidate_count:
             report["reason"] = (
-                f"not enough eligible memories after filtering ({len(candidates)}/{self.min_candidate_count})"
+                f"not enough eligible memories after filtering "
+                f"({len(candidates)}/{self.min_candidate_count})"
             )
-            report["top_candidates"] = sorted(candidates, key=lambda x: x["score"], reverse=True)[:3]
+            report["top_candidates"] = sorted(
+                candidates, key=lambda x: x["score"], reverse=True
+            )[:3]
             return report
 
         top = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
@@ -334,14 +351,13 @@ class LucidMoments:
         return report
 
     def select_candidate(self) -> Optional[dict]:
-        """Query LadybugDB and pick the best memory for a lucid moment."""
         report = self.inspect_candidate_pool()
         return report.get("candidate") if report.get("ready") else None
 
     # ── Enrichment ────────────────────────────────────────────────────────────
 
     def enrich(self, memory: dict) -> Optional[str]:
-        """Transform a raw memory dict into a natural flashback message via LLM."""
+        """Transform a raw memory into a natural flashback message via LLM."""
         memory_date = datetime.fromtimestamp(
             float(memory.get("timestamp", 0)) / 1000
         ).strftime("%B %d, %Y")
@@ -356,47 +372,84 @@ class LucidMoments:
 
         try:
             from nima_core.llm_client import llm_complete
-            result = llm_complete(user_prompt, max_tokens=250, system=self.persona_prompt)
-            # Strip reasoning/thinking tags from models like DeepSeek, QwQ, etc.
+            result = llm_complete(
+                user_prompt, max_tokens=250, system=self.persona_prompt
+            )
             if result:
                 result = _strip_thinking_tags(result)
             return result or memory.get("text", "")[:300]
         except ImportError:
-            logger.info("LLM enrichment disabled: failed to import LLM client")
+            logger.info("LLM enrichment disabled: llm_client not importable")
             return memory.get("text", "")[:300]
         except Exception as e:
-            logger.error(f"Enrichment failed: {e}")
+            logger.error("Enrichment failed: %s", e)
         return memory.get("text", "")[:300]
 
-    # ── Main Entry Point ──────────────────────────────────────────────────────
+    # ── Strength boost (SQLite) ───────────────────────────────────────────────
+
+    def _strengthen_memory(self, memory_id: int, session_key: str) -> None:
+        """Boost the memory's strength in SQLite (no LadybugDB required)."""
+        if self.db_path is None or not self.db_path.exists():
+            return
+        try:
+            # Use read-write connection for the write
+            conn = sqlite3.connect(str(self.db_path))
+            now_ts = int(datetime.now().timestamp() * 1000)
+            conn.execute(
+                """
+                UPDATE memory_nodes
+                SET strength = MIN(1.0, strength * 1.5),
+                    last_accessed = ?
+                WHERE id = ?
+                """,
+                (now_ts, memory_id),
+            )
+            # Record in lucid moments table if it exists — deduplicate by memory_id
+            existing = conn.execute(
+                "SELECT id FROM nima_lucid_moments WHERE memory_id = ?",
+                (memory_id,),
+            ).fetchone()
+            if not existing:
+                conn.execute(
+                    """
+                    INSERT INTO nima_lucid_moments (memory_id, surfaced_at, bot_name)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        memory_id,
+                        now_ts,
+                        os.environ.get("NIMA_BOT_NAME", "nova"),
+                    ),
+                )
+            conn.commit()
+            conn.close()
+            logger.debug("Boosted strength for memory %s", memory_id)
+        except Exception as e:
+            logger.warning("Strength boost failed for memory %s: %s", memory_id, e)
+
+    # ── Main entry point ──────────────────────────────────────────────────────
 
     def maybe_surface(self) -> Optional[str]:
-        """
-        Check timing, select a candidate, enrich it, deliver it.
-
-        Returns:
-            The delivered flashback text, or None if skipped/failed.
-        """
+        """Check timing, select a candidate, enrich it, deliver it."""
         ok, reason = self._is_good_timing()
         if not ok:
-            logger.debug(f"Lucid moment skipped: {reason}")
+            logger.debug("Lucid moment skipped: %s", reason)
             return None
 
-        candidate_report = self.inspect_candidate_pool()
-        candidate = candidate_report.get("candidate") if candidate_report.get("ready") else None
+        pool = self.inspect_candidate_pool()
+        candidate = pool.get("candidate") if pool.get("ready") else None
         if not candidate:
-            logger.debug(f"No lucid moment surfaced: {candidate_report.get('reason', 'no suitable candidate')}")
+            logger.debug(
+                "No lucid moment surfaced: %s", pool.get("reason", "no suitable candidate")
+            )
             return None
 
         enriched = self.enrich(candidate)
         if not enriched:
             return None
 
-        # Option 2: Boost memory strength (make it stickier)
-        # Option 3: Link to current session
-        self._strengthen_and_link_memory(candidate["id"], self.session_key or "cron")
+        self._strengthen_memory(candidate["id"], self.session_key or "cron")
 
-        # Update state
         state = self._load_state()
         state["last_surfaced_at"] = datetime.now().isoformat()
         state["count_today"] = state.get("count_today", 0) + 1
@@ -405,79 +458,23 @@ class LucidMoments:
         state["surfaced_ids"] = surfaced[-200:]
         self._save_state(state)
 
-        # Deliver
         if self.delivery_callback:
             try:
                 self.delivery_callback(enriched)
             except Exception as e:
-                logger.error(f"Delivery callback failed: {e}")
+                logger.error("Delivery callback failed: %s", e)
 
         return enriched
 
-    def _strengthen_and_link_memory(self, memory_id: str, session_key: str) -> None:
-        """Option 2: Boost memory strength. Option 3: Link to session."""
-        if not HAS_LADYBUG or not self.db_path:
-            return
-        
-        try:
-            db = lb.Database(str(self.db_path))
-            conn = lb.Connection(db)
-            now_ts = int(datetime.now().timestamp() * 1000)
-            
-            # Option 2: Boost strength by 50% (property always exists)
-            try:
-                conn.execute(
-                    f"MATCH (n:MemoryNode) WHERE n.id = {memory_id} "
-                    f"SET n.strength = n.strength * 1.5"
-                )
-                logger.debug(f"Boosted strength for memory {memory_id}")
-            except Exception as e:
-                logger.warning(f"Strength boost failed: {e}")
-            
-            # Option 3: Create session edge (graceful if Session table missing)
-            if session_key and session_key != "unknown":
-                try:
-                    # Create Session node table if not exists (Kùzu syntax)
-                    conn.execute(
-                        "CREATE NODE TABLE IF NOT EXISTS Session(id STRING PRIMARY KEY, last_active INT64)"
-                    )
-                    
-                    # Create relationship table if not exists
-                    conn.execute(
-                        "CREATE REL TABLE IF NOT EXISTS SURFACED_IN(FROM MemoryNode TO Session, at INT64, type STRING)"
-                    )
-                    
-                    # Now MERGE should work
-                    conn.execute(
-                        f"MERGE (s:Session {{id: '{session_key}'}}) "
-                        f"SET s.last_active = {now_ts}"
-                    )
-                    
-                    # Create edge
-                    conn.execute(
-                        f"MATCH (n:MemoryNode), (s:Session) "
-                        f"WHERE n.id = {memory_id} AND s.id = '{session_key}' "
-                        f"MERGE (n)-[r:SURFACED_IN]->(s) "
-                        f"SET r.at = {now_ts}, r.type = 'lucid'"
-                    )
-                    logger.debug(f"Linked memory {memory_id} to session {session_key}")
-                except Exception as e:
-                    # Silent fail - session linking is optional
-                    logger.debug(f"Session linking skipped: {e}")
-            
-        except Exception as e:
-            logger.error(f"Strengthen/link failed: {e}")
-
     def force_surface(self) -> Optional[str]:
         """Surface a memory immediately, ignoring timing gates."""
-        candidate_report = self.inspect_candidate_pool()
-        candidate = candidate_report.get("candidate") if candidate_report.get("ready") else None
+        pool = self.inspect_candidate_pool()
+        candidate = pool.get("candidate") if pool.get("ready") else None
         if not candidate:
             return None
         enriched = self.enrich(candidate)
         if enriched:
-            # Option 2 & 3: Strengthen and link even on forced surface
-            self._strengthen_and_link_memory(candidate["id"], self.session_key or "cron")
+            self._strengthen_memory(candidate["id"], self.session_key or "cron")
             if self.delivery_callback:
                 self.delivery_callback(enriched)
         return enriched
@@ -486,60 +483,64 @@ class LucidMoments:
 __all__ = ["LucidMoments"]
 
 
-def main():
+def main() -> None:
     """CLI entry point: nima-lucid-moments"""
     import argparse
-    
+
     logging.basicConfig(level=logging.WARNING)
 
-    parser = argparse.ArgumentParser(description="NIMA Lucid Memory Moments — surface memories spontaneously")
-    parser.add_argument("--status",   action="store_true", help="Show timing status without surfacing")
-    parser.add_argument("--force",    action="store_true", help="Skip timing gates, surface immediately")
-    parser.add_argument("--dry-run",  action="store_true", help="Select + enrich but don't deliver")
-    parser.add_argument("--db",       default=None,        help="Path to LadybugDB file")
-    parser.add_argument("--api-key",  default=None,        help="LLM API key")
-    parser.add_argument("--api-url",  default=None, help="LLM base URL override (defaults to NIMA_LLM_BASE_URL)")
-    parser.add_argument("--model",    default=None, help="LLM model override (defaults to NIMA_LLM_MODEL)")
-    parser.add_argument("--min-total-memories", type=int, default=25, help="Minimum memory count required before surfacing")
-    parser.add_argument("--min-candidate-count", type=int, default=3, help="Minimum eligible candidate count required after filtering")
-    parser.add_argument("--session-key", default=None, help="Session key for memory linking (Option 3)")
+    parser = argparse.ArgumentParser(
+        description="NIMA Lucid Memory Moments — surface memories spontaneously"
+    )
+    parser.add_argument("--status", action="store_true", help="Show status without surfacing")
+    parser.add_argument("--force", action="store_true", help="Skip timing gates, surface immediately")
+    parser.add_argument("--dry-run", action="store_true", help="Select + enrich but don't deliver")
+    parser.add_argument("--db", default=None, help="Path to SQLite memory DB")
+    parser.add_argument("--api-key", default=None, help="LLM API key")
+    parser.add_argument("--api-url", default=None, help="LLM base URL override")
+    parser.add_argument("--model", default=None, help="LLM model override")
+    parser.add_argument("--min-total-memories", type=int, default=25)
+    parser.add_argument("--min-candidate-count", type=int, default=3)
+    parser.add_argument("--session-key", default=None)
     args = parser.parse_args()
 
     nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
-    db_path   = args.db or os.path.join(nima_home, "memory", "ladybug.lbug")
-    api_key   = args.api_key
     session_key = args.session_key or os.environ.get("OPENCLAW_SESSION_KEY", "cron")
 
-    delivered_text = []
+    delivered_text: List[str] = []
 
-    def capture_or_print(text: str):
+    def capture_or_print(text: str) -> None:
         delivered_text.append(text)
         if not args.dry_run:
-            # Write to pending file for cron pickup
             pending = os.path.join(nima_home, "memory", "pending_lucid_moment.txt")
             os.makedirs(os.path.dirname(pending), exist_ok=True)
             with open(pending, "w") as f:
                 f.write(text)
-            print(f"✅ Lucid moment written to: {pending}")
-            print(f"\n{text}")
+            print(f"✅ Lucid moment written to: {pending}\n\n{text}")
 
     lm = LucidMoments(
-        db_path=db_path,
+        db_path=args.db,
         llm_base_url=args.api_url,
-        llm_api_key=api_key or "",
+        llm_api_key=args.api_key or "",
         llm_model=args.model,
         delivery_callback=capture_or_print,
         min_total_memories=args.min_total_memories,
         min_candidate_count=args.min_candidate_count,
-        session_key=session_key,  # Store for linking
+        session_key=session_key,
     )
 
     if args.status:
         ok, reason = lm._is_good_timing()
         pool = lm.inspect_candidate_pool()
         ready = ok and bool(pool.get("ready"))
-        print(f"{'Ready ✅' if ready else '⏸ Not ready'}: {reason if not ok else pool.get('reason', 'ok')}")
-        print(f"Memory pool: {pool.get('total_memories', 0)} total | {pool.get('eligible_candidates', 0)} eligible")
+        print(
+            f"{'Ready ✅' if ready else '⏸ Not ready'}: "
+            f"{reason if not ok else pool.get('reason', 'ok')}"
+        )
+        print(
+            f"Memory pool: {pool.get('total_memories', 0)} total | "
+            f"{pool.get('eligible_candidates', 0)} eligible"
+        )
         candidate = pool.get("candidate")
         if candidate:
             preview = (candidate.get("text") or "")[:80].replace("\n", " ")
@@ -548,10 +549,7 @@ def main():
             print("No useful lucid signal yet.")
         return
 
-    if args.force:
-        result = lm.force_surface()
-    else:
-        result = lm.maybe_surface()
+    result = lm.force_surface() if args.force else lm.maybe_surface()
 
     if not result:
         if args.dry_run:
@@ -560,9 +558,8 @@ def main():
             if candidate:
                 print(f"[DRY RUN] Candidate: {candidate.get('text', '')[:120]}")
             else:
-                print("⏸ No lucid signal yet (timing gate or readiness threshold not met).")
+                print("⏸ No lucid signal yet.")
         else:
-            # Print no_signal for cron silence gate detection
             print("no_signal")
     elif args.dry_run:
         preview = delivered_text[-1] if delivered_text else result

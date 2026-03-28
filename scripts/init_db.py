@@ -212,7 +212,7 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
         -- Lucid moments
         CREATE TABLE IF NOT EXISTS nima_lucid_moments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            memory_id INTEGER,
+            memory_id INTEGER UNIQUE,
             surfaced_at TEXT DEFAULT '',
             bot_name TEXT DEFAULT ''
         );
