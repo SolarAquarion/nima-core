@@ -404,18 +404,23 @@ class LucidMoments:
                 """,
                 (now_ts, memory_id),
             )
-            # Record in lucid moments table if it exists
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO nima_lucid_moments (memory_id, surfaced_at, bot_name)
-                VALUES (?, ?, ?)
-                """,
-                (
-                    memory_id,
-                    now_ts,
-                    os.environ.get("NIMA_BOT_NAME", "nova"),
-                ),
-            )
+            # Record in lucid moments table if it exists — deduplicate by memory_id
+            existing = conn.execute(
+                "SELECT id FROM nima_lucid_moments WHERE memory_id = ?",
+                (memory_id,),
+            ).fetchone()
+            if not existing:
+                conn.execute(
+                    """
+                    INSERT INTO nima_lucid_moments (memory_id, surfaced_at, bot_name)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        memory_id,
+                        now_ts,
+                        os.environ.get("NIMA_BOT_NAME", "nova"),
+                    ),
+                )
             conn.commit()
             conn.close()
             logger.debug("Boosted strength for memory %s", memory_id)

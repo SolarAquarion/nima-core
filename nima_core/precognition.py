@@ -37,16 +37,6 @@ from nima_core.llm_config import resolve_llm_config
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# LadybugDB is optional — imported only for HAS_LADYBUG check (legacy guard)
-# ---------------------------------------------------------------------------
-try:
-    import real_ladybug as lb  # noqa: F401
-    HAS_LADYBUG = True
-except ImportError:
-    HAS_LADYBUG = False
-
-
 def _default_nima_db() -> Path:
     """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
     nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()

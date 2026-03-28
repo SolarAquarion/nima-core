@@ -24,7 +24,6 @@ import logging
 import os
 import random
 import sqlite3
-import struct
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Set
