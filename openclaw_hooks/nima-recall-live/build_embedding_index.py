@@ -171,7 +171,7 @@ def build_index(incremental=False):
     similarities = cosine_similarity_matrix(query_vec, embedding_matrix)
     top_k = np.argsort(similarities)[-5:][::-1]
     print(f"Query: turn_id={metadata[query_idx]['turn_id'][:30]}...")
-    print(f"Top 5 similar:")
+    print("Top 5 similar:")
     for idx in top_k:
         print(f"  {metadata[idx]['turn_id'][:30]}... sim={similarities[idx]:.3f}")
 
