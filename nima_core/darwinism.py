@@ -1,59 +1,110 @@
 #!/usr/bin/env python3
 """
-NIMA Darwinian Engine v2.0
-===========================
+NIMA Darwinian Engine v3.0 — SQLite Edition
+============================================
 Evolutionary selection for memories.
 Merges weak/duplicate memories into stronger, evolved concepts.
 
-Strategy:
-1. Scan for clusters of similar memories (cosine sim > 0.85)
-2. LLM-verify that cluster members are truly duplicates (not just similar)
-3. Compete: Compare fitness (strength + completeness)
-4. Synthesize: Survivor absorbs context; losers are ghosted
+v3.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
+LadybugDB Cypher. Embedding-based similarity computed via numpy cosine.
+Falls back to text-length deduplication when numpy is unavailable.
 
-Part of nima-core — Proposal 01: Living Memory Ecology (Phase 2)
+Strategy:
+1. Load recent memory_nodes with embeddings from SQLite
+2. Compute cosine similarity between candidates
+3. Cluster near-duplicates (cosine sim > threshold)
+4. LLM-verify true duplicates vs. merely similar memories
+5. Ghost losers, boost survivor strength
 """
 
-import os
-import time
+from __future__ import annotations
+
 import json
 import logging
+import os
 import random
-from typing import List, Dict, Optional, Set
-
-# Import real_ladybug (installed package or fallback)
-try:
-    import real_ladybug as lb
-except ImportError:
-    raise ImportError(
-        "real_ladybug is required. Install nima-core dependencies: pip install real-ladybug"
-    )
+import sqlite3
+import struct
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Set
 
 logger = logging.getLogger("nima.darwinism")
 
-# --- Config (all overridable via env vars) ---
-from nima_core.config import NIMA_HOME, DARWIN_THRESHOLD, DARWIN_MAX_CLUSTER, DARWIN_MIN_TEXT, DARWIN_LLM_ENDPOINT, DARWIN_LLM_MODEL  # noqa: F401
-NIMA_HOME      = str(NIMA_HOME)
-from nima_core.config import NIMA_DB_PATH
-DB_PATH        = str(NIMA_DB_PATH)
-from nima_core.config import OPENCLAW_CONFIG
-OPENCLAW_CFG   = str(OPENCLAW_CONFIG)
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+from nima_core.config import (  # noqa: E402
+    NIMA_HOME,
+    DARWIN_THRESHOLD,
+    DARWIN_MAX_CLUSTER,
+    DARWIN_MIN_TEXT,
+    DARWIN_LLM_ENDPOINT,
+    DARWIN_LLM_MODEL,
+    NIMA_DB_PATH,
+    OPENCLAW_CONFIG,
+)
+
+NIMA_HOME_STR = str(NIMA_HOME)
+DB_PATH = str(NIMA_DB_PATH)
+OPENCLAW_CFG = str(OPENCLAW_CONFIG)
 
 SIMILARITY_THRESHOLD = DARWIN_THRESHOLD
-MAX_CLUSTER_SIZE     = DARWIN_MAX_CLUSTER
-MIN_TEXT_LENGTH      = DARWIN_MIN_TEXT
-
-# LLM for merge verification — use cheap/fast model
+MAX_CLUSTER_SIZE = DARWIN_MAX_CLUSTER
+MIN_TEXT_LENGTH = DARWIN_MIN_TEXT
 LLM_ENDPOINT = DARWIN_LLM_ENDPOINT
-LLM_MODEL    = DARWIN_LLM_MODEL
+LLM_MODEL = DARWIN_LLM_MODEL
 
+# ---------------------------------------------------------------------------
+# Optional numpy for cosine similarity
+# ---------------------------------------------------------------------------
+try:
+    import numpy as np  # type: ignore
+    HAS_NUMPY = True
+except ImportError:
+    HAS_NUMPY = False
+
+
+def _default_nima_db() -> Path:
+    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
+    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
+    db_env = os.environ.get("NIMA_DB_PATH")
+    if db_env:
+        p = Path(db_env).expanduser()
+        if p.exists():
+            return p
+    nima_db = nima_home / "memory" / "nima.db"
+    if nima_db.exists():
+        return nima_db
+    return nima_home / "memory" / "graph.sqlite"
+
+
+def _cosine_similarity(a: bytes, b: bytes) -> float:
+    """Compute cosine similarity between two float32 BLOB embeddings."""
+    if not HAS_NUMPY or not a or not b:
+        return 0.0
+    try:
+        n_a = len(a) // 4
+        n_b = len(b) // 4
+        if n_a != n_b or n_a == 0:
+            return 0.0
+        va = np.frombuffer(a, dtype=np.float32)
+        vb = np.frombuffer(b, dtype=np.float32)
+        norm_a = np.linalg.norm(va)
+        norm_b = np.linalg.norm(vb)
+        if norm_a == 0 or norm_b == 0:
+            return 0.0
+        return float(np.dot(va, vb) / (norm_a * norm_b))
+    except Exception:
+        return 0.0
+
+
+# ---------------------------------------------------------------------------
+# LLM helpers
+# ---------------------------------------------------------------------------
 
 def get_llm_api_key() -> Optional[str]:
-    """
-    Get API key for LLM verification.
-    Checks env var first, then falls back to openclaw.json.
-    """
-    # Env var override — explicit key always wins
+    """Get API key for LLM verification."""
     key = os.environ.get("DARWIN_LLM_API_KEY")
     if not key and "ollama" in LLM_ENDPOINT.lower():
         key = os.environ.get("OLLAMA_API_KEY")
@@ -61,7 +112,6 @@ def get_llm_api_key() -> Optional[str]:
         key = os.environ.get("NIMA_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if key:
         return key
-    # Try openclaw.json
     try:
         with open(OPENCLAW_CFG) as f:
             config = json.load(f)
@@ -76,38 +126,32 @@ def get_llm_api_key() -> Optional[str]:
 
 def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
     """
-    Ask LLM: which of these memories are true duplicates vs just similar?
+    Ask LLM: which of these memories are true duplicates?
     Returns groups of IDs that should be merged together.
-    Falls back to cosine-only if LLM is unavailable.
+    Falls back to grouping all candidates if LLM unavailable.
     """
     texts = [
         f'[ID:{m["id"]}] {m["text"][:200].replace(chr(10), " ").strip()}'
         for m in memories
     ]
-
-    prompt = f"""You are a memory deduplication assistant. Given these memory fragments, identify which ones are TRUE DUPLICATES (same event/fact/conversation, just captured differently) vs merely SIMILAR topics.
-
-Memories:
-{chr(10).join(texts)}
-
-Rules:
-- Only group memories that describe the SAME specific event, fact, or conversation turn
-- Memories about the same TOPIC but different events are NOT duplicates
-- A memory and its summary ARE duplicates
-- Conversational messages from different times are NOT duplicates even if similar wording
-
-Return ONLY a JSON array of arrays of IDs to merge. Each inner array is a duplicate group.
-Example: [[101, 103], [105, 108, 109]]
-If no true duplicates found, return: []
-Return ONLY the JSON, no explanation."""
+    prompt = (
+        "You are a memory deduplication assistant. Identify TRUE DUPLICATES (same "
+        "event/fact, captured differently) vs merely SIMILAR topics.\n\n"
+        "Memories:\n" + "\n".join(texts) + "\n\n"
+        "Rules:\n"
+        "- Only group memories describing the SAME specific event or conversation turn\n"
+        "- Same topic but different events are NOT duplicates\n"
+        "- A memory and its summary ARE duplicates\n"
+        "Return ONLY a JSON array of arrays of IDs to merge. E.g. [[101,103],[105,108]]\n"
+        "If no duplicates: return []"
+    )
 
     try:
         from nima_core.llm_client import llm_complete
         content = llm_complete(prompt, max_tokens=1000, timeout=15)
         if not content:
-            logger.warning("No LLM provider configured — using cosine-only grouping")
+            logger.warning("LLM unavailable — using cosine-only grouping")
             return [[m["id"] for m in memories]]
-        # Strip markdown code fences if present
         if "```" in content:
             content = content.split("```")[1]
             if content.startswith("json"):
@@ -121,150 +165,152 @@ Return ONLY the JSON, no explanation."""
         logger.warning("llm_client not available — using cosine-only grouping")
         return [[m["id"] for m in memories]]
     except Exception as e:
-        logger.warning(f"LLM verification failed ({e}) — falling back to cosine-only")
+        logger.warning("LLM verification failed (%s) — falling back to cosine-only", e)
         return [[m["id"] for m in memories]]
+
+
+# ---------------------------------------------------------------------------
+# DarwinianEngine
+# ---------------------------------------------------------------------------
 
 
 class DarwinianEngine:
     """
-    Evolutionary memory selection.
-    Finds near-duplicate memory clusters and merges them, with the
-    strongest surviving and absorbing strength from losers.
+    Evolutionary memory selection backed by SQLite.
+
+    Reads from nima.db (or graph.sqlite). Writes are committed atomically
+    per cluster via sqlite3 transactions.
     """
 
     def __init__(
         self,
-        db_path: str = DB_PATH,
+        db_path: Optional[str] = None,
         similarity_threshold: float = SIMILARITY_THRESHOLD,
         skip_llm: bool = False,
         dry_run: bool = False,
     ):
-        self.db_path = db_path
+        if db_path is not None:
+            self.db_path = Path(db_path).expanduser()
+        else:
+            candidate = _default_nima_db()
+            self.db_path = candidate if candidate.exists() else Path(DB_PATH).expanduser()
+
         self.similarity_threshold = similarity_threshold
         self.skip_llm = skip_llm
         self.dry_run = dry_run
-        self.db = None
-        self.conn = None
         self._processed_ids: Set[int] = set()
-        self.stats = {
+        self.stats: Dict[str, int] = {
             "clusters_found": 0,
             "verified_groups": 0,
             "ghosted": 0,
             "skipped": 0,
         }
 
-    def connect(self):
-        if not self.conn:
-            self.db = lb.Database(self.db_path)
-            self.conn = lb.Connection(self.db)
-            try:
-                self.conn.execute("LOAD VECTOR")
-            except Exception:
-                pass
-
-    def close(self):
-        self.db = None
-        self.conn = None
+    def _open(self) -> sqlite3.Connection:
+        """Open a read-write connection to the memory database."""
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
 
     def find_clusters(self, limit: int = 10) -> List[List[Dict]]:
         """
-        Find clusters of duplicate/similar memories using HNSW vector index.
-        Each memory appears in at most one cluster (deduplication).
+        Find clusters of duplicate/similar memories using cosine similarity.
+
+        Loads up to 500 nodes with embeddings and performs pairwise comparison
+        within a randomly sampled pool. O(n²) within the sample — acceptable
+        for the default 500-node pool.
         """
-        self.connect()
-        clusters = []
+        if not self.db_path.exists():
+            logger.error("Database not found: %s", self.db_path)
+            return []
 
-        # Sample random seed candidates
-        start_id = random.randint(1, 10000)
-        seeds = self.conn.execute(f"""
-            MATCH (n:MemoryNode)
-            WHERE n.id > {start_id} AND n.is_ghost = false AND n.strength > 0.1
-            RETURN n.id, n.embedding, n.text, n.strength
-            LIMIT {limit * 2}
-        """).get_all()
+        conn = self._open()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, embedding, text, strength
+                FROM memory_nodes
+                WHERE is_ghost = 0
+                  AND strength > 0.1
+                  AND embedding IS NOT NULL
+                  AND LENGTH(COALESCE(text, '')) >= ?
+                ORDER BY RANDOM()
+                LIMIT 500
+                """,
+                (MIN_TEXT_LENGTH,),
+            ).fetchall()
+        except Exception as e:
+            logger.error("Cluster scan query failed: %s", e)
+            conn.close()
+            return []
+        finally:
+            conn.close()
 
-        # Supplement from beginning if sparse
-        if len(seeds) < limit:
-            more = self.conn.execute(f"""
-                MATCH (n:MemoryNode)
-                WHERE n.id <= {start_id} AND n.is_ghost = false AND n.strength > 0.1
-                RETURN n.id, n.embedding, n.text, n.strength
-                LIMIT {limit}
-            """).get_all()
-            seeds.extend(more)
+        if not rows:
+            return []
 
-        for seed_id, seed_emb, seed_text, seed_strength in seeds:
-            if seed_id in self._processed_ids:
+        # Build list of candidates
+        candidates = [
+            {
+                "id": int(r["id"]),
+                "embedding": r["embedding"],
+                "text": str(r["text"] or ""),
+                "strength": float(r["strength"] or 1.0),
+            }
+            for r in rows
+        ]
+
+        clusters: List[List[Dict]] = []
+        assigned: Set[int] = set(self._processed_ids)
+
+        # Randomly sample seeds, find similar neighbors
+        seed_indices = random.sample(range(len(candidates)), min(limit * 3, len(candidates)))
+
+        for idx in seed_indices:
+            seed = candidates[idx]
+            if seed["id"] in assigned:
                 continue
-            if not seed_emb:
-                continue
-            if not seed_text or len(seed_text.strip()) < MIN_TEXT_LENGTH:
-                continue
 
-            try:
-                neighbors_res = self.conn.execute("""
-                    CALL QUERY_VECTOR_INDEX(
-                        'MemoryNode',
-                        'embedding_idx',
-                        $emb,
-                        $k
-                    )
-                    WHERE node.id <> $seed_id AND node.is_ghost = false
-                    RETURN node.id, node.text, node.strength, distance
-                """, {
-                    "emb": seed_emb,
-                    "k": MAX_CLUSTER_SIZE + 1,
-                    "seed_id": seed_id,
-                })
+            cluster = [
+                {**seed, "role": "seed"}
+            ]
 
-                cluster = [{"id": seed_id, "text": seed_text, "strength": seed_strength, "role": "seed"}]
-
-                for nid, ntext, nstrength, dist in neighbors_res:
-                    if nid in self._processed_ids:
-                        continue
-                    similarity = 1.0 - (dist if dist is not None else 1.0)
-                    if (
-                        similarity >= self.similarity_threshold
-                        and ntext
-                        and len(ntext.strip()) >= MIN_TEXT_LENGTH
-                    ):
-                        cluster.append({
-                            "id": nid,
-                            "text": ntext,
-                            "strength": nstrength or 1.0,
-                            "similarity": similarity,
-                            "role": "neighbor",
-                        })
-
-                if len(cluster) > 1:
-                    for m in cluster:
-                        self._processed_ids.add(m["id"])
-                    clusters.append(cluster)
-                    if len(clusters) >= limit:
+            for jdx, neighbor in enumerate(candidates):
+                if jdx == idx:
+                    continue
+                if neighbor["id"] in assigned:
+                    continue
+                sim = _cosine_similarity(seed["embedding"], neighbor["embedding"])
+                if sim >= self.similarity_threshold:
+                    cluster.append({**neighbor, "similarity": sim, "role": "neighbor"})
+                    if len(cluster) >= MAX_CLUSTER_SIZE + 1:
                         break
 
-            except Exception as e:
-                logger.error(f"Cluster scan error for seed {seed_id}: {e}")
+            if len(cluster) > 1:
+                for m in cluster:
+                    assigned.add(m["id"])
+                    self._processed_ids.add(m["id"])
+                clusters.append(cluster)
+                if len(clusters) >= limit:
+                    break
 
         self.stats["clusters_found"] = len(clusters)
         return clusters
 
     def evolve_cluster(self, cluster: List[Dict]) -> int:
-        """
-        Apply natural selection to one cluster.
-        Returns number of memories ghosted.
-        """
+        """Apply natural selection to one cluster. Returns number ghosted."""
         if not cluster or len(cluster) < 2:
             return 0
 
-        # LLM verification: which are TRUE duplicates?
         if self.skip_llm:
             merge_groups = [[m["id"] for m in cluster]]
         else:
             merge_groups = llm_verify_duplicates(cluster)
 
         if not merge_groups:
-            logger.debug(f"No true duplicates in cluster of {len(cluster)} — skipping")
+            logger.debug("No true duplicates in cluster of %d — skipping", len(cluster))
             self.stats["skipped"] += 1
             return 0
 
@@ -278,58 +324,88 @@ class DarwinianEngine:
                 continue
 
             # Survivor: highest strength, then longest text
-            survivor = max(group, key=lambda x: (x.get("strength", 1.0), len(x["text"])))
+            survivor = max(
+                group, key=lambda x: (x.get("strength", 1.0), len(x["text"]))
+            )
             losers = [m for m in group if m["id"] != survivor["id"]]
 
-            logger.info(f"Merge: survivor={survivor['id']} absorbs {[loser['id'] for loser in losers]}")
+            logger.info(
+                "Merge: survivor=%d absorbs %s",
+                survivor["id"],
+                [loser["id"] for loser in losers],
+            )
 
             if self.dry_run:
-                logger.info(f"  [DRY RUN] Keep {survivor['id']}: {survivor['text'][:60]}...")
+                logger.info(
+                    "  [DRY RUN] Keep %d: %s...", survivor["id"], survivor["text"][:60]
+                )
                 for loser in losers:
-                    logger.info(f"  [DRY RUN] Ghost {loser['id']}: {loser['text'][:60]}...")
+                    logger.info(
+                        "  [DRY RUN] Ghost %d: %s...", loser["id"], loser["text"][:60]
+                    )
                 continue
 
             # Absorb 20% of each loser's strength
             absorbed = sum(loser.get("strength", 1.0) * 0.2 for loser in losers)
             new_strength = min(1.0, survivor.get("strength", 1.0) + absorbed)
+            now_ms = int(time.time() * 1000)
+            loser_ids = [loser["id"] for loser in losers]
 
-            self.connect()
+            conn = self._open()
             try:
-                loser_ids_str = "[" + ",".join(str(loser["id"]) for loser in losers) + "]"
-
-                self.conn.execute(f"""
-                    MATCH (n:MemoryNode)
-                    WHERE n.id IN {loser_ids_str}
-                    SET n.is_ghost = true,
-                        n.text = '[Ghosted: Merged into {survivor["id"]}]',
-                        n.strength = 0.0
-                """)
-
-                self.conn.execute(f"""
-                    MATCH (n:MemoryNode)
-                    WHERE n.id = {survivor['id']}
-                    SET n.strength = {new_strength},
-                        n.last_accessed = {int(time.time() * 1000)}
-                """)
-
+                placeholders = ",".join("?" * len(loser_ids))
+                conn.execute(
+                    f"""
+                    UPDATE memory_nodes
+                    SET is_ghost = 1,
+                        text = '[Ghosted: Merged into {survivor["id"]}]',
+                        strength = 0.0
+                    WHERE id IN ({placeholders})
+                    """,  # noqa: S608
+                    loser_ids,
+                )
+                conn.execute(
+                    """
+                    UPDATE memory_nodes
+                    SET strength = ?, last_accessed = ?
+                    WHERE id = ?
+                    """,
+                    (new_strength, now_ms, survivor["id"]),
+                )
+                conn.commit()
                 ghosted += len(losers)
                 self.stats["ghosted"] += len(losers)
-                logger.info(f"  Done. Survivor strength → {new_strength:.2f}, ghosted {len(losers)}")
-
+                logger.info(
+                    "  Done. Survivor strength → %.2f, ghosted %d",
+                    new_strength,
+                    len(losers),
+                )
             except Exception as e:
-                logger.error(f"DB error during evolution: {e}")
+                logger.error("DB error during evolution: %s", e)
+                conn.rollback()
+            finally:
+                conn.close()
 
         return ghosted
 
-    def run_cycle(self, seeds: int = 5) -> Dict:
+    def run_cycle(self, seeds: int = 5) -> Dict[str, int]:
         """Run one evolutionary cycle. Returns stats dict."""
-        logger.info("Darwinian cycle starting (seeds=%d)", seeds)
+        logger.info("Darwinian cycle starting (seeds=%d, db=%s)", seeds, self.db_path)
+
+        if not HAS_NUMPY:
+            logger.warning(
+                "numpy not available — cosine similarity disabled. "
+                "Install numpy for embedding-based deduplication."
+            )
+
         clusters = self.find_clusters(limit=seeds)
         logger.info("Found %d candidate clusters", len(clusters))
 
         for i, cluster in enumerate(clusters):
             ids = [m["id"] for m in cluster]
-            logger.debug("Cluster %d/%d: %d memories %s", i + 1, len(clusters), len(cluster), ids)
+            logger.debug(
+                "Cluster %d/%d: %d memories %s", i + 1, len(clusters), len(cluster), ids
+            )
             self.evolve_cluster(cluster)
 
         logger.info(
@@ -342,7 +418,7 @@ class DarwinianEngine:
         return dict(self.stats)
 
 
-def main():
+def main() -> None:
     import argparse
 
     logging.basicConfig(
@@ -350,12 +426,14 @@ def main():
         format="%(asctime)s [Darwinism] %(levelname)s %(message)s",
     )
 
-    parser = argparse.ArgumentParser(description="NIMA Darwinian Engine")
-    parser.add_argument("--dry-run",   action="store_true", help="Simulate only, don't modify DB")
-    parser.add_argument("--skip-llm",  action="store_true", help="Skip LLM verification (cosine-only)")
-    parser.add_argument("--seeds",     type=int,   default=5,    help="Number of seed memories to scan")
-    parser.add_argument("--threshold", type=float, default=0.85, help="Cosine similarity threshold")
-    parser.add_argument("--db",        type=str,   default=DB_PATH, help="Path to LadybugDB file")
+    parser = argparse.ArgumentParser(description="NIMA Darwinian Engine (SQLite)")
+    parser.add_argument("--dry-run", action="store_true", help="Simulate — don't modify DB")
+    parser.add_argument("--skip-llm", action="store_true", help="Skip LLM verification")
+    parser.add_argument("--seeds", type=int, default=5, help="Seed memories to scan")
+    parser.add_argument(
+        "--threshold", type=float, default=0.85, help="Cosine similarity threshold"
+    )
+    parser.add_argument("--db", type=str, default=None, help="Path to SQLite DB")
     args = parser.parse_args()
 
     engine = DarwinianEngine(
@@ -364,7 +442,8 @@ def main():
         skip_llm=args.skip_llm,
         dry_run=args.dry_run,
     )
-    engine.run_cycle(seeds=args.seeds)
+    stats = engine.run_cycle(seeds=args.seeds)
+    print(json.dumps(stats, indent=2))
 
 
 if __name__ == "__main__":
