@@ -193,7 +193,6 @@ class NimaPrecognition:
         except Exception as e:
             logger.error("Precognition readiness query failed: %s", e)
             report["reason"] = "readiness query failed"
-            src.close()
             return report
         finally:
             src.close()
@@ -343,7 +342,7 @@ class NimaPrecognition:
 
         try:
             from nima_core.llm_client import llm_complete
-            content = llm_complete(prompt, max_tokens=1000, timeout=60)
+            content = llm_complete(prompt, max_tokens=1000, timeout=60, model=self.llm_model)
             if not content:
                 logger.error("LLM unavailable — cannot generate precognitions")
                 return []
@@ -367,8 +366,8 @@ class NimaPrecognition:
 
     # ── Storage ───────────────────────────────────────────────────────────────
 
-    def _voyage_embedding(self, text: str) -> Optional[bytes]:
-        """Generate embedding for semantic matching via nomic-embed-text (Ollama)."""
+    def _generate_embedding(self, text: str) -> Optional[bytes]:
+        """Generate embedding for semantic matching via the configured embedding provider."""
         try:
             from nima_core.embeddings import embed_to_bytes
             return embed_to_bytes(text)
@@ -395,7 +394,7 @@ class NimaPrecognition:
             if exists:
                 continue
 
-            emb = self._voyage_embedding(what)
+            emb = self._generate_embedding(what)
             conn.execute(
                 """INSERT INTO precognitions
                    (what, who, when_predicted, confidence, predicted_affect,

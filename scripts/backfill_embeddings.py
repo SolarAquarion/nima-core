@@ -12,7 +12,7 @@ Usage:
     python3 scripts/backfill_embeddings.py [--db PATH] [--batch-size N] [--dry-run]
 
 Options:
-    --db PATH         Path to SQLite DB (default: ~/.nima/memory/graph.sqlite)
+    --db PATH         Path to SQLite DB (default: $NIMA_DB_PATH or ~/.nima/memory/nima.db)
     --batch-size N    Nodes per batch (default: 64)
     --dry-run         Show counts without modifying the DB
     --verbose         Print each batch
@@ -39,7 +39,7 @@ from nima_core.embeddings import EMBEDDING_DIM, embed_batch, is_ollama_available
 DEFAULT_DB = os.path.expanduser(
     os.environ.get(
         "NIMA_DB_PATH",
-        os.environ.get("NIMA_SQLITE_DB", "~/.nima/memory/graph.sqlite"),
+        os.environ.get("NIMA_SQLITE_DB", "~/.nima/memory/nima.db"),
     )
 )
 MAX_TEXT_CHARS = 2000

@@ -155,14 +155,11 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
     t0 = time.monotonic()
 
     try:
-        from ladybug_recall import lazy_recall, get_voyage_embedding  # compat shim (now uses Ollama)
-
-        embedding: Optional[List[float]] = None
-        embedding = get_voyage_embedding(req.query)
+        from ladybug_recall import lazy_recall  # compat shim (now uses Ollama)
 
         raw_results: List[Dict[str, Any]] = lazy_recall(
             req.query,
-            query_embedding=embedding,
+            query_embedding=None,  # let lazy_recall own embedding to avoid double timeout
             top_k=req.topK,
         )
 
