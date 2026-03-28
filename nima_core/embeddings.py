@@ -1,0 +1,197 @@
+"""
+nima_core.embeddings
+====================
+Canonical embedding provider for NIMA — nomic-embed-text via Ollama.
+
+All bots, all modules must import from here.
+Do NOT call Voyage AI, OpenAI, or any external API directly.
+
+See docs/EMBEDDING_STANDARD.md for the full standard.
+"""
+# EMBEDDING STANDARD: Use nima_core.embeddings — see docs/EMBEDDING_STANDARD.md
+
+from __future__ import annotations
+
+import json
+import logging
+import struct
+import urllib.error
+import urllib.request
+
+logger = logging.getLogger(__name__)
+
+# ── Constants ─────────────────────────────────────────────────────────────────
+
+EMBEDDING_MODEL = "nomic-embed-text"
+EMBEDDING_DIM = 768
+OLLAMA_BASE_URL = "http://localhost:11434"
+
+_EMBED_URL = f"{OLLAMA_BASE_URL}/api/embed"
+_TIMEOUT = 30  # seconds
+
+# ── Core functions ────────────────────────────────────────────────────────────
+
+
+def embed(text: str) -> list[float]:
+    """Generate embedding via Ollama nomic-embed-text.
+
+    Returns a 768-dimensional float list.
+
+    Raises:
+        RuntimeError: If Ollama is unreachable or returns an error.
+    """
+    if not text or not text.strip():
+        return [0.0] * EMBEDDING_DIM
+
+    results = embed_batch([text])
+    return results[0]
+
+
+def embed_batch(texts: list[str]) -> list[list[float]]:
+    """Batch embed a list of texts.
+
+    Uses Ollama /api/embed with list input.
+    Empty/whitespace texts are replaced with zero vectors.
+
+    Returns:
+        List of 768-dimensional float lists, one per input text.
+
+    Raises:
+        RuntimeError: If Ollama is unreachable or returns an error.
+    """
+    if not texts:
+        return []
+
+    # Replace empty strings with a placeholder so Ollama still returns positionally
+    safe_texts = [t if (t and t.strip()) else " " for t in texts]
+
+    payload = json.dumps(
+        {"model": EMBEDDING_MODEL, "input": safe_texts}
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        _EMBED_URL,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+            data = json.loads(resp.read())
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"[nima_core.embeddings] Ollama unreachable at {_EMBED_URL}: {exc}"
+        ) from exc
+    except Exception as exc:
+        raise RuntimeError(
+            f"[nima_core.embeddings] Embedding request failed: {exc}"
+        ) from exc
+
+    embeddings = data.get("embeddings")
+    if not embeddings:
+        raise RuntimeError(
+            f"[nima_core.embeddings] Unexpected Ollama response (no 'embeddings' key): {data}"
+        )
+
+    # Zero out embeddings that corresponded to originally empty texts
+    result: list[list[float]] = []
+    for i, emb in enumerate(embeddings):
+        if not texts[i] or not texts[i].strip():
+            result.append([0.0] * EMBEDDING_DIM)
+        else:
+            result.append(list(emb))
+
+    return result
+
+
+def embed_to_bytes(text: str) -> bytes:
+    """Return embedding as raw float32 bytes for SQLite BLOB storage."""
+    vec = embed(text)
+    return struct.pack(f"{len(vec)}f", *vec)
+
+
+def bytes_to_embedding(blob: bytes) -> list[float]:
+    """Decode a BLOB (raw float32 bytes) back to a float list."""
+    n = len(blob) // 4
+    return list(struct.unpack(f"{n}f", blob))
+
+
+# ── Health check ──────────────────────────────────────────────────────────────
+
+
+def is_ollama_available() -> bool:
+    """Return True if Ollama is reachable and nomic-embed-text is available."""
+    try:
+        embed("ping")
+        return True
+    except RuntimeError:
+        return False
+
+
+# ── Cosine similarity (utility, no external deps) ────────────────────────────
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    """Compute cosine similarity between two float vectors."""
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = sum(x * x for x in a) ** 0.5
+    norm_b = sum(x * x for x in b) ** 0.5
+    if norm_a == 0 or norm_b == 0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+# ── sqlite-rembed integration ─────────────────────────────────────────────────
+
+
+def register_rembed(conn: object) -> bool:  # conn: sqlite3.Connection
+    """Load sqlite-rembed extension and register the Ollama nomic provider.
+
+    Call this once after opening any SQLite connection that needs SQL-layer
+    embedding (e.g. inside triggers or migrations).
+
+    Returns True if registration succeeded, False if sqlite-rembed is not installed.
+
+    Example::
+
+        import sqlite3
+        from nima_core.embeddings import register_rembed
+
+        conn = sqlite3.connect(":memory:")
+        conn.enable_load_extension(True)
+        if register_rembed(conn):
+            conn.execute("SELECT rembed('nomic', 'hello world')")
+    """
+    try:
+        import sqlite_rembed  # type: ignore[import]
+
+        sqlite_rembed.load(conn)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO temp.rembed_clients(name, url, model)
+            VALUES ('nomic', ?, ?)
+            """,
+            (f"{OLLAMA_BASE_URL}/api/embed", EMBEDDING_MODEL),
+        )
+        return True
+    except ImportError:
+        logger.debug("sqlite-rembed not installed — SQL-layer embedding unavailable")
+        return False
+    except Exception as exc:
+        logger.warning("sqlite-rembed registration failed: %s", exc)
+        return False
+
+
+__all__ = [
+    "EMBEDDING_MODEL",
+    "EMBEDDING_DIM",
+    "OLLAMA_BASE_URL",
+    "embed",
+    "embed_batch",
+    "embed_to_bytes",
+    "bytes_to_embedding",
+    "cosine_similarity",
+    "is_ollama_available",
+    "register_rembed",
+]

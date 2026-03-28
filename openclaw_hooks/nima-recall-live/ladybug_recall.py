@@ -7,6 +7,8 @@ Phase 3: Spontaneous Recall (Serendipity)
 - Adds weighted scoring: Similarity + Strength + Recency + Surprise
 - Adds dismissal tracking (negative feedback loop)
 
+# EMBEDDING STANDARD: Use nima_core.embeddings — see docs/EMBEDDING_STANDARD.md
+
 Author: Lilu + David Dorta
 Date: 2026-02-17
 """
@@ -19,6 +21,12 @@ import math
 import random
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
+
+# ── Resolve nima_core on path ─────────────────────────────────────────────────
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.abspath(os.path.join(_THIS_DIR, "..", ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 # Import real_ladybug — try system-wide first, then venv fallback
 try:
@@ -152,7 +160,6 @@ def update_memory_stats(memory_ids: List[int]):
     if not memory_ids:
         return
     conn = connect()
-    now = int(time.time() * 1000)
     ids_str = "[" + ",".join(str(mid) for mid in memory_ids) + "]"
     
     try:
@@ -345,46 +352,19 @@ def hybrid_search(query: str, query_embedding: List[float],
 # =============================================================================
 
 def get_voyage_embedding(text: str, verbose: bool = False) -> Optional[List[float]]:
-    """Generate query embedding via Voyage AI — uses disk cache for speed."""
-    # Try voyage_cache first (SQLite-backed LRU — same-session repeat = instant)
-    try:
-        _this_dir = os.path.dirname(os.path.abspath(__file__))
-        import sys as _sys
-        if _this_dir not in _sys.path:
-            _sys.path.insert(0, _this_dir)
-        from voyage_cache import embed_cached
-        emb = embed_cached(text[:500])
-        if emb is not None:
-            emb_list = emb.tolist() if hasattr(emb, 'tolist') else list(emb)
-            if verbose: print(f"[ladybug_recall] ✅ Voyage embedding (cached): {len(emb_list)}D", file=sys.stderr)
-            return emb_list
-    except Exception:
-        pass  # Fall through to direct API call
+    """Generate query embedding via nomic-embed-text (Ollama).
 
-    # Direct API call fallback
-    import urllib.request, json as _json
-    api_key = os.environ.get("VOYAGE_API_KEY")
-    if not api_key:
-        return None
+    Named get_voyage_embedding for backward compatibility with callers.
+    """
     try:
-        payload = _json.dumps({
-            "input": [text[:500]],
-            "model": "voyage-3-lite",  # matches stored 512D embeddings
-            "input_type": "query"
-        }).encode()
-        req = urllib.request.Request(
-            "https://api.voyageai.com/v1/embeddings",
-            data=payload,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            method="POST"
-        )
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = _json.loads(resp.read())
-            emb = data["data"][0]["embedding"]
-            if verbose: print(f"[ladybug_recall] ✅ Voyage embedding (API): {len(emb)}D", file=sys.stderr)
-            return emb
-    except Exception as e:
-        if verbose: print(f"[ladybug_recall] Voyage embedding failed: {e}", file=sys.stderr)
+        from nima_core.embeddings import embed
+        result = embed(text[:500])
+        if verbose:
+            print(f"[ladybug_recall] ✅ Ollama embedding: {len(result)}D", file=sys.stderr)
+        return result
+    except Exception as exc:
+        if verbose:
+            print(f"[ladybug_recall] Embedding failed: {exc}", file=sys.stderr)
         return None
 
 
@@ -394,7 +374,8 @@ def lazy_recall(query: str,
                  top_k: int = MAX_RESULTS,
                  verbose: bool = False) -> List[Dict]:
     start = time.time()
-    if verbose: print(f"[ladybug_recall] Query: '{query[:50]}...'", file=sys.stderr)
+    if verbose:
+        print(f"[ladybug_recall] Query: '{query[:50]}...'", file=sys.stderr)
 
     # Auto-generate embedding if not provided (enables semantic search)
     if not query_embedding:
