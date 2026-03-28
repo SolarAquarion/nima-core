@@ -535,6 +535,28 @@ def get_default_migrations() -> List[Migration]:
         """
     ))
 
+    # Migration 7: Embedding dimension tracking + 768D vec table
+    migrations.append(Migration(
+        version=7,
+        name="embedding_dim_768",
+        description=(
+            "Add embedding_dim column to memory_nodes for 512→768D migration tracking; "
+            "recreate memories_vec virtual table at 768D (nomic-embed-text standard)"
+        ),
+        sql="""
+            -- Track embedding dimension so stale 512D blobs can be identified and backfilled
+            ALTER TABLE memory_nodes ADD COLUMN embedding_dim INTEGER DEFAULT NULL;
+
+            CREATE INDEX IF NOT EXISTS idx_mn_embedding_dim
+            ON memory_nodes(embedding_dim);
+
+            -- Recreate vec virtual table at 768D (drop old 512D table if present)
+            DROP TABLE IF EXISTS memories_vec;
+            CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
+            USING vec0(embedding float[768]);
+        """,
+    ))
+
     return migrations
 
 

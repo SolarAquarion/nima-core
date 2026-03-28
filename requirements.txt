@@ -12,5 +12,5 @@ pydantic>=2.0.0
 # Optional: Local embeddings
 # sentence-transformers>=2.0.0
 
-# Optional: Voyage AI embeddings
-# voyageai>=0.1.0
+# Local embedding pipeline (replaces Voyage AI)
+sqlite-rembed>=0.1.0

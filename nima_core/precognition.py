@@ -1,6 +1,8 @@
 """
 NIMA Precognition — Proposal #4: Precognitive Memory Injection
 ==============================================================
+# EMBEDDING STANDARD: Use nima_core.embeddings — see docs/EMBEDDING_STANDARD.md
+
 Mine temporal patterns from memory, generate predictions via LLM,
 and inject the most relevant precognitions into agent prompts.
 
@@ -26,7 +28,6 @@ import os
 import json
 import logging
 import sqlite3
-import struct
 import hashlib
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -96,7 +97,7 @@ class NimaPrecognition:
         self.llm_base_url = llm_config.base_url
         self.llm_api_key = llm_config.api_key
         self.llm_model = llm_config.model
-        self.voyage_api_key = voyage_api_key or os.environ.get("VOYAGE_API_KEY", "")
+        self.voyage_api_key = voyage_api_key or os.environ.get("VOYAGE_API_KEY", "")  # kept for compat, unused
         self.lookback_days = lookback_days
         self.min_memory_count = max(1, int(min_memory_count))
         self.min_pattern_count = max(1, int(min_pattern_count))
@@ -367,26 +368,12 @@ class NimaPrecognition:
     # ── Storage ───────────────────────────────────────────────────────────────
 
     def _voyage_embedding(self, text: str) -> Optional[bytes]:
-        """Optional Voyage embedding for semantic matching."""
-        import urllib.request
-
-        if not self.voyage_api_key:
-            return None
+        """Generate embedding for semantic matching via nomic-embed-text (Ollama)."""
         try:
-            payload = json.dumps({"input": [text], "model": "voyage-3-lite"}).encode()
-            req = urllib.request.Request(
-                "https://api.voyageai.com/v1/embeddings",
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self.voyage_api_key}",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=8) as r:
-                emb = json.loads(r.read())["data"][0]["embedding"]
-                return struct.pack(f"{len(emb)}f", *emb)
-        except Exception as e:
-            logger.warning("Voyage embedding failed: %s", e)
+            from nima_core.embeddings import embed_to_bytes
+            return embed_to_bytes(text)
+        except Exception as exc:
+            logger.warning("Embedding failed: %s", exc)
             return None
 
     def store_precognitions(self, precognitions: List[Dict]) -> int:
