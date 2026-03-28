@@ -601,6 +601,224 @@ The following are **untouched** in NIMA 2.0:
 
 ---
 
+---
+
+## 9. SQLite Native Upgrades — The Foundation Layer
+
+NIMA 2.0 consolidates everything into a single SQLite file powered by native extensions.
+
+### 9.1 sqlite-vec — Native Vector Search (Replace LadybugDB)
+`pip install sqlite-vec`
+
+Vector search becomes SQL-native. No external vector store. Pure C, zero dependencies, runs everywhere.
+
+```sql
+CREATE VIRTUAL TABLE memories_vec USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[1024]);
+SELECT memory_id, distance FROM memories_vec
+WHERE embedding MATCH ?query AND k = 7
+ORDER BY distance;
+```
+
+Verified working: sqlite-vec 0.1.7 on macOS arm64. KNN queries work alongside FTS5 and standard tables in one DB.
+
+### 9.2 GraphQLite — Native Graph Database (Replace KuzuDB)
+`pip install graphqlite` / `brew install graphqlite`
+
+Full **Cypher query language** + built-in graph algorithms — directly in SQLite. This is the graph equivalent of sqlite-vec.
+
+```python
+from graphqlite import Graph
+
+g = Graph("nima.db")  # works on existing SQLite files!
+g.upsert_node("mem_123", {"text": "David likes AI", "who": "David"}, label="Memory")
+g.upsert_node("mem_456", {"text": "NIMA uses Hebbian", "who": "Lilu"}, label="Memory")
+g.upsert_edge("mem_123", "mem_456", {"weight": 0.9}, rel_type="TRIGGERED")
+
+# Cypher queries — same language KuzuDB uses
+results = g.query("""
+    MATCH (a:Memory)-[:TRIGGERED]->(b:Memory)
+    RETURN a.text, b.text
+""")
+```
+
+**Built-in graph algorithms (replaces custom Python code):**
+- **PageRank** → replaces `importance_scorer.py` connectedness scoring
+- **Louvain** → replaces planned Phase 9 cluster manager entirely
+- **Dijkstra** → replaces custom multi-hop traversal in `graph_recall.py`
+- **BFS/DFS** → replaces manual edge-walking code
+- **Connected components** → identifies memory islands automatically
+
+**Migration note:** KuzuDB (current LadybugDB engine) also speaks Cypher. Query migration is nearly 1:1.
+
+### 9.3 sqlean — The Missing Standard Library
+`pip install sqlean.py` (drop-in `sqlite3` replacement)
+
+12 extension modules bundled: crypto (SHA256, MD5), stats (median, percentile, stddev), regexp, fuzzy (Levenshtein distance), uuid, math, fileio, text, define.
+
+Verified working: sqlean 3.50.4 on macOS arm64.
+
+### 9.4 cr-sqlite — Hive Memory Sync (Phase 2)
+CRDT multi-writer replication. Bots sync memories peer-to-peer without conflicts. Loadable extension.
+
+### 9.5 Litestream — Continuous Backup
+WAL streaming to S3/B2. Point-in-time recovery for the entire memory corpus. Background daemon.
+
+---
+
+## 10. Database Consolidation Strategy
+
+### Current State: 7+ Databases (13.2GB total)
+
+**NIMA databases:**
+| DB | Size | Engine | Records |
+|---|---|---|---|
+| `ladybug.lbug` | **13GB** | KuzuDB (binary) | 36K MemoryNodes, 4K Turns, graph edges |
+| `graph.sqlite` | 108MB | SQLite | 37K nodes, 51K edges, 16K turns, FTS5 |
+| `embedding_cache.db` | 18MB | SQLite | 4,520 embeddings |
+| `precognitions.sqlite` | 40KB | SQLite | 7 predictions |
+| `nima_memory.db` | 28KB | SQLite | Dreams, insights, patterns |
+
+**OpenClaw databases (DO NOT merge with NIMA):**
+| DB | Size | What |
+|---|---|---|
+| `main.sqlite` | 37MB | memory-core plugin: workspace file chunks + embeddings |
+| `skill_router/index.db` | 12MB | Skill routing index |
+| `cache/responses.db` | 16KB | LLM response cache |
+
+### Target State: 1 Database (~200MB)
+
+```
+~/.nima/memory/nima.db          ← ONE file, ~200MB (down from 13.2GB)
+├── memory_nodes                (from graph.sqlite — 37K nodes)
+├── memory_edges                (from graph.sqlite — 51K edges)
+├── hebbian_edges               (from graph.sqlite)
+├── memory_turns                (from graph.sqlite — 16K turns)
+├── memory_fts                  (FTS5 — full-text search)
+├── memories_vec                (sqlite-vec — replaces ladybug.lbug)
+├── [GraphQLite tables]         (Cypher graph layer — replaces KuzuDB)
+├── embedding_cache             (from embedding_cache.db)
+├── precognitions               (from precognitions.sqlite)
+├── nima_dreams                 (from nima_memory.db)
+├── nima_insights               (from nima_memory.db)
+├── nima_patterns               (from nima_memory.db)
+├── profiles                    (NEW — Phase 5)
+├── tool_call_memories          (NEW — Phase 3)
+└── bayes_scores, etc.          (from graph.sqlite)
+```
+
+### Why NOT Merge NIMA + OpenClaw
+
+1. **Different lifecycles** — OpenClaw updates could break NIMA tables
+2. **Plugin boundary** — NIMA replaces `memory-core` via plugin slot, talks through hooks
+3. **Portability** — NIMA needs to sync across bots; can't entangle with OpenClaw internals
+4. **Separation of concerns** — OpenClaw stores workspace chunks; NIMA stores lived experience
+
+### Why YES Merge NIMA's 5 → 1
+
+1. **One backup** — Litestream streams one file
+2. **One connection** — Vector + FTS5 + graph + Hebbian in a single compound query
+3. **65x size reduction** — 13.2GB → ~200MB by dropping KuzuDB overhead
+4. **cr-sqlite ready** — one file = one CRDT sync unit for hive replication
+
+### The Unified Query
+
+```sql
+-- One query, one DB, everything:
+SELECT m.id, m.text, m.who, m.layer, m.fe_score,
+       v.distance as vec_distance, fts.rank as text_rank
+FROM memory_nodes m
+LEFT JOIN memories_vec v ON m.id = v.memory_id
+    AND v.embedding MATCH ?query_vec AND v.k = 20
+LEFT JOIN memory_fts fts ON fts.rowid = m.id
+    AND memory_fts MATCH ?query_text
+WHERE v.distance IS NOT NULL OR fts.rank IS NOT NULL
+ORDER BY (RRF fusion score)
+LIMIT 7;
+```
+
+### Phase 0 (NEW — Before Phase 1)
+**Goal:** Consolidate to single SQLite DB with all native extensions.
+
+1. Install sqlite-vec + GraphQLite + sqlean
+2. Create unified `nima.db` schema
+3. Migrate graph.sqlite tables into nima.db
+4. Migrate LadybugDB nodes/edges → nima.db (Cypher → Cypher, nearly 1:1)
+5. Migrate embedding_cache, precognitions, nima_memory tables
+6. Build sqlite-vec index from existing Voyage AI embeddings
+7. Verify: FTS5 + sqlite-vec + GraphQLite + Hebbian all work in one file
+8. Benchmark: latency + size before/after
+9. Keep old DBs as backup until verified
+
+**Result:** One `.db` file = all memories + embeddings + graph + full-text + algorithms. ~200MB. One backup, one engine, 65x smaller.
+
+---
+
+---
+
+## 11. Full Extension Catalog
+
+### Core Stack (Phase 0)
+
+| Extension | Install | What | Replaces |
+|-----------|---------|------|----------|
+| **sqlite-vec** | `pip install sqlite-vec` | Native KNN vector search | LadybugDB (13GB KuzuDB) |
+| **GraphQLite** | `pip install graphqlite` | Cypher queries + PageRank, Louvain, Dijkstra, BFS/DFS | KuzuDB + custom graph_recall.py |
+| **sqlean** | `pip install sqlean.py` | Stats, crypto, fuzzy, regexp, uuid, text, math | Python-side processing |
+| **FTS5** | built-in | Full-text search with BM25 ranking | Already in use |
+
+### Embedding Pipeline (Phase 4+)
+
+| Extension | Install | What | Why |
+|-----------|---------|------|-----|
+| **sqlite-lembed** | `pip install sqlite-lembed` | Local embedding generation via llama.cpp GGUF models | Zero API cost, offline, instant. 24MB model file generates embeddings in SQL. Designed as sqlite-vec companion. |
+| **sqlite-rembed** | `pip install sqlite-rembed` | Remote embedding APIs (Voyage, OpenAI, Nomic, Cohere, Ollama) as SQL functions | Keep Voyage AI quality but called from SQL instead of Python |
+
+**Strategy:** sqlite-lembed for fast/bulk embeddings (dream consolidation, backfill). sqlite-rembed/Voyage for high-importance real-time captures (importance > 0.8).
+
+```sql
+-- Local embedding (free, fast, offline)
+SELECT lembed('all-MiniLM-L6-v2', m.text) FROM memory_nodes m WHERE m.embedding IS NULL;
+
+-- Remote embedding (higher quality, for important memories)
+SELECT rembed('voyage-3-lite', m.text) FROM memory_nodes m WHERE m.importance > 0.8;
+```
+
+### Intelligence Layer (Phase 5+)
+
+| Extension | Install | What | Why |
+|-----------|---------|------|-----|
+| **sqlite-ml** | `pip install sqlite-ml` | Train ML models + predict in SQL | Learn importance from actual recall patterns instead of handcoded weights. Train on which memories get recalled → predict which new ones matter. |
+
+```sql
+-- Train importance model from recall history
+SELECT sqml_train('importance_model', 'regression', 'random_forest',
+    'memory_features', 'actual_usefulness');
+
+-- Predict importance for new memories
+SELECT sqml_predict('importance_model', text, affect_signal, entity_count)
+    FROM new_memories;
+```
+
+### Hive & Resilience (Phase 2 / Future)
+
+| Extension | Install | What | Why |
+|-----------|---------|------|-----|
+| **cr-sqlite** | loadable ext | CRDT multi-writer replication | Peer-to-peer memory sync across hive bots |
+| **Litestream** | `brew install litestream` | Continuous WAL streaming to S3/B2 | Point-in-time disaster recovery |
+
+### Data Pipeline (As Needed)
+
+| Extension | Install | What | Why |
+|-----------|---------|------|-----|
+| **sqlite-http** | loadable ext | HTTP requests from SQL | Query external knowledge bases in retrieval |
+| **sqlite-jsonschema** | loadable ext | JSON schema validation | Validate MemCell extraction output |
+| **sqlite-xsv** | loadable ext | Fast CSV import as virtual table | Bulk memory imports |
+| **sqlite-lines** | loadable ext | Read files line-by-line | NDJSON/log ingestion |
+| **sqlite-ulid** | loadable ext | Time-ordered UUIDs | Better than random IDs for memory ordering |
+| **sqlite-zstd** | loadable ext | Transparent Zstandard compression | Further DB size reduction |
+
+---
+
 *Written by Lilu · Based on deep code analysis of both systems*  
 *EverMemOS: github.com/EverMind-AI/EverMemOS (agent_memory branch)*  
 *NIMA: /Users/lilu/.openclaw/workspace/lilu_core/*
