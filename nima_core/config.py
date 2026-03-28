@@ -47,7 +47,7 @@ NIMA_DB_PATH: Path = Path(
                 "NIMA_DB",
                 os.environ.get(
                     "NIMA_SQLITE_DB",
-                    str(NIMA_HOME / "memory" / "graph.sqlite"),
+                    str(NIMA_HOME / "memory" / "nima.db"),
                 ),
             ),
         )

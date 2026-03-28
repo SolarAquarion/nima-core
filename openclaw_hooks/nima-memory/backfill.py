@@ -10,14 +10,13 @@ Usage: python3 backfill.py [session_file] [--dry-run]
 
 import sqlite3
 import json
-import sys
 import os
 import re
 import time
 from datetime import datetime
 from pathlib import Path
 
-GRAPH_DB = os.path.expanduser("~/.nima/memory/graph.sqlite")
+GRAPH_DB = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
 SESSIONS_DIR = os.path.expanduser("~/.openclaw/agents/main/sessions")
 
 
@@ -106,7 +105,7 @@ def extract_layers(user_msg, assistant_msg):
     if isinstance(timestamp, str):
         try:
             timestamp = int(datetime.fromisoformat(timestamp).timestamp() * 1000)
-        except:
+        except Exception:
             timestamp = int(time.time() * 1000)
     elif isinstance(timestamp, (int, float)):
         # If seconds (not ms), convert
@@ -245,7 +244,7 @@ def backfill(session_file=None, dry_run=False):
         db.close()
         
         print(f"\n{'='*50}")
-        print(f"📊 Backfill Complete")
+        print("📊 Backfill Complete")
         print(f"   New turns: {total_stored}")
         print(f"   Skipped: {total_skipped}")
         print(f"   Total graph: {nodes} nodes, {edges} edges, {turns} turns")

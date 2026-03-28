@@ -456,9 +456,8 @@ class HiveMind:
 
         # SQLite fallback if no results from LadybugDB
         if not memories:
-            sqlite_path = os.path.join(
-                os.path.dirname(self.db_path or ""), "graph.sqlite"
-            )
+            from nima_core.config import NIMA_DB_PATH
+            sqlite_path = str(NIMA_DB_PATH)
             if os.path.exists(sqlite_path):
                 try:
                     conn = sqlite3.connect(sqlite_path)

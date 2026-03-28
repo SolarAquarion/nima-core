@@ -42,7 +42,7 @@ from nima_core.embeddings import (  # noqa: E402
     embed_to_bytes,
 )
 
-GRAPH_DB = os.path.join(os.path.expanduser("~"), ".nima", "memory", "graph.sqlite")
+GRAPH_DB = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
 BATCH_SIZE = 64
 MAX_TEXT_CHARS = 2000
 
