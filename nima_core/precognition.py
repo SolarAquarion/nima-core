@@ -4,15 +4,13 @@ NIMA Precognition — Proposal #4: Precognitive Memory Injection
 Mine temporal patterns from memory, generate predictions via LLM,
 and inject the most relevant precognitions into agent prompts.
 
+v2.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
+LadybugDB Cypher. Compatible with both backends.
+
 Usage:
     from nima_core.precognition import NimaPrecognition
 
-    pc = NimaPrecognition(
-        db_path="~/.nima/memory/ladybug.lbug",
-        llm_base_url="https://api.openai.com/v1",
-        llm_api_key="sk-...",
-        llm_model="gpt-4o-mini",
-    )
+    pc = NimaPrecognition()
 
     # Mine patterns and generate predictions (run daily/weekly)
     pc.run_mining_cycle()
@@ -22,35 +20,49 @@ Usage:
     print(enriched_prompt)
 """
 
-import os
+from __future__ import annotations
 
-from nima_core.llm_config import resolve_llm_config
+import os
 import json
 import logging
 import sqlite3
 import struct
+import hashlib
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, List, Dict, Optional
+from typing import Any, Dict, List, Optional
+
+from nima_core.llm_config import resolve_llm_config
 
 logger = logging.getLogger(__name__)
 
-try:
-    import real_ladybug as lb
-    HAS_LADYBUG = True
-except ImportError:
-    HAS_LADYBUG = False
+def _default_nima_db() -> Path:
+    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
+    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
+    db_env = os.environ.get("NIMA_DB_PATH")
+    if db_env:
+        p = Path(db_env).expanduser()
+        if p.exists():
+            return p
+    # Prefer unified nima.db if it exists (post-migration)
+    nima_db = nima_home / "memory" / "nima.db"
+    if nima_db.exists():
+        return nima_db
+    # Fall back to graph.sqlite (pre-migration)
+    return nima_home / "memory" / "graph.sqlite"
 
 
 class NimaPrecognition:
     """
-    Mine temporal patterns from LadybugDB and generate predictions.
-    Predictions are stored locally and can be injected into agent prompts.
+    Mine temporal patterns from SQLite memory and generate predictions.
+    Predictions are stored locally and injected into agent prompts.
+
+    Reads from unified nima.db (or graph.sqlite) using standard sqlite3.
+    No LadybugDB / Cypher dependency.
     """
 
     DEFAULT_PRECOG_DB = "~/.nima/memory/precognitions.sqlite"
-    DEFAULT_DB = "~/.nima/memory/ladybug.lbug"
 
     def __init__(
         self,
@@ -68,29 +80,19 @@ class NimaPrecognition:
         min_prediction_confidence: float = 0.6,
         min_predictions_to_store: int = 1,
     ):
-        """
-        Args:
-            db_path:         Path to LadybugDB (.lbug file). If None, auto-discovers
-                             from $NIMA_HOME/memory/ladybug.lbug. Precognition disabled if auto-discovery fails.
-            precog_db_path:  Path to SQLite DB for storing predictions.
-                             Defaults to ~/.nima/memory/precognitions.sqlite
-            llm_base_url:    LLM endpoint override. Defaults to resolved NIMA_LLM_BASE_URL.
-            llm_api_key:     API key override. Defaults to resolved NIMA_LLM_API_KEY.
-            llm_model:       Model override. Defaults to resolved NIMA_LLM_MODEL.
-            voyage_api_key:  Optional Voyage API key for embedding precognitions.
-                             Falls back to VOYAGE_API_KEY env var.
-            lookback_days:   How many days of history to mine for patterns.
-        """
-        # Auto-discover LadybugDB from NIMA_HOME if not provided
-        if db_path is None:
-            nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-            candidate = nima_home / Path(self.DEFAULT_DB).expanduser().name
-            db_path = str(candidate) if candidate.exists() else None
-        self.db_path = str(Path(db_path).expanduser()) if db_path else None
+        # Resolve SQLite source DB (nima.db or graph.sqlite)
+        if db_path is not None:
+            self.db_path: Optional[Path] = Path(db_path).expanduser()
+        else:
+            candidate = _default_nima_db()
+            self.db_path = candidate if candidate.exists() else None
+
         self.precog_db_path = Path(
             precog_db_path or self.DEFAULT_PRECOG_DB
         ).expanduser()
-        llm_config = resolve_llm_config(api_key=llm_api_key, model=llm_model, base_url=llm_base_url)
+        llm_config = resolve_llm_config(
+            api_key=llm_api_key, model=llm_model, base_url=llm_base_url
+        )
         self.llm_base_url = llm_config.base_url
         self.llm_api_key = llm_config.api_key
         self.llm_model = llm_config.model
@@ -104,32 +106,30 @@ class NimaPrecognition:
         self.min_predictions_to_store = max(1, int(min_predictions_to_store))
         self._conn: Optional[sqlite3.Connection] = None
 
+    # ── Context manager / cleanup ─────────────────────────────────────────────
+
     def close(self) -> None:
-        """Close the SQLite connection and release resources."""
         if self._conn is not None:
             try:
                 self._conn.close()
-            except (OSError, IOError, sqlite3.Error) as e:
-                logger.warning(f"Failed to close NimaPrecognition connection: {e}")
+            except Exception as e:
+                logger.warning("Failed to close NimaPrecognition connection: %s", e)
             finally:
                 self._conn = None
 
     def __del__(self) -> None:
-        """Ensure connection is closed on garbage collection."""
         self.close()
 
     def __enter__(self) -> "NimaPrecognition":
-        """Return self to support use as a context manager."""
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        """Close the connection when exiting a ``with`` block."""
+    def __exit__(self, *_: Any) -> None:
         self.close()
 
-    # ── SQLite (precognitions store) ──────────────────────────────────────────
+    # ── Precognitions store (SQLite) ──────────────────────────────────────────
 
     def _get_conn(self) -> sqlite3.Connection:
-        """Return a lazily-initialised SQLite connection, creating the DB schema on first use."""
+        """Lazily initialise the precognitions SQLite connection."""
         if self._conn is None:
             self.precog_db_path.parent.mkdir(parents=True, exist_ok=True)
             self._conn = sqlite3.connect(str(self.precog_db_path))
@@ -154,41 +154,98 @@ class NimaPrecognition:
             self._conn.commit()
         return self._conn
 
+    # ── Memory source (reads from nima.db or graph.sqlite) ───────────────────
+
+    def _open_source(self) -> Optional[sqlite3.Connection]:
+        """Open a read-only connection to the source memory database."""
+        if self.db_path is None or not self.db_path.exists():
+            return None
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    # ── Readiness check ───────────────────────────────────────────────────────
+
+    def assess_readiness(self) -> Dict[str, Any]:
+        """Check whether enough memory history exists to mine patterns."""
+        report: Dict[str, Any] = {
+            "ready": False,
+            "reason": "unknown",
+            "memory_count": 0,
+            "lookback_days": self.lookback_days,
+        }
+
+        src = self._open_source()
+        if src is None:
+            report["reason"] = "memory database unavailable"
+            return report
+
+        cutoff_ms = int(
+            (datetime.now() - timedelta(days=self.lookback_days)).timestamp() * 1000
+        )
+        try:
+            row = src.execute(
+                "SELECT COUNT(*) FROM memory_nodes WHERE is_ghost = 0 AND timestamp >= ?",
+                (cutoff_ms,),
+            ).fetchone()
+            memory_count = int(row[0]) if row else 0
+        except Exception as e:
+            logger.error("Precognition readiness query failed: %s", e)
+            report["reason"] = "readiness query failed"
+            src.close()
+            return report
+        finally:
+            src.close()
+
+        report["memory_count"] = memory_count
+        if memory_count < self.min_memory_count:
+            report["reason"] = (
+                f"insufficient recent memory history ({memory_count}/{self.min_memory_count})"
+            )
+            return report
+
+        report["ready"] = True
+        report["reason"] = "ok"
+        return report
+
     # ── Pattern Mining ────────────────────────────────────────────────────────
 
     def mine_patterns(self) -> List[Dict]:
-        """Mine recurring temporal patterns from LadybugDB."""
-        if not HAS_LADYBUG or not self.db_path:
-            logger.warning("LadybugDB not available — pattern mining skipped")
-            return []
-        if not Path(self.db_path).exists():
-            logger.error(f"DB not found: {self.db_path}")
+        """Mine recurring temporal patterns from the memory database."""
+        src = self._open_source()
+        if src is None:
+            logger.warning("Memory database not available — pattern mining skipped")
             return []
 
-        db = lb.Database(self.db_path)
-        conn = lb.Connection(db)
-        try:
-            conn.execute("LOAD VECTOR")
-        except Exception:
-            pass  # LOAD VECTOR may not be available in all versions
         cutoff_ms = int(
             (datetime.now() - timedelta(days=self.lookback_days)).timestamp() * 1000
         )
 
-        query = f"""
-        MATCH (n:MemoryNode)
-        WHERE n.is_ghost = false AND n.timestamp >= {cutoff_ms}
-        RETURN n.timestamp, n.who, n.text, n.summary, n.themes
-        """
         try:
-            rows = list(conn.execute(query))
+            rows = src.execute(
+                """
+                SELECT timestamp, who, text, summary, themes
+                FROM memory_nodes
+                WHERE is_ghost = 0
+                  AND timestamp >= ?
+                  AND layer IN ('input', 'contemplation', 'output', 'episodic', 'semantic')
+                ORDER BY timestamp ASC
+                """,
+                (cutoff_ms,),
+            ).fetchall()
         except Exception as e:
-            logger.error(f"Pattern mining query failed: {e}")
+            logger.error("Pattern mining query failed: %s", e)
             return []
+        finally:
+            src.close()
 
         time_buckets: Dict[str, List] = defaultdict(list)
         for row in rows:
-            ts_ms, who, text, summary, themes = row
+            ts_ms = row[0]
+            who = row[1]
+            text = row[2]
+            summary = row[3]
+            themes = row[4]
             try:
                 dt = datetime.fromtimestamp(float(ts_ms) / 1000)
                 bucket = f"{dt.strftime('%A')}_{dt.hour:02d}"
@@ -222,7 +279,9 @@ class NimaPrecognition:
                         pass
 
             top_who = sorted(who_counts.items(), key=lambda x: x[1], reverse=True)[:2]
-            top_themes = sorted(theme_counts.items(), key=lambda x: x[1], reverse=True)[:5]
+            top_themes = sorted(
+                theme_counts.items(), key=lambda x: x[1], reverse=True
+            )[:5]
             if top_who or top_themes:
                 patterns.append(
                     {
@@ -237,81 +296,32 @@ class NimaPrecognition:
                     }
                 )
 
-        logger.info(f"Mined {len(patterns)} patterns from {len(time_buckets)} time buckets")
+        logger.info(
+            "Mined %d patterns from %d time buckets", len(patterns), len(time_buckets)
+        )
         return patterns
 
-    # ── LLM Prediction Generation ─────────────────────────────────────────────
-
-    def assess_readiness(self) -> Dict[str, Any]:
-        """Assess whether there is enough history to mine useful precognitions."""
-        report: Dict[str, Any] = {
-            "ready": False,
-            "reason": "unknown",
-            "memory_count": 0,
-            "lookback_days": self.lookback_days,
-        }
-        if not HAS_LADYBUG or not self.db_path:
-            report["reason"] = "memory database unavailable"
-            return report
-        if not Path(self.db_path).exists():
-            report["reason"] = f"memory database missing: {self.db_path}"
-            return report
-
-        db = lb.Database(self.db_path)
-        conn = lb.Connection(db)
-        try:
-            conn.execute("LOAD VECTOR")
-        except Exception:
-            pass
-
-        cutoff_ms = int((datetime.now() - timedelta(days=self.lookback_days)).timestamp() * 1000)
-        query = f"""
-        MATCH (n:MemoryNode)
-        WHERE n.is_ghost = false AND n.timestamp >= {cutoff_ms}
-        RETURN COUNT(n)
-        """
-        try:
-            row = conn.execute(query).fetchone()
-            memory_count = int((row[0] if row else 0) or 0)
-        except Exception as e:
-            logger.error(f"Precognition readiness query failed: {e}")
-            report["reason"] = "readiness query failed"
-            return report
-
-        report["memory_count"] = memory_count
-        if memory_count < self.min_memory_count:
-            report["reason"] = f"insufficient recent memory history ({memory_count}/{self.min_memory_count})"
-            return report
-
-        report["ready"] = True
-        report["reason"] = "ok"
-        return report
+    # ── Pattern / prediction filtering ───────────────────────────────────────
 
     def filter_useful_patterns(self, patterns: List[Dict]) -> List[Dict]:
-        """Keep only patterns that meet conservative usefulness thresholds."""
-        useful = []
-        for pattern in patterns:
-            confidence = float(pattern.get("confidence", 0.0) or 0.0)
-            frequency = int(pattern.get("frequency", 0) or 0)
-            if confidence < self.min_pattern_confidence:
-                continue
-            if frequency < self.min_pattern_frequency:
-                continue
-            useful.append(pattern)
-        return useful
+        return [
+            p
+            for p in patterns
+            if float(p.get("confidence", 0.0) or 0.0) >= self.min_pattern_confidence
+            and int(p.get("frequency", 0) or 0) >= self.min_pattern_frequency
+        ]
 
     def filter_useful_precognitions(self, precognitions: List[Dict]) -> List[Dict]:
-        """Drop low-confidence or empty predictions before storage."""
         useful = []
         for p in precognitions:
             what = str(p.get("what", "") or "").strip()
             confidence = float(p.get("confidence", 0.0) or 0.0)
-            if not what:
-                continue
-            if confidence < self.min_prediction_confidence:
+            if not what or confidence < self.min_prediction_confidence:
                 continue
             useful.append({**p, "what": what, "confidence": confidence})
         return useful
+
+    # ── LLM Prediction Generation ─────────────────────────────────────────────
 
     def generate_precognitions(self, patterns: List[Dict]) -> List[Dict]:
         """Call LLM to generate predictions from mined patterns."""
@@ -334,7 +344,7 @@ class NimaPrecognition:
             from nima_core.llm_client import llm_complete
             content = llm_complete(prompt, max_tokens=1000, timeout=60)
             if not content:
-                logger.error("LLM unavailable or misconfigured — cannot generate precognitions")
+                logger.error("LLM unavailable — cannot generate precognitions")
                 return []
             if "```json" in content:
                 content = content.split("```json")[1].split("```")[0].strip()
@@ -351,7 +361,7 @@ class NimaPrecognition:
             logger.error("llm_client not available")
             return []
         except Exception as e:
-            logger.error(f"LLM precognition generation failed: {e}")
+            logger.error("LLM precognition generation failed: %s", e)
             return []
 
     # ── Storage ───────────────────────────────────────────────────────────────
@@ -363,9 +373,7 @@ class NimaPrecognition:
         if not self.voyage_api_key:
             return None
         try:
-            payload = json.dumps(
-                {"input": [text], "model": "voyage-3-lite"}
-            ).encode()
+            payload = json.dumps({"input": [text], "model": "voyage-3-lite"}).encode()
             req = urllib.request.Request(
                 "https://api.voyageai.com/v1/embeddings",
                 data=payload,
@@ -378,13 +386,11 @@ class NimaPrecognition:
                 emb = json.loads(r.read())["data"][0]["embedding"]
                 return struct.pack(f"{len(emb)}f", *emb)
         except Exception as e:
-            logger.warning(f"Voyage embedding failed: {e}")
+            logger.warning("Voyage embedding failed: %s", e)
             return None
 
     def store_precognitions(self, precognitions: List[Dict]) -> int:
-        """Store predictions in SQLite, deduplicating by hash."""
-        import hashlib
-
+        """Store predictions in SQLite, deduplicating by content hash."""
         conn = self._get_conn()
         stored = 0
         now = datetime.now().isoformat()
@@ -424,7 +430,7 @@ class NimaPrecognition:
             stored += 1
 
         conn.commit()
-        logger.info(f"Stored {stored} new precognitions")
+        logger.info("Stored %d new precognitions", stored)
         return stored
 
     # ── Injection ─────────────────────────────────────────────────────────────
@@ -451,16 +457,15 @@ class NimaPrecognition:
             what_words = set(what.lower().split())
             overlap = len(task_words & what_words) / max(len(task_words), 1)
             score = 0.5 * conf + 0.5 * overlap
-            scored.append((score, {"id": rid, "what": what, "who": who, "confidence": conf}))
+            scored.append(
+                (score, {"id": rid, "what": what, "who": who, "confidence": conf})
+            )
 
         scored.sort(key=lambda x: x[0], reverse=True)
         return [item for _, item in scored[:top_k]]
 
     def inject(self, task: str, top_k: int = 3) -> str:
-        """
-        Inject relevant precognitions into a task prompt.
-        Returns the original task if no precognitions available.
-        """
+        """Inject relevant precognitions into a task prompt."""
         relevant = self.get_relevant(task, top_k=top_k)
         if not relevant:
             return task
@@ -478,11 +483,8 @@ class NimaPrecognition:
 
     # ── Full Cycle ────────────────────────────────────────────────────────────
 
-    def run_mining_cycle(self) -> Dict[str, int]:
-        """
-        Full pipeline: mine patterns → generate predictions → store.
-        Returns dict with counts.
-        """
+    def run_mining_cycle(self) -> Dict[str, Any]:
+        """Full pipeline: mine patterns → generate predictions → store."""
         readiness = self.assess_readiness()
         if not readiness.get("ready"):
             return {
@@ -501,7 +503,10 @@ class NimaPrecognition:
         if len(useful_patterns) < self.min_pattern_count:
             return {
                 "status": "no_signal",
-                "reason": f"not enough recurring patterns ({len(useful_patterns)}/{self.min_pattern_count})",
+                "reason": (
+                    f"not enough recurring patterns "
+                    f"({len(useful_patterns)}/{self.min_pattern_count})"
+                ),
                 "memory_count": readiness.get("memory_count", 0),
                 "patterns": len(patterns),
                 "useful_patterns": len(useful_patterns),
@@ -544,7 +549,8 @@ class NimaPrecognition:
         conn = self._get_conn()
         now = datetime.now().isoformat()
         c = conn.execute(
-            "UPDATE precognitions SET status = 'expired' WHERE expires_at < ? AND status = 'pending'",
+            "UPDATE precognitions SET status = 'expired'"
+            " WHERE expires_at < ? AND status = 'pending'",
             (now,),
         )
         conn.commit()
@@ -559,17 +565,13 @@ __all__ = ["NimaPrecognition"]
 if __name__ == "__main__":
     import sys
 
+    logging.basicConfig(level=logging.WARNING)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "mine"
-
     pc = NimaPrecognition()
 
     if cmd == "mine":
         result = pc.run_mining_cycle()
-        if result.get("status") == "ok":
-            print(f"Mining complete: {result['useful_patterns']} useful patterns → "
-                  f"{result['useful_predictions']} useful predictions, "
-                  f"{result['stored']} stored.")
-            print(json.dumps(result))
+        print(json.dumps(result, indent=2))
     elif cmd == "status":
         readiness = pc.assess_readiness()
         conn = pc._get_conn()
