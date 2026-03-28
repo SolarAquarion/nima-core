@@ -87,6 +87,13 @@ def _dual_write_sqlite(data: dict, input_id: int, contemplation_id: int, output_
             ("output", data["output"], output_id),
         ]
     
+        # Ensure embedding_dim column exists (migration guard — run once, not per layer)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_nodes)").fetchall()}
+        if "embedding_dim" not in cols:
+            conn.execute(
+                "ALTER TABLE memory_nodes ADD COLUMN embedding_dim INTEGER DEFAULT NULL"
+            )
+
         node_ids = []
         for layer, content, ladybug_id in layers:
             text = content.get("text", "")[:MAX_TEXT_LENGTH]
@@ -96,13 +103,6 @@ def _dual_write_sqlite(data: dict, input_id: int, contemplation_id: int, output_
             # Generate embedding for output layer (most searchable)
             embedding_blob = _get_embedding(text) if layer == "output" else None
             embedding_dim = 768 if embedding_blob is not None else None
-
-            # Ensure embedding_dim column exists (migration guard)
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_nodes)").fetchall()}
-            if "embedding_dim" not in cols:
-                conn.execute(
-                    "ALTER TABLE memory_nodes ADD COLUMN embedding_dim INTEGER DEFAULT NULL"
-                )
 
             cur = conn.execute(
                 """INSERT INTO memory_nodes

@@ -39,7 +39,6 @@ from nima_core.embeddings import (  # noqa: E402
     cosine_similarity,
     embed,
     embed_batch,
-    embed_to_bytes,
 )
 
 GRAPH_DB = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
@@ -51,7 +50,7 @@ MAX_TEXT_CHARS = 2000
 
 def encode_vector(vec: List[float]) -> bytes:
     """Pack float list into bytes for SQLite BLOB storage."""
-    return embed_to_bytes.__wrapped__(vec) if hasattr(embed_to_bytes, "__wrapped__") else _encode(vec)
+    return _encode(vec)
 
 
 def _encode(vec: List[float]) -> bytes:

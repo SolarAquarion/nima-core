@@ -63,7 +63,7 @@ def test_embed_to_bytes_roundtrip():
     recovered = bytes_to_embedding(blob)
 
     assert len(recovered) == 768
-    for a, b in zip(original, recovered):
+    for a, b in zip(original, recovered, strict=True):
         assert abs(a - b) < 1e-6, f"Mismatch at index: {a} != {b}"
 
 

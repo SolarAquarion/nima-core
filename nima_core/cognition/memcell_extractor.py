@@ -179,7 +179,7 @@ class MemCellExtractor:
         Args:
             api_key:  Anthropic API key. Resolved via doppler or env if not provided.
             model:    Claude model to use for extraction.
-            db_path:  Path to graph.sqlite for storing extracted fields.
+            db_path:  Path to nima.db for storing extracted fields.
         """
         self._model = model
         self._api_key = api_key or self._resolve_api_key()
