@@ -38,6 +38,7 @@ Co-Authored-By: Nova <nova@nova.ai>
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -144,8 +145,8 @@ class CaseMemory:
     MIN_CONFIDENCE = 0.5  # Below this, case is not returned
 
     def __init__(self, db_path: Optional[str] = None) -> None:
-        self._db_path = db_path or str(
-            Path.home() / ".nima" / "memory" / "graph.sqlite"
+        self._db_path = db_path or os.environ.get(
+            "NIMA_DB_PATH", str(Path.home() / ".nima" / "memory" / "nima.db")
         )
         self._ensure_schema()
 
