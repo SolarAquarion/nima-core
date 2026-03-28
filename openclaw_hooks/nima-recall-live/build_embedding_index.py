@@ -29,7 +29,7 @@ import numpy as np
 from datetime import datetime, timedelta
 import argparse
 
-DB_PATH = os.path.expanduser("~/.nima/memory/graph.sqlite")
+DB_PATH = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
 INDEX_PATH = os.path.expanduser("~/.nima/memory/embedding_index.npy")
 META_PATH = os.path.expanduser("~/.nima/memory/embedding_index_meta.json")
 

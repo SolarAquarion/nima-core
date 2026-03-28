@@ -101,8 +101,9 @@ INSIGHTS_FILE = DREAMS_DIR / "insights.json"
 PATTERNS_FILE = DREAMS_DIR / "patterns.json"
 DREAM_LOG_FILE = DREAMS_DIR / "dream_log.json"
 
-SQLITE_DB = Path(os.environ.get("NIMA_SQLITE_DB",
-    os.path.join(NIMA_HOME, "memory", "graph.sqlite")))
+SQLITE_DB = Path(os.environ.get("NIMA_DB_PATH",
+    os.environ.get("NIMA_SQLITE_DB",
+    os.path.join(NIMA_HOME, "memory", "nima.db"))))
 LADYBUG_DB = Path(os.environ.get("NIMA_LADYBUG_DB",
     os.path.join(NIMA_HOME, "memory", "ladybug.lbug")))
 

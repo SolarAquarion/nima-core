@@ -21,7 +21,7 @@ import os
 import time
 from pathlib import Path
 
-DEFAULT_DB = os.path.expanduser("~/.nima/memory/graph.sqlite")
+DEFAULT_DB = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
 
 def health_check(db_path: str = DEFAULT_DB, verbose: bool = False):
     """

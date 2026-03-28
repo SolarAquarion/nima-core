@@ -17,7 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-GRAPH_DB = os.path.expanduser("~/.nima/memory/graph.sqlite")
+GRAPH_DB = os.path.expanduser(os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db"))
 SESSIONS_DIR = os.path.expanduser("~/.openclaw/agents/main/sessions")
 
 
