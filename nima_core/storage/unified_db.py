@@ -84,9 +84,25 @@ def _create_schema(conn: sqlean.Connection) -> None:
 
         -- Full-text search index
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-            text, summary, who, layer,
-            content=memory_nodes, content_rowid=id
+            text, who, layer,
+            content=memory_nodes,
+            content_rowid=id,
+            tokenize='unicode61'
         );
+
+        -- FTS5 sync triggers for memory_nodes (external content table)
+        CREATE TRIGGER IF NOT EXISTS memory_fts_ai AFTER INSERT ON memory_nodes BEGIN
+            INSERT INTO memory_fts(rowid, text, who, layer) VALUES (new.id, new.text, new.who, new.layer);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS memory_fts_au AFTER UPDATE ON memory_nodes BEGIN
+            INSERT INTO memory_fts(memory_fts, rowid, text, who, layer) VALUES ('delete', old.id, old.text, old.who, old.layer);
+            INSERT INTO memory_fts(rowid, text, who, layer) VALUES (new.id, new.text, new.who, new.layer);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS memory_fts_ad AFTER DELETE ON memory_nodes BEGIN
+            INSERT INTO memory_fts(memory_fts, rowid, text, who, layer) VALUES ('delete', old.id, old.text, old.who, old.layer);
+        END;
 
         -- Bayesian confidence scores
         CREATE TABLE IF NOT EXISTS bayes_scores (
