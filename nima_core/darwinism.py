@@ -75,7 +75,7 @@ def _default_nima_db() -> Path:
     nima_db = nima_home / "memory" / "nima.db"
     if nima_db.exists():
         return nima_db
-    return nima_home / "memory" / "graph.sqlite"
+    return nima_home / "memory" / "nima.db"
 
 
 def _cosine_similarity(a: bytes, b: bytes) -> float:
