@@ -29,13 +29,11 @@ import sqlite3
 import time
 import os
 import logging
-import threading
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
-from contextlib import contextmanager
 
 # Import connection pool components
-from nima_core.connection_pool import get_pool, SQLiteConnectionPool
+from nima_core.connection_pool import get_pool
 
 logger = logging.getLogger(__name__)
 
@@ -429,9 +427,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--db",
         default=os.path.expanduser(
-            os.environ.get("NIMA_SQLITE_DB", "~/.nima/memory/graph.sqlite")
+            os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db")
         ),
-        help="Path to memory graph SQLite DB (default: $NIMA_SQLITE_DB or ~/.nima/memory/graph.sqlite)",
+        help="Path to memory graph SQLite DB (default: $NIMA_DB_PATH or ~/.nima/memory/nima.db)",
     )
     parser.add_argument("--test", action="store_true", help="Run self-tests")
     args = parser.parse_args()

@@ -183,8 +183,8 @@ class MemCellExtractor:
         """
         self._model = model
         self._api_key = api_key or self._resolve_api_key()
-        self._db_path = db_path or str(
-            Path.home() / ".nima" / "memory" / "graph.sqlite"
+        self._db_path = db_path or os.environ.get(
+            "NIMA_DB_PATH", str(Path.home() / ".nima" / "memory" / "nima.db")
         )
         self._available = bool(self._api_key)
         if not self._available:
