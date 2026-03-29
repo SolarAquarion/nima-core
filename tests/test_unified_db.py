@@ -1,4 +1,5 @@
 """Tests for NIMA 2.0 unified database (Phase 0)."""
+
 from __future__ import annotations
 
 import json
@@ -61,7 +62,7 @@ def test_memories_vec_virtual_table():
     """sqlite-vec virtual table should accept embeddings."""
     conn, path = make_temp_conn()
 
-    embedding = [0.1] * 1024
+    embedding = [0.1] * 768
     conn.execute(
         "INSERT INTO memory_nodes (id, text, layer) VALUES (42, 'test vec', 'episodic')"
     )
@@ -136,7 +137,7 @@ def test_unified_retrieve_vec():
         "INSERT INTO memory_nodes (id, text, layer, who) VALUES (30, 'vector search test', 'episodic', 'nova')"
     )
     conn.commit()
-    embedding = [0.1] * 1024
+    embedding = [0.1] * 768
     vec_bytes = struct.pack(f"{len(embedding)}f", *embedding)
     conn.execute(
         "INSERT INTO memories_vec(memory_id, embedding) VALUES (?, ?)",
