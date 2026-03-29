@@ -81,21 +81,13 @@ class NERExtractor:
             self.llm = import_module("nima_core.llm_adapter").NIMALLMAdapter()
         self.max_retries = max_retries
 
-    def extract(
-        self,
-        text: str,
-        ontology: Dict[str, Any],
-        source: Optional[str] = None,
-        timestamp: Optional[str] = None,
-    ) -> Dict[str, Any]:
+    def extract(self, text: str, ontology: Dict[str, Any]) -> Dict[str, Any]:
         """
         Extract entities and relations from text, guided by ontology.
 
         Args:
             text: Input text chunk
             ontology: Dict with 'entity_types' and 'relation_types' from graph
-            source: Optional source label (e.g. "user", "agent:david") — stored in extraction metadata
-            timestamp: Optional ISO timestamp — stored in extraction metadata
 
         Returns:
             Dict with 'entities' and 'relations' lists:
@@ -104,8 +96,6 @@ class NERExtractor:
                 "relations": [{"source": str, "target": str, "type": str, "fact": str}]
             }
         """
-        del source  # reserved for future metadata enrichment
-        del timestamp  # reserved for future metadata enrichment
         if not text or not text.strip():
             return {"entities": [], "relations": []}
 
