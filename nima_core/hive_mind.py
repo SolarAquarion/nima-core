@@ -911,11 +911,11 @@ def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
     if cutoff_ms < 0:
         cutoff_ms = 0
 
-    db = lb.Database(db_path)
-    conn = lb.Connection(db)
-    conn.execute("LOAD VECTOR")
-
+    conn = None
     try:
+        db = lb.Database(db_path)
+        conn = lb.Connection(db)
+        conn.execute("LOAD VECTOR")
         # SECURITY: Escape the agent prefix to prevent injection
         agent_prefix = _escape("agent:")
 
@@ -943,7 +943,8 @@ def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
     except Exception as e:
         return {"error": str(e), "count": 0}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 __all__ = ["HiveMind", "HiveBus", "capture_agent_result", "get_swarm_status"]

@@ -24,12 +24,11 @@ Ported: 2026-03-10
 import os
 import sys
 import json
-import time
 import hashlib
 import torch
 import numpy as np
 from pathlib import Path
-from datetime import datetime, timedelta
+
 from typing import Dict, List, Optional, Set, Tuple, Any
 from collections import defaultdict
 
@@ -449,7 +448,6 @@ class SparseRetriever:
 
                 # Dot product over common dimensions
                 # Reconstruct sparse arrays with aligned indices
-                sorted_common = sorted(common)
                 query_vals = np.array(
                     [
                         query_sparse[i]
