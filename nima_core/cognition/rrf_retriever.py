@@ -5,7 +5,7 @@ RRF Retriever
 Reciprocal Rank Fusion retrieval for NIMA 2.0.
 
 Combines four ranked memory signals:
-  1. Vector  — Voyage AI semantic similarity (LadybugDB)
+  1. Vector  — SQLite cosine similarity (memory_nodes embedding blob)
   2. Keyword — BM25 FTS5 full-text search
   3. Graph   — 2-hop Hebbian co-activation traversal
   4. Hebbian — Direct Hebbian boost from HebbianGraphUpdater
@@ -31,11 +31,16 @@ Date: 2026-03-27
 
 import concurrent.futures
 import logging
+import sqlite3
+import struct
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from nima_core.config import NIMA_DB_PATH, NIMA_LADYBUG_DB
+import numpy as np
+
+from nima_core.config import get_db_path, NIMA_DB_PATH
+from nima_core.embeddings import embed
 from nima_core.storage.hebbian_updater import HebbianGraphUpdater
 from nima_core.cognition.keyword_retriever import KeywordRetriever
 from nima_core.cognition.graph_retriever import GraphRetriever
@@ -78,7 +83,7 @@ class RRFRetriever:
     Gracefully degrades when individual sources are unavailable.
 
     Retrieval signals:
-      - ``vector``   LadybugDB semantic similarity (requires real_ladybug)
+      - ``vector``   SQLite cosine similarity (memory_nodes embedding blob)
       - ``keyword``  SQLite FTS5 BM25
       - ``graph``    Hebbian 2-hop traversal (seeded from vector results)
       - ``hebbian``  HebbianGraphUpdater boost scores
@@ -93,7 +98,6 @@ class RRFRetriever:
 
     def __init__(
         self,
-        ladybug_db: Optional[Path] = None,
         graph_db: Optional[Path] = None,
         fts_db: Optional[Path] = None,
         k: int = _RRF_K,
@@ -104,7 +108,6 @@ class RRFRetriever:
     ) -> None:
         """
         Args:
-            ladybug_db:    Path to LadybugDB (.lbug). Defaults to NIMA_LADYBUG_DB.
             graph_db:      Path to graph.sqlite.     Defaults to NIMA_DB_PATH.
             fts_db:        Path to FTS5 SQLite.      Defaults to ~/.openclaw/memory/main.sqlite.
             k:             RRF rank-smoothing constant.
@@ -113,9 +116,6 @@ class RRFRetriever:
             graph_top_k:   Max candidates from graph expansion.
             parallel:      Run retrieval sources concurrently.
         """
-        self._ladybug_path = Path(ladybug_db) if ladybug_db else NIMA_LADYBUG_DB
-        self._ladybug_available = self._ladybug_path.exists()
-
         self._k = k
         self._vector_top_k = vector_top_k
         self._keyword_top_k = keyword_top_k
@@ -129,33 +129,49 @@ class RRFRetriever:
             db_path=str(graph_db) if graph_db else str(NIMA_DB_PATH)
         )
 
-        if not self._ladybug_available:
-            logger.warning(
-                "[rrf_retriever] LadybugDB not found at %s — vector signal disabled",
-                self._ladybug_path,
-            )
-
     # ------------------------------------------------------------------
-    # Vector retrieval (LadybugDB)
+    # Vector retrieval (SQLite cosine similarity)
     # ------------------------------------------------------------------
 
     def _retrieve_vector(self, query: str, top_k: int) -> List[int]:
-        """Return ranked memory IDs from LadybugDB semantic search."""
-        if not self._ladybug_available:
-            return []
+        """Return ranked memory IDs from SQLite semantic search via cosine similarity."""
         try:
-            import real_ladybug as lb  # type: ignore[import]
-
-            db = lb.Database(str(self._ladybug_path))
-            conn = lb.Connection(db)
-            rows = conn.execute(
-                "SELECT id FROM memories WHERE text LIKE ? LIMIT ?",
-                (f"%{query}%", top_k),
-            ).fetch()
-            return [int(r[0]) for r in rows]
+            query_vec = embed(query)
+            query_arr = np.array(query_vec, dtype=np.float32)
         except Exception as exc:
-            logger.debug("[rrf_retriever] Vector search failed: %s", exc)
+            logger.debug("[rrf_retriever] Embedding failed: %s", exc)
             return []
+
+        db_path = get_db_path()
+        try:
+            conn = sqlite3.connect(db_path)
+            try:
+                rows = conn.execute(
+                    "SELECT id, embedding FROM memory_nodes WHERE embedding IS NOT NULL"
+                ).fetchall()
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.debug("[rrf_retriever] DB query failed: %s", exc)
+            return []
+
+        scored = []
+        for row_id, blob in rows:
+            if not blob:
+                continue
+            n = len(blob) // 4
+            vec = np.array(struct.unpack(f"{n}f", blob), dtype=np.float32)
+            if vec.shape[0] != query_arr.shape[0]:
+                continue
+            norm_q = np.linalg.norm(query_arr)
+            norm_v = np.linalg.norm(vec)
+            if norm_q == 0 or norm_v == 0:
+                continue
+            score = float(np.dot(query_arr, vec) / (norm_q * norm_v))
+            scored.append((score, row_id))
+
+        scored.sort(reverse=True)
+        return [row_id for _, row_id in scored[:top_k]]
 
     # ------------------------------------------------------------------
     # Public API
@@ -215,9 +231,7 @@ class RRFRetriever:
     # Internal orchestration
     # ------------------------------------------------------------------
 
-    def _run_parallel(
-        self, query: str, enabled: set
-    ) -> List[List[int]]:
+    def _run_parallel(self, query: str, enabled: set) -> List[List[int]]:
         """Run all enabled retrieval methods concurrently."""
         ranked_lists: List[List[int]] = []
 
@@ -249,9 +263,7 @@ class RRFRetriever:
                 )
 
             if "hebbian" in enabled and vector_ids:
-                futures["hebbian"] = pool.submit(
-                    self._get_hebbian_ranked, vector_ids
-                )
+                futures["hebbian"] = pool.submit(self._get_hebbian_ranked, vector_ids)
 
             # Collect remaining futures
             for name in ("keyword", "graph", "hebbian"):
@@ -265,9 +277,7 @@ class RRFRetriever:
 
         return ranked_lists
 
-    def _run_sequential(
-        self, query: str, enabled: set
-    ) -> List[List[int]]:
+    def _run_sequential(self, query: str, enabled: set) -> List[List[int]]:
         """Run all enabled retrieval methods one at a time."""
         ranked_lists: List[List[int]] = []
 

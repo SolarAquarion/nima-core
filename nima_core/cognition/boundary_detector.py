@@ -57,6 +57,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from nima_core.config import get_db_path
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -86,6 +88,7 @@ CREATE TABLE IF NOT EXISTS conversation_buffers (
 # Dataclasses
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class BoundaryResult:
     """Result from check_boundary()."""
@@ -100,6 +103,7 @@ class BoundaryResult:
 # ---------------------------------------------------------------------------
 # BoundaryDetector
 # ---------------------------------------------------------------------------
+
 
 class BoundaryDetector:
     """
@@ -140,7 +144,7 @@ class BoundaryDetector:
         self._api_key = api_key or self._resolve_api_key()
         self._llm_available = bool(self._api_key) and enable_llm_detection
         self._db_path = db_path or str(
-            Path.home() / ".nima" / "memory" / "conv_buffers.sqlite"
+            Path(get_db_path()).parent / "conv_buffers.sqlite"
         )
         self._ensure_db()
 
@@ -348,7 +352,7 @@ class BoundaryDetector:
 
     _TOPIC_SHIFT_SYSTEM = (
         "You detect conversation topic shifts for a memory system. "
-        "Answer with a single JSON object: {\"shift\": true/false, \"reason\": \"brief\"}."
+        'Answer with a single JSON object: {"shift": true/false, "reason": "brief"}.'
     )
 
     _TOPIC_SHIFT_PROMPT = """Conversation so far:
@@ -380,12 +384,14 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
         prompt = self._TOPIC_SHIFT_PROMPT.format(
             context=context, new_message=new_content
         )
-        payload = json.dumps({
-            "model": self._model,
-            "max_tokens": 60,
-            "system": self._TOPIC_SHIFT_SYSTEM,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode()
+        payload = json.dumps(
+            {
+                "model": self._model,
+                "max_tokens": 60,
+                "system": self._TOPIC_SHIFT_SYSTEM,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+        ).encode()
 
         req = urllib.request.Request(
             "https://api.anthropic.com/v1/messages",
@@ -432,7 +438,9 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
         try:
             result = subprocess.run(
                 ["doppler", "secrets", "get", "ANTHROPIC_API_KEY", "--plain"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
             if result.returncode == 0:
                 return result.stdout.strip()
@@ -445,11 +453,10 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _estimate_tokens(messages: List[Dict[str, Any]]) -> int:
     """Rough token count estimate: total chars / APPROX_CHARS_PER_TOKEN."""
-    total_chars = sum(
-        len(str(m.get("content", ""))) for m in messages
-    )
+    total_chars = sum(len(str(m.get("content", ""))) for m in messages)
     return total_chars // APPROX_CHARS_PER_TOKEN
 
 

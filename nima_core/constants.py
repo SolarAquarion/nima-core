@@ -8,8 +8,8 @@ MAX_MEMORY_AGE_DAYS = 30.0
 # Affect dimensions (Panksepp's 7 primary affects)
 AFFECT_DIMENSIONS = 7
 
-# Embeddings  
-DEFAULT_EMBEDDING_DIM = 1024
+# Embeddings
+DEFAULT_EMBEDDING_DIM = 768
 HYPERBOLIC_CURVATURE = 1.0
 
 # Memory blocks

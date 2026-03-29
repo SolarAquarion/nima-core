@@ -11,11 +11,13 @@ Deprecated aliases (still read for backward compat, emit no warnings):
   NIMA_SQLITE_DB -> use NIMA_DB_PATH
   LILU_WORKSPACE -> use OPENCLAW_WORKSPACE
 """
+
 import os
 from pathlib import Path
 
 
 # ── Safe env-var helpers ──────────────────────────────────────────────────────
+
 
 def _get_env_int(key: str, default: int) -> int:
     """Return *key* from the environment as ``int``, falling back to *default* on missing/invalid values."""
@@ -34,9 +36,14 @@ def _get_env_float(key: str, default: float) -> float:
 
 
 # ── Core paths ────────────────────────────────────────────────────────────────
-NIMA_HOME: Path = Path(
-    os.path.expanduser(os.environ.get("NIMA_HOME", "~/.nima"))
-)
+
+
+def get_db_path() -> str:
+    """Return NIMA_DB_PATH as a string — use instead of hardcoded Path.home()/.nima paths."""
+    return str(NIMA_DB_PATH)
+
+
+NIMA_HOME: Path = Path(os.path.expanduser(os.environ.get("NIMA_HOME", "~/.nima")))
 
 # Canonical DB path (consolidates NIMA_DB, NIMA_SQLITE_DB, NIMA_DB_PATH)
 NIMA_DB_PATH: Path = Path(
@@ -86,8 +93,12 @@ OPENCLAW_CONFIG: Path = Path(
 
 # ── LLM config ────────────────────────────────────────────────────────────────
 NIMA_LLM_PROVIDER: str = os.environ.get("NIMA_LLM_PROVIDER", "")
-NIMA_LLM_API_KEY: str = os.environ.get("NIMA_LLM_API_KEY", os.environ.get("NIMA_LLM_KEY", ""))
-NIMA_LLM_BASE_URL: str = os.environ.get("NIMA_LLM_BASE_URL", os.environ.get("NIMA_LLM_BASE", ""))
+NIMA_LLM_API_KEY: str = os.environ.get(
+    "NIMA_LLM_API_KEY", os.environ.get("NIMA_LLM_KEY", "")
+)
+NIMA_LLM_BASE_URL: str = os.environ.get(
+    "NIMA_LLM_BASE_URL", os.environ.get("NIMA_LLM_BASE", "")
+)
 NIMA_LLM_MODEL: str = os.environ.get("NIMA_LLM_MODEL", "qwen3.5:cloud")
 NIMA_DISTILL_MODEL: str = os.environ.get("NIMA_DISTILL_MODEL", "claude-haiku-4-5")
 NIMA_BOT_NAME: str = os.environ.get("NIMA_BOT_NAME", "bot")
@@ -99,7 +110,9 @@ NIMA_LLM_KEY: str = NIMA_LLM_API_KEY
 # ── API keys ──────────────────────────────────────────────────────────────────
 OPENAI_API_KEY: str = os.environ.get("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
-ANTHROPIC_BASE_URL: str = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+ANTHROPIC_BASE_URL: str = os.environ.get(
+    "ANTHROPIC_BASE_URL", "https://api.anthropic.com"
+)
 OPENAI_BASE_URL: str = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
 VOYAGE_API_KEY: str = os.environ.get("VOYAGE_API_KEY", "")
 NIMA_HMAC_KEY: str = os.environ.get("NIMA_HMAC_KEY", "")
@@ -125,7 +138,10 @@ NIMA_DREAM_MAX_MEMORIES: int = _get_env_int("NIMA_DREAM_MAX_MEMORIES", 500)
 
 # ── Memory pruner ─────────────────────────────────────────────────────────────
 NIMA_CAPTURE_CLI: str = os.environ.get("NIMA_CAPTURE_CLI", "")
-NIMA_TRACKED_FILES: str = os.environ.get("NIMA_TRACKED_FILES", "MEMORY.md,LILU_STATUS.md")
+NIMA_TRACKED_FILES: str = os.environ.get(
+    "NIMA_TRACKED_FILES", "MEMORY.md,LILU_STATUS.md"
+)
+
 
 # ── Storage backend ───────────────────────────────────────────────────────────
 # Canonical var: NIMA_DB_BACKEND (values: "sqlite" | "ladybug")
@@ -146,6 +162,7 @@ def _resolve_db_backend() -> str:
         return "ladybug"
     return "sqlite"
 
+
 NIMA_DB_BACKEND: str = _resolve_db_backend()
 NIMA_USE_LADYBUG: bool = NIMA_DB_BACKEND == "ladybug"
 
@@ -155,4 +172,3 @@ NIMA_LADYBUG_DB: Path = Path(
         os.environ.get("NIMA_LADYBUG_DB", str(NIMA_HOME / "memory" / "ladybug.lbug"))
     )
 )
-

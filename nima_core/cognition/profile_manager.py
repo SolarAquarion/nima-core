@@ -47,6 +47,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from nima_core.config import get_db_path
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -146,6 +148,7 @@ Return the merged list as JSON:
 # Profile dataclass
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class UserProfile:
     user_id: str
@@ -153,7 +156,9 @@ class UserProfile:
     facts: List[Dict[str, Any]] = field(default_factory=list)
     preferences: Dict[str, Any] = field(default_factory=dict)
     relationship_graph: Dict[str, str] = field(default_factory=dict)
-    updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -173,16 +178,22 @@ class UserProfile:
         lines = [f"## User Profile: {self.user_id}"]
 
         if self.facts:
-            top_facts = sorted(self.facts, key=lambda f: f.get("confidence", 0), reverse=True)
+            top_facts = sorted(
+                self.facts, key=lambda f: f.get("confidence", 0), reverse=True
+            )
             for fact in top_facts[:max_facts]:
                 lines.append(f"- {fact['fact']}")
 
         if self.preferences:
-            prefs = ", ".join(f"{k}: {v}" for k, v in list(self.preferences.items())[:3])
+            prefs = ", ".join(
+                f"{k}: {v}" for k, v in list(self.preferences.items())[:3]
+            )
             lines.append(f"Preferences: {prefs}")
 
         if self.relationship_graph:
-            rels = ", ".join(f"{k} ({v})" for k, v in list(self.relationship_graph.items())[:3])
+            rels = ", ".join(
+                f"{k} ({v})" for k, v in list(self.relationship_graph.items())[:3]
+            )
             lines.append(f"Relationships: {rels}")
 
         return "\n".join(lines)
@@ -213,16 +224,16 @@ class ProfileManager:
         api_key: Optional[str] = None,
         model: str = "claude-haiku-4-5-20251001",
     ) -> None:
-        self._db_path = db_path or str(
-            Path.home() / ".nima" / "memory" / "profiles.sqlite"
-        )
+        self._db_path = db_path or str(Path(get_db_path()).parent / "profiles.sqlite")
         self._model = model
         self._api_key = api_key or self._resolve_api_key()
         self._available = bool(self._api_key)
         self._ensure_db()
 
         if not self._available:
-            logger.warning("[profile_mgr] No Anthropic API key — profile extraction disabled")
+            logger.warning(
+                "[profile_mgr] No Anthropic API key — profile extraction disabled"
+            )
 
     # ------------------------------------------------------------------
     # Public API
@@ -309,7 +320,9 @@ class ProfileManager:
 
         existing = self.load(user_id)
         if existing.facts:
-            logger.info("[profile_mgr] Profile already seeded for %s — skipping", user_id)
+            logger.info(
+                "[profile_mgr] Profile already seeded for %s — skipping", user_id
+            )
             return False
 
         try:
@@ -317,12 +330,24 @@ class ProfileManager:
             facts = _parse_user_md(content)
             now = datetime.now(timezone.utc).isoformat()
             profile_data = {
-                "facts": [{"fact": f, "confidence": 0.9, "first_seen": now, "last_confirmed": now} for f in facts],
+                "facts": [
+                    {
+                        "fact": f,
+                        "confidence": 0.9,
+                        "first_seen": now,
+                        "last_confirmed": now,
+                    }
+                    for f in facts
+                ],
                 "preferences": {},
                 "relationship_graph": {},
             }
             self._save_profile(user_id, profile_data, version=1)
-            logger.info("[profile_mgr] Seeded profile for %s with %d facts from USER.md", user_id, len(facts))
+            logger.info(
+                "[profile_mgr] Seeded profile for %s with %d facts from USER.md",
+                user_id,
+                len(facts),
+            )
             return True
         except Exception as exc:
             logger.warning("[profile_mgr] seed_from_user_md failed: %s", exc)
@@ -347,12 +372,14 @@ class ProfileManager:
         import urllib.request
 
         prompt = _PROFILE_EXTRACT_PROMPT.format(conversation=conversation[:3000])
-        payload = json.dumps({
-            "model": self._model,
-            "max_tokens": 600,
-            "system": _PROFILE_SYSTEM,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode()
+        payload = json.dumps(
+            {
+                "model": self._model,
+                "max_tokens": 600,
+                "system": _PROFILE_SYSTEM,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+        ).encode()
 
         req = urllib.request.Request(
             "https://api.anthropic.com/v1/messages",
@@ -399,18 +426,24 @@ class ProfileManager:
                 for ef in existing.facts:
                     if ef["fact"].lower() == fact_text.lower():
                         ef["last_confirmed"] = today
-                        ef["confidence"] = max(ef.get("confidence", 0.6), f.get("confidence", 0.6))
+                        ef["confidence"] = max(
+                            ef.get("confidence", 0.6), f.get("confidence", 0.6)
+                        )
                         if memory_ids:
                             existing_ids = ef.get("source_memory_ids", [])
-                            ef["source_memory_ids"] = list(set(existing_ids + memory_ids))
+                            ef["source_memory_ids"] = list(
+                                set(existing_ids + memory_ids)
+                            )
             else:
-                new_facts.append({
-                    "fact": fact_text,
-                    "confidence": f.get("confidence", 0.6),
-                    "first_seen": today,
-                    "last_confirmed": today,
-                    "source_memory_ids": memory_ids,
-                })
+                new_facts.append(
+                    {
+                        "fact": fact_text,
+                        "confidence": f.get("confidence", 0.6),
+                        "first_seen": today,
+                        "last_confirmed": today,
+                        "source_memory_ids": memory_ids,
+                    }
+                )
 
         all_facts = existing.facts + new_facts
 
@@ -432,7 +465,9 @@ class ProfileManager:
 
         return self._save_profile(user_id, profile_data, version=existing.version + 1)
 
-    def _save_profile(self, user_id: str, profile_data: Dict[str, Any], version: int = 1) -> bool:
+    def _save_profile(
+        self, user_id: str, profile_data: Dict[str, Any], version: int = 1
+    ) -> bool:
         """Upsert profile to DB."""
         try:
             now = datetime.now(timezone.utc).isoformat()
@@ -463,7 +498,9 @@ class ProfileManager:
         try:
             result = subprocess.run(
                 ["doppler", "secrets", "get", "ANTHROPIC_API_KEY", "--plain"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True,
+                text=True,
+                timeout=5,
             )
             if result.returncode == 0:
                 return result.stdout.strip()
@@ -476,13 +513,34 @@ class ProfileManager:
 # Helpers
 # ---------------------------------------------------------------------------
 
-_PROFILE_SIGNAL_WORDS = frozenset({
-    "david", "melissa", "phil", "nova", "lilu",
-    "prefer", "prefers", "always", "never", "usually",
-    "my ", "i am", "i'm", "i have", "i work", "i use",
-    "wife", "husband", "child", "family",
-    "project", "years", "old", "birthday",
-})
+_PROFILE_SIGNAL_WORDS = frozenset(
+    {
+        "david",
+        "melissa",
+        "phil",
+        "nova",
+        "lilu",
+        "prefer",
+        "prefers",
+        "always",
+        "never",
+        "usually",
+        "my ",
+        "i am",
+        "i'm",
+        "i have",
+        "i work",
+        "i use",
+        "wife",
+        "husband",
+        "child",
+        "family",
+        "project",
+        "years",
+        "old",
+        "birthday",
+    }
+)
 
 
 def _has_profile_signals(text: str) -> bool:
@@ -499,7 +557,9 @@ def _format_conversation(messages: List[Dict[str, Any]]) -> str:
         content = m.get("content", "")
         if isinstance(content, list):
             content = " ".join(
-                b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+                b.get("text", "")
+                for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
             )
         lines.append(f"{role.upper()}: {str(content)[:500]}")
     return "\n".join(lines)
