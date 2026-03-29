@@ -283,19 +283,19 @@ class MemoryGraph:
                     for eid2 in memory_entity_ids[i + 1 :]:
                         self._add_edge(conn, eid1, eid2, "co_occurrence")
 
-        # DB-7: Run migrations after initialization
-        try:
-            run_all_migrations(self.db_path)
-        except Exception as e:
-            print(f"⚠️ Migration warning: {e}")
-
-        with sqlite3.connect(self.db_path) as conn:
+            # Collect stats before the context manager closes the connection
             stats["entities_created"] = conn.execute(
                 "SELECT COUNT(*) FROM entities"
             ).fetchone()[0]
             stats["edges_created"] = conn.execute(
                 "SELECT COUNT(*) FROM edges"
             ).fetchone()[0]
+
+        # DB-7: Run migrations after graph build
+        try:
+            run_all_migrations(self.db_path)
+        except Exception as e:
+            print(f"⚠️ Migration warning: {e}")
 
         return stats
 
