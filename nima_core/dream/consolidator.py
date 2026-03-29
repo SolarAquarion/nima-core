@@ -38,6 +38,7 @@ import hashlib
 import sqlite3
 import logging
 import threading
+import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter, deque
@@ -88,6 +89,7 @@ MAX_INSIGHTS    = int(os.environ.get("NIMA_MAX_INSIGHTS", 500))
 MAX_PATTERNS    = int(os.environ.get("NIMA_MAX_PATTERNS", 200))
 MAX_DREAM_LOG   = int(os.environ.get("NIMA_MAX_DREAM_LOG", 100))
 DEFAULT_HOURS   = int(os.environ.get("NIMA_DREAM_HOURS", 24))
+DEFAULT_NER_BACKFILL_LIMIT = int(os.environ.get("NIMA_NER_BACKFILL_LIMIT", 50))
 
 
 # ── DreamConsolidator ─────────────────────────────────────────────────────────
@@ -116,6 +118,7 @@ class DreamConsolidator:
         bot_name: str = "bot",
         dry_run: bool = False,
         data_dir: Optional[Union[str, Path]] = None,
+        memory_graph_path: Optional[Union[str, Path]] = None,
     ):
         """
         Initialize the DreamConsolidator.
@@ -130,6 +133,13 @@ class DreamConsolidator:
         self.bot_name = bot_name or os.environ.get("NIMA_BOT_NAME", "bot")
         self.dry_run  = dry_run
         self.data_dir = Path(data_dir or _base_dir()).expanduser()
+        self.memory_graph_path = Path(
+            memory_graph_path
+            or os.environ.get(
+                "NIMA_MEMORY_GRAPH_PATH",
+                self.data_dir / "memory" / "memory_graph.db",
+            )
+        ).expanduser()
 
         # State files
         self._dreams_dir   = self.data_dir / "dreams"
@@ -142,6 +152,7 @@ class DreamConsolidator:
         self.insights:   deque = deque(maxlen=MAX_INSIGHTS)
         self.patterns:   deque = deque(maxlen=MAX_PATTERNS)
         self.dream_log:  deque = deque(maxlen=MAX_DREAM_LOG)
+        self._ner_extractor = None
 
         self._lock = threading.Lock()
         self._load_state()
@@ -338,6 +349,109 @@ class DreamConsolidator:
             logger.warning(f"Darwinian cycle skipped: {e}")
         return stats
 
+    def _build_memory_text_lookup(self, memories: list) -> Dict[int, str]:
+        lookup: Dict[int, str] = {}
+
+        for index, memory in enumerate(memories):
+            text = str(
+                memory.get("text")
+                or memory.get("summary")
+                or memory.get("what")
+                or memory.get("raw_text")
+                or memory.get("context")
+                or ""
+            ).strip()
+            if not text:
+                continue
+
+            lookup.setdefault(index, text)
+
+            memory_id = memory.get("id")
+            if isinstance(memory_id, int):
+                lookup.setdefault(memory_id, text)
+            elif isinstance(memory_id, str) and memory_id.isdigit():
+                lookup.setdefault(int(memory_id), text)
+
+        return lookup
+
+    def _backfill_ner_memories(self, memories: list, verbose: bool) -> Dict[str, int]:
+        stats = {
+            "requested": 0,
+            "processed": 0,
+            "enriched": 0,
+            "skipped": 0,
+            "failed": 0,
+        }
+
+        if self.dry_run or os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1") != "1":
+            return stats
+
+        if not self.memory_graph_path.exists():
+            if verbose:
+                logger.info(
+                    "NER backfill skipped: memory graph not found at %s",
+                    self.memory_graph_path,
+                )
+            return stats
+
+        try:
+            from nima_core.cognition.ner_extractor import NERExtractor
+            from nima_core.cognition.ontology import NIMA_ONTOLOGY
+            from nima_core.llm_adapter import NIMALLMAdapter
+            from nima_core.storage.memory_graph import MemoryGraph
+
+            graph = MemoryGraph(db_path=str(self.memory_graph_path))
+            pending = graph.get_unenriched_memories(limit=DEFAULT_NER_BACKFILL_LIMIT)
+            stats["requested"] = len(pending)
+            if not pending:
+                return stats
+
+            memory_lookup = self._build_memory_text_lookup(memories)
+            if self._ner_extractor is None:
+                self._ner_extractor = NERExtractor(llm_client=NIMALLMAdapter())
+
+            for memory_idx in pending:
+                text = memory_lookup.get(memory_idx, "").strip()
+                if not text:
+                    stats["skipped"] += 1
+                    continue
+
+                started = time.perf_counter()
+                try:
+                    result = self._ner_extractor.extract(text, NIMA_ONTOLOGY)
+                    latency_ms = int((time.perf_counter() - started) * 1000)
+                    graph._log_ner_extraction(
+                        memory_idx,
+                        text,
+                        result,
+                        latency_ms=latency_ms,
+                    )
+                    graph.apply_ner_enrichment(memory_idx, result)
+                    stats["processed"] += 1
+                    if result.get("entities") or result.get("relations"):
+                        stats["enriched"] += 1
+                except Exception as exc:
+                    stats["failed"] += 1
+                    logger.warning(
+                        "Dream NER backfill failed for memory %s: %s",
+                        memory_idx,
+                        exc,
+                    )
+
+            if verbose and stats["requested"]:
+                logger.info(
+                    "NER backfill: requested=%d processed=%d enriched=%d skipped=%d failed=%d",
+                    stats["requested"],
+                    stats["processed"],
+                    stats["enriched"],
+                    stats["skipped"],
+                    stats["failed"],
+                )
+        except Exception as exc:
+            logger.warning("NER backfill unavailable: %s", exc)
+
+        return stats
+
     # ── Main run ──────────────────────────────────────────────────────────────
 
     def _load_memories_from_conn(self, conn, hours: int, verbose: bool) -> list:
@@ -498,6 +612,9 @@ class DreamConsolidator:
             # 3–4. Pattern detection + insight generation
             new_patterns, new_insights = self._detect_patterns_and_insights(memories, verbose)
 
+            # 4b. Backfill pending NER enrichments in the graph database
+            ner_backfill = self._backfill_ner_memories(memories, verbose)
+
             # 5. Top domains / dominant emotion
             top_domains = self._compute_top_domains(memories)
             dominant_emotion = self._compute_dominant_emotion(memories)
@@ -531,7 +648,7 @@ class DreamConsolidator:
             return self._build_run_result(
                 session_id, memories, new_patterns, new_insights,
                 top_domains, dominant_emotion, narrative, darwin_stats, summary,
-            )
+            ) | {"ner_backfill": ner_backfill}
         finally:
             conn.close()
 
