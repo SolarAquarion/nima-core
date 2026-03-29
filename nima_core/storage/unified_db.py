@@ -36,6 +36,13 @@ _ALLOWED_TABLES = frozenset(
 
 
 def _validate_table_name(table: str) -> str:
+    """Validate that *table* is in the ``_ALLOWED_TABLES`` whitelist.
+
+    Call this before any code path that accepts an externally-supplied table
+    name to prevent SQL injection.  Currently all schema operations in this
+    module use hard-coded table names, but this helper is retained for callers
+    (e.g. dynamic query builders) that may accept user/plugin-supplied names.
+    """
     if table not in _ALLOWED_TABLES:
         raise ValueError(f"Disallowed table name: {table}")
     return table
