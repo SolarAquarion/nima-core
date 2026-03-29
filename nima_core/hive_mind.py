@@ -770,9 +770,15 @@ def capture_agent_result(
     model_used: str,
     db_path: Optional[str] = None,
 ) -> bool:
+    """Persist an agent result summary into NIMA memory.
+
+    Note: ``model_used`` is accepted for API compatibility but intentionally
+    not stored — model provenance is considered internal metadata and is not
+    persisted to the shared hive memory store.
+    """
     import time
 
-    _ = model_used
+    _ = model_used  # intentionally not stored — see docstring
     sqlite_db_path = db_path or get_db_path()
     if str(sqlite_db_path).endswith(".lbug"):
         sqlite_db_path = get_db_path()
@@ -863,7 +869,8 @@ def get_swarm_status(db_path: Optional[str] = None, hours: int = 24) -> dict:
             "agent_labels": agents,
             "recent_activity": results[:10],
         }
-    except Exception:
+    except Exception as e:
+        logger.error(f"Failed to get swarm status from SQLite: {e}")
         return {"count": 0, "agent_labels": [], "recent_activity": []}
 
 

@@ -181,6 +181,7 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
                     datetime.now() - timedelta(days=min_age_days)
                 ).timestamp() * 1000
                 suppressed = get_suppressed_ids()
+                layer_placeholders = ",".join("?" * len(layers))
                 rows = sqlite_conn.execute(
                     """
                     SELECT id, text, timestamp, layer,
@@ -190,10 +191,11 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
                     FROM memory_nodes
                     WHERE COALESCE(is_ghost, 0) = 0
                       AND timestamp < ?
+                      AND layer IN ({})
                     ORDER BY importance ASC
                     LIMIT 2000
-                    """,
-                    (cutoff_ms,),
+                    """.format(layer_placeholders),
+                    (cutoff_ms, *layers),
                 ).fetchall()
 
             candidates = []
@@ -213,7 +215,8 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
                     }
                 )
             return sorted(candidates, key=lambda x: x["timestamp"])
-        except Exception:
+        except Exception as e:
+            print(f"Warning: SQLite fallback for get_candidates failed: {e}")
             return []
 
     cutoff_ms = (datetime.now() - timedelta(days=min_age_days)).timestamp() * 1000
