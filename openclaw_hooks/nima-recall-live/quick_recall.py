@@ -17,12 +17,7 @@ import sys
 import os
 import time
 
-# NOTE: This sys.path manipulation is intentional for the OpenClaw hook runtime.
-# quick_recall.py is invoked as a standalone script by OpenClaw's hook runner
-# (not as part of an installed package), so the nima-recall-live directory must
-# be on sys.path for sibling imports (e.g. ladybug_recall) to resolve.
-# To eliminate this, install nima-core in editable mode (`pip install -e .`)
-# in the active virtual environment, then remove this block.
+# Add nima-core to path
 sys.path.insert(
     0,
     os.path.expanduser(
