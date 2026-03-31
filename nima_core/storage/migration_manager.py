@@ -489,20 +489,11 @@ def get_default_migrations() -> List[Migration]:
 
     migrations.append(
         Migration(
-            version=4,
+            version=8,
             name="ner_extractor_schema",
             description="Add NER entity attributes, extraction metadata, and relation audit fields",
             sql="""
             PRAGMA foreign_keys = ON;
-
-            ALTER TABLE entities ADD COLUMN attributes_json TEXT DEFAULT NULL;
-            ALTER TABLE entities ADD COLUMN extraction_method TEXT DEFAULT 'keyword';
-
-            ALTER TABLE edges ADD COLUMN ner_source BOOLEAN DEFAULT 0;
-            ALTER TABLE edges ADD COLUMN fact TEXT DEFAULT NULL;
-            ALTER TABLE edges ADD COLUMN directed BOOLEAN DEFAULT 0;
-
-            ALTER TABLE memory_entities ADD COLUMN enriched_at TEXT DEFAULT NULL;
 
             CREATE TABLE IF NOT EXISTS ner_extraction_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -512,7 +503,12 @@ def get_default_migrations() -> List[Migration]:
                 relations_found INTEGER DEFAULT 0,
                 model_used TEXT,
                 latency_ms INTEGER,
-                timestamp TEXT NOT NULL
+                timestamp TEXT NOT NULL,
+                attempted_at TEXT,
+                status TEXT,
+                error TEXT,
+                entities_added INTEGER,
+                relations_added INTEGER
             );
 
             CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp
@@ -520,9 +516,6 @@ def get_default_migrations() -> List[Migration]:
 
             CREATE INDEX IF NOT EXISTS idx_ner_log_memory_idx
             ON ner_extraction_log(memory_idx);
-
-            CREATE INDEX IF NOT EXISTS idx_edges_ner_source
-            ON edges(ner_source);
         """,
         )
     )

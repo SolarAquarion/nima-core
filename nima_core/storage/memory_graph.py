@@ -292,8 +292,8 @@ class MemoryGraph:
 
         now = timestamp or _now_iso()
         row = conn.execute(
-            "SELECT id FROM entities WHERE name = ? ORDER BY id LIMIT 1",
-            (name_lower,),
+            "SELECT id FROM entities WHERE name = ? AND type = ? ORDER BY id LIMIT 1",
+            (name_lower, entity_type),
         ).fetchone()
         if row:
             conn.execute(
@@ -303,13 +303,14 @@ class MemoryGraph:
                     last_seen = ?,
                     attributes_json = COALESCE(?, attributes_json),
                     extraction_method = COALESCE(?, extraction_method)
-                WHERE id = ?
+                WHERE id = ? AND type = ?
                 """,
                 (
                     now,
                     json.dumps(attributes) if attributes else None,
                     extraction_method,
                     row[0],
+                    entity_type,
                 ),
             )
             return int(row[0])
@@ -518,7 +519,6 @@ class MemoryGraph:
                 DELETE FROM memory_entities;
                 DELETE FROM edges;
                 DELETE FROM entities;
-                DELETE FROM ner_extraction_log;
                 """
             )
 
