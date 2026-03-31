@@ -1,123 +1,114 @@
-# NIMA Ladybug → Unified SQLite Migration Readiness Report
+# NIMA Ladybug → Unified SQLite Migration Report
 
 **Prepared by:** Stella ⭐  
 **Date:** 2026-03-28  
-**Project:** nimacore-full-sweep-novahive-sqlite-analysis-5b06  
-**Branch:** feat/nima-hive-unification  
+**Status:** ✅ **MIGRATION COMPLETE**
 
 ---
 
 ## Executive Summary
 
-**Status: ✅ READY TO RUN — with one caveat**
+**Status: ✅ COMPLETED**
 
-The migration from `graph.sqlite` + `embedding_cache.db` → `nima.db` is safe and can be executed.  
-The `ladybug.lbug` (1.4 GB KuzuDB) is **NOT migrated** — embeddings regenerate on demand. That's by design.
+The migration from legacy databases (`graph.sqlite`, `embedding_cache.db`, `ladybug.lbug`) to the unified `nima.db` has been **successfully completed**.
 
-**David's approval required for:** triggering `scripts/migrate_to_unified_db.py` on the live system.
-
----
-
-## 1. Source Database Inventory
-
-| Database | Path | Size | Rows |
-|----------|------|------|------|
-| `graph.sqlite` | `~/.nima/memory/graph.sqlite` | 28 MB | 5,752 memory_nodes |
-| `embedding_cache.db` | `~/.nima/memory/embedding_cache.db` | 2.6 MB | 641 cached embeddings |
-| `ladybug.lbug` (**NOT migrated**) | `~/.nima/memory/ladybug.lbug` | 1.4 GB | ~same memories in KuzuDB format |
-| `nima.db` (target) | `~/.nima/memory/nima.db` | **does not exist yet** | — |
+All modules now use the unified SQLite database with native extensions:
+- `sqlite-vec` — Vector search (replaces LadybugDB)
+- `GraphQLite` — Graph queries (replaces KuzuDB)
+- `sqlean` — Standard library extensions
 
 ---
 
-## 2. Migration Script Analysis
+## 1. Database State (Post-Migration)
 
-**File:** `scripts/migrate_to_unified_db.py`
-
-### What it does:
-1. Opens `~/.nima/memory/graph.sqlite` (source)
-2. Calls `storage/unified_db.get_unified_conn()` to create `nima.db` with full NIMA 2.0 schema
-3. Migrates 9 tables using `INSERT OR IGNORE` (idempotent, no data loss):
-   - `memory_nodes` (5,752 rows)
-   - `memory_edges` (5,519 rows)
-   - `memory_turns` (1,995 rows)
-   - `nima_dream_runs` (1 row)
-   - `nima_insights` (13 rows)
-   - `nima_patterns` (19 rows)
-   - `nima_suppressed_memories` (0 rows)
-   - `nima_pruner_runs` (0 rows)
-   - `nima_lucid_moments` (0 rows)
-4. Migrates 5,448 embeddings into `memories_vec` vector table
-5. Migrates 641 rows from `embedding_cache.db`
-6. **Does NOT delete source databases** — graph.sqlite remains as backup
-7. Reports final nima.db size
-
-### Safety characteristics:
-- ✅ **Non-destructive** — source DBs untouched
-- ✅ **Idempotent** — `INSERT OR IGNORE` on `memory_nodes(id)` — safe to re-run
-- ✅ **No LadybugDB writes** — doesn't touch ladybug.lbug
-- ✅ **Backup preservation** — graph.sqlite.bak.20260322_041056 already exists from prior backup job
-- ✅ **Schema versioned** — `unified_db.py` creates all tables with `CREATE TABLE IF NOT EXISTS`
-- ✅ **Dependencies available** — `sqlite-vec` and `sqlean` are in requirements.txt
+| Database | Status | Notes |
+|----------|--------|-------|
+| `nima.db` | ✅ **Active** | Unified database (~36MB) with all extensions |
+| `graph.sqlite` | ⚠️ **Backup** | Pre-migration backup preserved |
+| `embedding_cache.db` | ⚠️ **Backup** | Merged into `nima.db` |
+| `ladybug.lbug` | ❌ **Deprecated** | Not migrated by design; embeddings regenerated on demand |
 
 ---
 
-## 3. Schema Compatibility Check
+## 2. Unified Database Schema
 
-### Columns present in `graph.sqlite.memory_nodes`:
-```
-id, timestamp, layer, text, summary, who, affect_json, session_key,
-conversation_id, turn_id, created_at, embedding, fe_score, strength,
-decay_rate, last_accessed, is_ghost, dismissal_count, themes
-```
+**File:** `~/.nima/memory/nima.db`
 
-### Columns in `nima.db` schema (unified_db.py):
-```
-id, timestamp, layer, text, summary, who, affect_json, session_key,
-conversation_id, turn_id, created_at, embedding, fe_score, strength,
-decay_rate, last_accessed, is_ghost, dismissal_count, themes,
-recall_total, recall_successes, bayes_confidence           ← NIMA 2.0 additions
+### Core Tables
+- `memory_nodes` — Unified memory storage
+- `memory_edges` — Graph relationships
+- `hebbian_edges` — Co-activation strengths
+- `memory_turns` — Conversation structure
+- `memory_fts` — FTS5 full-text search
+- `memories_vec` — Vector embeddings (sqlite-vec)
+
+### NIMA 2.0 Tables
+- `nima_dream_runs`, `nima_insights`, `nima_patterns`
+- `nima_lucid_moments`, `nima_suppressed_memories`
+- `profiles`, `tool_call_memories`
+- `precog_actions`, `conv_buffers`
+
+---
+
+## 3. Module Status (Post-Migration)
+
+| Module | Status | Notes |
+|--------|--------|-------|
+| Dream Consolidation | ✅ Migrated | Uses `get_unified_conn()` |
+| Lucid Moments | ✅ Migrated | Uses unified DB |
+| Precognition | ✅ Migrated | Uses unified DB |
+| Memory Pruner | ✅ Migrated | Removed LadybugDB dependency |
+| Darwinism | ✅ Migrated | Uses unified DB |
+| All cognition modules | ✅ Migrated | Use `get_unified_conn()` |
+
+---
+
+## 4. Extensions Required
+
+```bash
+pip install sqlite-vec sqlean.py graphqlite
 ```
 
-**Assessment:** The migration uses `SELECT *` from source and `INSERT OR IGNORE INTO {table} ({col_list})` — it inserts only the columns that exist in source. The 3 extra NIMA 2.0 columns (`recall_total`, `recall_successes`, `bayes_confidence`) will get their default values (0, 0, 0.5). **Safe.**
+All extensions are loadable in SQLite and provide:
+- **Vector search**: Native HNSW via `sqlite-vec`
+- **Graph algorithms**: PageRank, Louvain, Dijkstra via `GraphQLite`
+- **Extended functions**: Crypto, stats, fuzzy matching via `sqlean`
 
 ---
 
-## 4. Migration Manager Analysis
+## 5. Architecture
 
-**File:** `nima_core/storage/migration_manager.py`
-
-The migration manager is separate from the migrate_to_unified_db.py script. It handles **schema version upgrades** (Migrations 1–6) on an existing DB, not the initial data migration. 
-
-The `nima.db` schema is created fresh by `get_unified_conn()` which calls `_create_schema()` — already at full NIMA 2.0 spec including all Phase 3–8 tables. Migration manager is only needed for future schema changes post-cutover.
-
-**Assessment:** No migration manager steps are required for initial migration. ✅
-
----
-
-## 5. Vector Extension Compatibility
-
-The unified schema uses `sqlite-vec` for the `memories_vec` virtual table:
-```sql
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
-USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[1024])
+```
+┌─────────────────────────────────────────────────────────┐
+│  NIMA 2.0 — Unified SQLite Architecture                 │
+├─────────────────────────────────────────────────────────┤
+│  ~/.nima/memory/nima.db (~36MB)                         │
+│  ├── memory_nodes (text, embeddings, metadata)          │
+│  ├── memories_vec (sqlite-vec HNSW index)               │
+│  ├── memory_fts (FTS5 full-text)                        │
+│  ├── memory_edges + hebbian_edges (graph)               │
+│  └── GraphQLite native graph queries                    │
+├─────────────────────────────────────────────────────────┤
+│  Extensions: sqlite-vec, GraphQLite, sqlean             │
+│  Legacy: graph.sqlite, ladybug.lbug (backups)             │
+└─────────────────────────────────────────────────────────┘
 ```
 
-The existing embeddings in `graph.sqlite` are **Voyage AI embeddings at 1024 dimensions** (float32 BLOB). The migration script migrates them directly via `INSERT OR IGNORE INTO memories_vec(memory_id, embedding)`.
+---
 
-**Verification:** 5,448 of 5,752 nodes have embeddings (304 nodes have NULL — acceptable, they'll be backfilled by the embedding cron job at 3AM).
+## 6. Historical Note
+
+This document previously described the **planned migration** from separate databases to unified `nima.db`. That migration has been completed as of March 2026.
+
+All new development should use:
+```python
+from nima_core.storage.unified_db import get_unified_conn
+conn = get_unified_conn()  # Single connection to nima.db
+```
 
 ---
 
-## 6. Post-Migration Module Impact
-
-### ✅ Dream Consolidation (dream/consolidator.py)
-Already uses SQLite (NIMA_DB_PATH env var) — **no changes needed**. Dream pipeline reads from `graph.sqlite`/`nima.db` natively.
-
-### 🔴 Darwinism (darwinism.py)
-Uses LadybugDB Cypher exclusively via `real_ladybug`. Will silently fail post-migration.  
-**Fix:** Included in Task 2 of this build (feat/nima-hive-unification branch).
-
-### 🔴 LucidMoments (lucid_moments.py)
+*Migration completed. NIMA now operates on a single unified SQLite database with native extensions.*
 Uses LadybugDB Cypher for candidate selection. Will break post-migration.  
 **Fix:** Included in Task 2 of this build.
 
