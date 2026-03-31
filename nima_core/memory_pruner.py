@@ -14,19 +14,23 @@ Environment Variables:
 - NIMA_DATA_DIR: Base data directory (default: ~/.nima/memory)
 - NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config (optional, falls back to extractive)
 """
+
 import os
 import json
+import sqlite3
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
 # ── Configuration via Environment ───────────────────────────────────────────────
 
-from nima_core.config import NIMA_DATA_DIR, NIMA_DB_PATH as _cfg_db_path
+from nima_core.config import NIMA_DATA_DIR, NIMA_DB_PATH as _cfg_db_path, get_db_path
+
 DATA_DIR = NIMA_DATA_DIR
 DB_PATH = str(_cfg_db_path)
-REGISTRY_PATH = DATA_DIR / 'suppression_registry.json'
-LOG_PATH = DATA_DIR / 'pruner_log.json'
+REGISTRY_PATH = DATA_DIR / "suppression_registry.json"
+LOG_PATH = DATA_DIR / "pruner_log.json"
 
 # Configurable defaults
 DEFAULT_MIN_AGE_DAYS = 7
@@ -36,6 +40,7 @@ DEFAULT_GAP_HOURS = 4
 
 
 # ── Suppression Registry ───────────────────────────────────────────────────────
+
 
 def load_registry():
     """Load suppression registry (IDs to filter from recall)."""
@@ -53,7 +58,7 @@ def save_registry(registry):
     REGISTRY_PATH.write_text(json.dumps(registry, indent=2))
 
 
-def add_to_registry(memory_ids, reason='low_value', distillate=None, limbo_days=None):
+def add_to_registry(memory_ids, reason="low_value", distillate=None, limbo_days=None):
     """Add IDs to suppression registry with metadata."""
     if limbo_days is None:
         limbo_days = DEFAULT_LIMBO_DAYS
@@ -64,10 +69,10 @@ def add_to_registry(memory_ids, reason='low_value', distillate=None, limbo_days=
 
     for mid in memory_ids:
         registry[str(mid)] = {
-            'suppressed_at': now.isoformat(),
-            'reason': reason,
-            'distillate': distillate,
-            'expires': expires.isoformat()
+            "suppressed_at": now.isoformat(),
+            "reason": reason,
+            "distillate": distillate,
+            "expires": expires.isoformat(),
         }
     save_registry(registry)
     return len(registry)
@@ -97,25 +102,28 @@ def list_suppressed(show_expired=False):
 
     for mid, entry in registry.items():
         try:
-            expires = datetime.fromisoformat(entry.get('expires', now.isoformat()))
+            expires = datetime.fromisoformat(entry.get("expires", now.isoformat()))
         except ValueError:
             expires = now + timedelta(days=DEFAULT_LIMBO_DAYS)
 
         is_expired = now > expires
         if show_expired or not is_expired:
-            results.append({
-                'id': int(mid),
-                'reason': entry.get('reason'),
-                'suppressed_at': entry.get('suppressed_at'),
-                'distillate': entry.get('distillate', '')[:100],
-                'days_remaining': max(0, (expires - now).days),
-                'status': 'limbo' if not is_expired else 'expired'
-            })
+            results.append(
+                {
+                    "id": int(mid),
+                    "reason": entry.get("reason"),
+                    "suppressed_at": entry.get("suppressed_at"),
+                    "distillate": entry.get("distillate", "")[:100],
+                    "days_remaining": max(0, (expires - now).days),
+                    "status": "limbo" if not is_expired else "expired",
+                }
+            )
 
-    return sorted(results, key=lambda x: x['suppressed_at'])
+    return sorted(results, key=lambda x: x["suppressed_at"])
 
 
 # ── DB Access ──────────────────────────────────────────────────────────────────
+
 
 def get_conn():
     """
@@ -125,6 +133,7 @@ def get_conn():
     # Try real_ladybug first (preferred)
     try:
         from real_ladybug import Database, Connection
+
         db = Database(DB_PATH)
         conn = Connection(db)
         try:
@@ -137,7 +146,12 @@ def get_conn():
 
     # Fallback to ladybug
     try:
-        from ladybug import Database, Connection
+        import importlib
+
+        ladybug_module = importlib.import_module("ladybug")
+        Database = ladybug_module.Database
+        Connection = ladybug_module.Connection
+
         db = Database(DB_PATH)
         conn = Connection(db)
         try:
@@ -154,19 +168,62 @@ def get_conn():
 def get_candidates(min_age_days=7, layers=None, db_path=None):
     """Fetch old input/output memories as candidates for pruning."""
     if layers is None:
-        layers = ['input', 'output']
+        layers = ["input", "output"]
 
     try:
         conn = get_conn()
     except Exception as e:
         print(f"Warning: Could not connect to database: {e}")
-        return []
+        sqlite_path = db_path or get_db_path()
+        try:
+            with sqlite3.connect(str(sqlite_path)) as sqlite_conn:
+                cutoff_ms = (
+                    datetime.now() - timedelta(days=min_age_days)
+                ).timestamp() * 1000
+                suppressed = get_suppressed_ids()
+                layer_placeholders = ",".join("?" * len(layers))
+                rows = sqlite_conn.execute(
+                    """
+                    SELECT id, text, timestamp, layer,
+                           COALESCE(fe_score, 0.5) AS importance,
+                           COALESCE(dismissal_count, 0) AS dismissal_count,
+                           COALESCE(themes, '') AS themes
+                    FROM memory_nodes
+                    WHERE COALESCE(is_ghost, 0) = 0
+                      AND timestamp < ?
+                      AND layer IN ({})
+                    ORDER BY importance ASC
+                    LIMIT 2000
+                    """.format(layer_placeholders),
+                    (cutoff_ms, *layers),
+                ).fetchall()
+
+            candidates = []
+            for row in rows:
+                mid = int(row[0])
+                if mid in suppressed:
+                    continue
+                candidates.append(
+                    {
+                        "id": mid,
+                        "text": str(row[1] or ""),
+                        "timestamp": float(row[2] or 0),
+                        "layer": str(row[3] or ""),
+                        "importance": float(row[4] or 0.5),
+                        "dismissal_count": int(row[5] or 0),
+                        "themes": str(row[6] or ""),
+                    }
+                )
+            return sorted(candidates, key=lambda x: x["timestamp"])
+        except Exception as e:
+            print(f"Warning: SQLite fallback for get_candidates failed: {e}")
+            return []
 
     cutoff_ms = (datetime.now() - timedelta(days=min_age_days)).timestamp() * 1000
     suppressed = get_suppressed_ids()
 
     # Whitelist valid layer names to prevent injection
-    VALID_LAYERS = {'input', 'output', 'contemplation', 'insight', 'dream'}
+    VALID_LAYERS = {"input", "output", "contemplation", "insight", "dream"}
 
     all_candidates = []
     for layer in layers:
@@ -174,35 +231,46 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
             print("  Warning: Skipping invalid layer name: {l}".format(l=layer))
             continue
         try:
-            df = conn.execute('''
+            df = cast(
+                Any,
+                conn.execute(
+                    """
                 MATCH (n:MemoryNode)
                 WHERE n.is_ghost = false AND n.layer = "{layer}"
                 RETURN n.id, n.text, n.timestamp, n.dismissal_count, n.layer, n.themes
                 LIMIT 2000
-            '''.format(layer=layer)).get_as_df()
+            """.format(layer=layer)
+                ),
+            ).get_as_df()
 
             for _, row in df.iterrows():
-                mid = int(row['n.id'])
+                row_any = cast(Any, row)
+                mid = int(row_any["n.id"])
                 if mid in suppressed:
                     continue
-                ts = float(row.get('n.timestamp', 0) or 0)
+                ts = float(row_any.get("n.timestamp", 0) or 0)
                 if ts < cutoff_ms:
-                    all_candidates.append({
-                        'id': mid,
-                        'text': str(row['n.text'] or ''),
-                        'timestamp': ts,
-                        'layer': str(row['n.layer'] or ''),
-                        'dismissal_count': int(row.get('n.dismissal_count', 0) or 0),
-                        'themes': str(row.get('n.themes', '') or ''),
-                    })
+                    all_candidates.append(
+                        {
+                            "id": mid,
+                            "text": str(row_any["n.text"] or ""),
+                            "timestamp": ts,
+                            "layer": str(row_any["n.layer"] or ""),
+                            "dismissal_count": int(
+                                row_any.get("n.dismissal_count", 0) or 0
+                            ),
+                            "themes": str(row_any.get("n.themes", "") or ""),
+                        }
+                    )
         except Exception as e:
             print(f"Warning: Query failed for layer {layer}: {e}")
             continue
 
-    return sorted(all_candidates, key=lambda x: x['timestamp'])
+    return sorted(all_candidates, key=lambda x: x["timestamp"])
 
 
 # ── Session Grouping ───────────────────────────────────────────────────────────
+
 
 def group_by_session(memories, gap_hours=4):
     """Group memories into conversation sessions by timestamp proximity."""
@@ -213,7 +281,7 @@ def group_by_session(memories, gap_hours=4):
     current = [memories[0]]
 
     for mem in memories[1:]:
-        gap = (mem['timestamp'] - current[-1]['timestamp']) / 3600000
+        gap = (mem["timestamp"] - current[-1]["timestamp"]) / 3600000
         if gap < gap_hours:
             current.append(mem)
         else:
@@ -228,6 +296,7 @@ def group_by_session(memories, gap_hours=4):
 
 # ── Semantic Distillation ──────────────────────────────────────────────────────
 
+
 def distill_session_llm(session, dry_run=False):
     """
     Distill a session to a semantic gist via Claude Haiku.
@@ -237,13 +306,15 @@ def distill_session_llm(session, dry_run=False):
         return None
 
     transcript = []
-    for m in sorted(session, key=lambda x: x['timestamp'])[:20]:
-        text = m['text'].replace('\n', ' ')[:250]
-        prefix = '→ Agent:' if m['layer'] == 'output' else 'User:'
+    for m in sorted(session, key=lambda x: x["timestamp"])[:20]:
+        text = m["text"].replace("\n", " ")[:250]
+        prefix = "→ Agent:" if m["layer"] == "output" else "User:"
         transcript.append("{prefix} {text}".format(prefix=prefix, text=text))
 
-    date_str = datetime.fromtimestamp(session[0]['timestamp'] / 1000).strftime('%B %d, %Y')
-    full_text = '\n'.join(transcript)
+    date_str = datetime.fromtimestamp(session[0]["timestamp"] / 1000).strftime(
+        "%B %d, %Y"
+    )
+    full_text = "\n".join(transcript)
 
     if dry_run:
         return "[DRY RUN session from {date_str}, {len} turns]".format(
@@ -262,12 +333,16 @@ Summary:""".format(date_str=date_str, full_text=full_text)
 
     # Try LLM distillation via unified client
     try:
-        from nima_core.llm_client import llm_complete, extractive_distill as _ext_distill
+        from nima_core.llm_client import (
+            llm_complete,
+            extractive_distill as _ext_distill,
+        )
+
         gist = llm_complete(prompt, max_tokens=200)
         if gist and len(gist) > 15:
             return gist
         print("  Warning: LLM returned empty/short — using extractive fallback")
-        return _ext_distill([m['text'] for m in session], date_str)
+        return _ext_distill([m["text"] for m in session], date_str)
     except ImportError:
         print("  Warning: llm_client not available — using extractive fallback")
         return _extractive_distill(session, date_str)
@@ -278,8 +353,8 @@ Summary:""".format(date_str=date_str, full_text=full_text)
 
 def _extractive_distill(session, date_str):
     """Simple fallback: extract key phrases from session."""
-    texts = [m['text'][:150] for m in session if len(m['text']) > 30]
-    combined = ' '.join(texts[:5])
+    texts = [m["text"][:150] for m in session if len(m["text"]) > 30]
+    combined = " ".join(texts[:5])
     return "Session {date_str} ({count} turns): {text}".format(
         date_str=date_str, count=len(session), text=combined[:200]
     )
@@ -287,13 +362,18 @@ def _extractive_distill(session, date_str):
 
 # ── Capture Distillate ─────────────────────────────────────────────────────────
 
+
 def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
     """
     Store distillate as a contemplation memory.
     Tries nima-core capture CLI first, then generic capture.
     """
-    date_str = datetime.fromtimestamp(session[0]['timestamp'] / 1000).strftime('%Y-%m-%d')
-    memory_text = "[Episodic distillation {date}] {gist}".format(date=date_str, gist=gist)
+    date_str = datetime.fromtimestamp(session[0]["timestamp"] / 1000).strftime(
+        "%Y-%m-%d"
+    )
+    memory_text = "[Episodic distillation {date}] {gist}".format(
+        date=date_str, gist=gist
+    )
 
     if dry_run:
         print("  [DRY RUN] Would capture: {text}...".format(text=memory_text[:100]))
@@ -304,22 +384,32 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
 
     # Method 1: nima-core capture (if available)
     if capture_cli_path:
-        capture_methods.append(('nima-core', [capture_cli_path, 'capture', 'nima', memory_text, '--importance', '0.75']))
+        capture_methods.append(
+            (
+                "nima-core",
+                [
+                    capture_cli_path,
+                    "capture",
+                    "nima",
+                    memory_text,
+                    "--importance",
+                    "0.75",
+                ],
+            )
+        )
 
     # Method 2: generic capture via NIMA_CAPTURE_CLI env var
-    capture_env = os.environ.get('NIMA_CAPTURE_CLI', '')
+    capture_env = os.environ.get("NIMA_CAPTURE_CLI", "")
     if capture_env and Path(capture_env).exists():
-        capture_methods.append(('env', [capture_env, memory_text, '--importance', '0.75']))
+        capture_methods.append(
+            ("env", [capture_env, memory_text, "--importance", "0.75"])
+        )
 
     # Try each method
     for method_name, cmd in capture_methods:
         try:
             result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                cwd=str(DATA_DIR)
+                cmd, capture_output=True, text=True, timeout=30, cwd=str(DATA_DIR)
             )
             if result.returncode == 0:
                 return True
@@ -333,8 +423,15 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
 
 # ── Main Pruner ────────────────────────────────────────────────────────────────
 
-def run_pruner(min_age_days=7, dry_run=True, max_sessions=None, limbo_days=None,
-               db_path=None, capture_cli_path=None):
+
+def run_pruner(
+    min_age_days=7,
+    dry_run=True,
+    max_sessions=None,
+    limbo_days=None,
+    db_path=None,
+    capture_cli_path=None,
+):
     """
     Full pruning run:
 
@@ -350,22 +447,26 @@ def run_pruner(min_age_days=7, dry_run=True, max_sessions=None, limbo_days=None,
         dict with run statistics
     """
     print("\n=== Memory Pruner (nima-core) ===")
-    print("Mode: {mode}".format(mode='DRY RUN' if dry_run else 'LIVE'))
-    print("Config: min_age={min}d, max_sessions={max}, limbo={limbo}d\n".format(
-        min=min_age_days,
-        max=max_sessions if max_sessions else 'unlimited',
-        limbo=limbo_days if limbo_days else DEFAULT_LIMBO_DAYS
-    ))
+    print("Mode: {mode}".format(mode="DRY RUN" if dry_run else "LIVE"))
+    print(
+        "Config: min_age={min}d, max_sessions={max}, limbo={limbo}d\n".format(
+            min=min_age_days,
+            max=max_sessions if max_sessions else "unlimited",
+            limbo=limbo_days if limbo_days else DEFAULT_LIMBO_DAYS,
+        )
+    )
 
     candidates = get_candidates(min_age_days=min_age_days, db_path=db_path)
-    print("Candidates: {count} raw turns (>={min}d old)".format(
-        count=len(candidates), min=min_age_days
-    ))
+    print(
+        "Candidates: {count} raw turns (>={min}d old)".format(
+            count=len(candidates), min=min_age_days
+        )
+    )
     print("Already suppressed: {count}".format(count=len(get_suppressed_ids())))
 
     if not candidates:
         print("Nothing to prune.")
-        return {'pruned': 0, 'sessions': 0, 'distilled': 0}
+        return {"pruned": 0, "sessions": 0, "distilled": 0}
 
     sessions = group_by_session(candidates, gap_hours=DEFAULT_GAP_HOURS)
     if max_sessions:
@@ -376,10 +477,14 @@ def run_pruner(min_age_days=7, dry_run=True, max_sessions=None, limbo_days=None,
     distilled_count = 0
 
     for i, session in enumerate(sessions):
-        date_str = datetime.fromtimestamp(session[0]['timestamp'] / 1000).strftime('%Y-%m-%d')
-        print("Session {idx}/{total}: {turns} turns from {date}".format(
-            idx=i+1, total=len(sessions), turns=len(session), date=date_str
-        ))
+        date_str = datetime.fromtimestamp(session[0]["timestamp"] / 1000).strftime(
+            "%Y-%m-%d"
+        )
+        print(
+            "Session {idx}/{total}: {turns} turns from {date}".format(
+                idx=i + 1, total=len(sessions), turns=len(session), date=date_str
+            )
+        )
 
         # Distill
         gist = distill_session_llm(session, dry_run=dry_run)
@@ -390,15 +495,21 @@ def run_pruner(min_age_days=7, dry_run=True, max_sessions=None, limbo_days=None,
         print("  Gist: {gist}...".format(gist=gist[:100]))
 
         # Capture distillate
-        captured = capture_distillate(gist, session, dry_run=dry_run, capture_cli_path=capture_cli_path)
+        captured = capture_distillate(
+            gist, session, dry_run=dry_run, capture_cli_path=capture_cli_path
+        )
 
         # Suppress in registry
-        ids = [m['id'] for m in session]
+        ids = [m["id"] for m in session]
         if not dry_run and captured:
-            total = add_to_registry(ids, reason='distilled', distillate=gist[:200], limbo_days=limbo_days)
-            print("  OK: Suppressed {count} turns (registry total: {total})".format(
-                count=len(ids), total=total
-            ))
+            total = add_to_registry(
+                ids, reason="distilled", distillate=gist[:200], limbo_days=limbo_days
+            )
+            print(
+                "  OK: Suppressed {count} turns (registry total: {total})".format(
+                    count=len(ids), total=total
+                )
+            )
             suppressed_count += len(ids)
             distilled_count += 1
         elif dry_run:
@@ -407,12 +518,12 @@ def run_pruner(min_age_days=7, dry_run=True, max_sessions=None, limbo_days=None,
             distilled_count += 1
 
     summary = {
-        'run_at': datetime.now().isoformat(),
-        'dry_run': dry_run,
-        'candidates': len(candidates),
-        'sessions_processed': len(sessions),
-        'distilled': distilled_count,
-        'suppressed': suppressed_count,
+        "run_at": datetime.now().isoformat(),
+        "dry_run": dry_run,
+        "candidates": len(candidates),
+        "sessions_processed": len(sessions),
+        "distilled": distilled_count,
+        "suppressed": suppressed_count,
     }
 
     # Log to file
@@ -426,21 +537,30 @@ def run_pruner(min_age_days=7, dry_run=True, max_sessions=None, limbo_days=None,
         history.append(summary)
         LOG_PATH.parent.mkdir(exist_ok=True)
         LOG_PATH.write_text(json.dumps(history[-30:], indent=2))
-        
+
         # Sync ghost marks to LadybugDB
         try:
-            from nima_core.dream_db_sync import sync_pruner_to_ladybug, _get_ladybug_conn
+            from nima_core.dream_db_sync import (
+                sync_pruner_to_ladybug,
+                _get_ladybug_conn,
+            )
+
             lb_conn = _get_ladybug_conn()
             if lb_conn:
                 ghost_result = sync_pruner_to_ladybug(lb_conn)
-                print("  LadybugDB ghost sync: {ghosted} marked".format(
-                    ghosted=ghost_result.get('ghosted', 0)))
+                print(
+                    "  LadybugDB ghost sync: {ghosted} marked".format(
+                        ghosted=ghost_result.get("ghosted", 0)
+                    )
+                )
         except Exception as e:
             print("  LadybugDB ghost sync skipped: {err}".format(err=e))
 
-    print("\nDone: {distilled} sessions distilled, {suppressed} turns suppressed".format(
-        distilled=distilled_count, suppressed=suppressed_count
-    ))
+    print(
+        "\nDone: {distilled} sessions distilled, {suppressed} turns suppressed".format(
+            distilled=distilled_count, suppressed=suppressed_count
+        )
+    )
     return summary
 
 
@@ -451,46 +571,71 @@ def status():
 
     print("\n=== Suppression Registry Status ===")
     print("Total suppressed: {total}".format(total=len(registry)))
-    print("In limbo (restorable): {limbo}".format(
-        limbo=sum(1 for e in entries if e['status'] == 'limbo')
-    ))
+    print(
+        "In limbo (restorable): {limbo}".format(
+            limbo=sum(1 for e in entries if e["status"] == "limbo")
+        )
+    )
 
     if entries:
         print("\nMost recent suppressions:")
         for e in entries[-5:]:
-            print("  ID {mid}: {reason} | {days}d remaining".format(
-                mid=e['id'], reason=e['reason'], days=e['days_remaining']
-            ))
-            if e['distillate']:
-                print("    -> {dist}".format(dist=e['distillate'][:80]))
+            print(
+                "  ID {mid}: {reason} | {days}d remaining".format(
+                    mid=e["id"], reason=e["reason"], days=e["days_remaining"]
+                )
+            )
+            if e["distillate"]:
+                print("    -> {dist}".format(dist=e["distillate"][:80]))
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description='NIMA Core Memory Pruner')
-    parser.add_argument('--min-age', type=int, default=DEFAULT_MIN_AGE_DAYS,
-                        help='Minimum age in days (default: {default})'.format(default=DEFAULT_MIN_AGE_DAYS))
-    parser.add_argument('--live', action='store_true',
-                        help='Actually run (default is dry-run)')
-    parser.add_argument('--max-sessions', type=int, default=DEFAULT_MAX_SESSIONS,
-                        help='Maximum sessions to process (default: unlimited)')
-    parser.add_argument('--limbo-days', type=int, default=DEFAULT_LIMBO_DAYS,
-                        help='Days in limbo before permanent (default: {default})'.format(default=DEFAULT_LIMBO_DAYS))
-    parser.add_argument('--db-path', type=str, default=None,
-                        help='Override database path')
-    parser.add_argument('--status', action='store_true',
-                        help='Show suppression registry status')
-    parser.add_argument('--restore', type=int, metavar='ID',
-                        help='Restore memory ID from suppression')
-    parser.add_argument('--list', action='store_true',
-                        help='List suppressed memories')
-    parser.add_argument('--show-expired', action='store_true',
-                        help='Show expired (permanently suppressed) entries')
-    parser.add_argument('--version', action='store_true',
-                        help='Show version')
+    parser = argparse.ArgumentParser(description="NIMA Core Memory Pruner")
+    parser.add_argument(
+        "--min-age",
+        type=int,
+        default=DEFAULT_MIN_AGE_DAYS,
+        help="Minimum age in days (default: {default})".format(
+            default=DEFAULT_MIN_AGE_DAYS
+        ),
+    )
+    parser.add_argument(
+        "--live", action="store_true", help="Actually run (default is dry-run)"
+    )
+    parser.add_argument(
+        "--max-sessions",
+        type=int,
+        default=DEFAULT_MAX_SESSIONS,
+        help="Maximum sessions to process (default: unlimited)",
+    )
+    parser.add_argument(
+        "--limbo-days",
+        type=int,
+        default=DEFAULT_LIMBO_DAYS,
+        help="Days in limbo before permanent (default: {default})".format(
+            default=DEFAULT_LIMBO_DAYS
+        ),
+    )
+    parser.add_argument(
+        "--db-path", type=str, default=None, help="Override database path"
+    )
+    parser.add_argument(
+        "--status", action="store_true", help="Show suppression registry status"
+    )
+    parser.add_argument(
+        "--restore", type=int, metavar="ID", help="Restore memory ID from suppression"
+    )
+    parser.add_argument("--list", action="store_true", help="List suppressed memories")
+    parser.add_argument(
+        "--show-expired",
+        action="store_true",
+        help="Show expired (permanently suppressed) entries",
+    )
+    parser.add_argument("--version", action="store_true", help="Show version")
 
     args = parser.parse_args()
 
@@ -504,9 +649,11 @@ if __name__ == '__main__':
             print("No suppressed memories.")
         else:
             for e in entries:
-                print("[{status}] ID {mid}: {dist}".format(
-                    status=e['status'], mid=e['id'], dist=e['distillate'][:60]
-                ))
+                print(
+                    "[{status}] ID {mid}: {dist}".format(
+                        status=e["status"], mid=e["id"], dist=e["distillate"][:60]
+                    )
+                )
     elif args.restore:
         if restore_memory(args.restore):
             print("Memory {mid} restored".format(mid=args.restore))
@@ -518,5 +665,5 @@ if __name__ == '__main__':
             dry_run=not args.live,
             max_sessions=args.max_sessions,
             limbo_days=args.limbo_days,
-            db_path=args.db_path
+            db_path=args.db_path,
         )

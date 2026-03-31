@@ -1,9 +1,11 @@
 """Unified SQLite database for NIMA 2.0 — single file, all extensions."""
+
 from __future__ import annotations
 
 import os
 import struct
 from pathlib import Path
+from typing import Any
 
 import sqlite_vec
 import sqlean
@@ -11,18 +13,52 @@ import sqlean.extensions as _sqlean_ext
 
 _NIMA_HOME = Path(os.environ.get("NIMA_HOME", Path.home() / ".nima"))
 _DB_PATH = _NIMA_HOME / "memory" / "nima.db"
+_ALLOWED_TABLES = frozenset(
+    {
+        "memory_nodes",
+        "memory_edges",
+        "memory_turns",
+        "memory_fts",
+        "bayes_scores",
+        "hebbian_edges",
+        "embedding_cache",
+        "nima_dream_runs",
+        "nima_insights",
+        "nima_patterns",
+        "nima_suppressed_memories",
+        "nima_pruner_runs",
+        "nima_lucid_moments",
+        "profiles",
+        "tool_call_memories",
+        "memories_vec",
+    }
+)
+
+
+def _validate_table_name(table: str) -> str:
+    """Validate that *table* is in the ``_ALLOWED_TABLES`` whitelist.
+
+    Call this before any code path that accepts an externally-supplied table
+    name to prevent SQL injection.  Currently all schema operations in this
+    module use hard-coded table names, but this helper is retained for callers
+    (e.g. dynamic query builders) that may accept user/plugin-supplied names.
+    """
+    if table not in _ALLOWED_TABLES:
+        raise ValueError(f"Disallowed table name: {table}")
+    return table
 
 
 def _db_path() -> Path:
     return Path(os.environ.get("NIMA_DB_PATH", str(_DB_PATH)))
 
 
-def get_unified_conn(db_path: str | Path | None = None) -> sqlean.Connection:
+def get_unified_conn(db_path: str | Path | None = None) -> Any:
     """Return a sqlean connection with all NIMA extensions loaded."""
     path = Path(db_path) if db_path else _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     _sqlean_ext.enable_all()
-    conn = sqlean.connect(str(path))
+    connect = getattr(sqlean, "connect")
+    conn = connect(str(path))
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
@@ -30,7 +66,7 @@ def get_unified_conn(db_path: str | Path | None = None) -> sqlean.Connection:
     return conn
 
 
-def _create_schema(conn: sqlean.Connection) -> None:
+def _create_schema(conn: Any) -> None:
     """Create all tables if they don't exist."""
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript("""
@@ -246,13 +282,13 @@ def _create_schema(conn: sqlean.Connection) -> None:
     # memory_id corresponds to memory_nodes(id), enforced by application
     conn.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
-        USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[1024])
+        USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768])
     """)
     conn.commit()
 
 
 def unified_retrieve(
-    conn: sqlean.Connection,
+    conn: Any,
     query_text: str,
     query_vec: list[float] | None,
     limit: int = 7,

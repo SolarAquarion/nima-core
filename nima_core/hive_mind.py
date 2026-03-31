@@ -150,7 +150,9 @@ import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
+
+from nima_core.config import get_db_path
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +161,7 @@ try:
 
     HAS_LADYBUG = True
 except ImportError:
+    lb = None
     HAS_LADYBUG = False
 
 
@@ -406,7 +409,7 @@ class HiveMind:
         )
 
         # Try LadybugDB first
-        if HAS_LADYBUG:
+        if HAS_LADYBUG and lb is not None:
             try:
                 db = lb.Database(self.db_path)
                 conn = lb.Connection(db)
@@ -431,19 +434,20 @@ class HiveMind:
                                 LIMIT 5"""
                         )
                         for row in rows:
-                            rid = int(row[0])
+                            row_any = cast(Any, row)
+                            rid = int(row_any[0])
                             if rid in seen_ids:
                                 continue
                             seen_ids.add(rid)
                             memories.append(
                                 {
                                     "id": rid,
-                                    "text": str(row[1] or ""),
-                                    "summary": str(row[2] or ""),
-                                    "who": str(row[3] or ""),
-                                    "timestamp": float(row[4] or 0),
-                                    "importance": float(row[5] or 0.5),
-                                    "layer": str(row[6] or ""),
+                                    "text": str(row_any[1] or ""),
+                                    "summary": str(row_any[2] or ""),
+                                    "who": str(row_any[3] or ""),
+                                    "timestamp": float(row_any[4] or 0),
+                                    "importance": float(row_any[5] or 0.5),
+                                    "layer": str(row_any[6] or ""),
                                 }
                             )
                     except Exception as e:
@@ -457,6 +461,7 @@ class HiveMind:
         # SQLite fallback if no results from LadybugDB
         if not memories:
             from nima_core.config import NIMA_DB_PATH
+
             sqlite_path = str(NIMA_DB_PATH)
             if os.path.exists(sqlite_path):
                 try:
@@ -638,9 +643,10 @@ class HiveBus:
     def _redis(self):
         if self._r is None:
             try:
-                import redis
+                import importlib
 
-                self._r = redis.from_url(self.redis_url, decode_responses=True)
+                redis_module = importlib.import_module("redis")
+                self._r = redis_module.from_url(self.redis_url, decode_responses=True)
             except ImportError:
                 raise RuntimeError("redis-py not installed. Run: pip install redis")
         return self._r
@@ -762,139 +768,59 @@ def capture_agent_result(
     agent_label: str,
     result_summary: str,
     model_used: str,
-    db_path: str = None,
+    db_path: Optional[str] = None,
 ) -> bool:
-    """
-    Store a sub-agent's result in LadybugDB with source_agent attribution.
+    """Persist an agent result summary into NIMA memory.
 
-    This is the core of Memory Entanglement — sub-agent outputs are tagged
-    with their identity so the orchestrator (and future agents) can query
-    "what did agent X find recently?"
-
-    Args:
-        agent_label:    Human-readable name (e.g. "research-agent", "code-review")
-        result_summary: The agent's output (truncated to 2000 chars)
-        model_used:     Model that produced the result (e.g. "gemini-3-flash")
-        db_path:        Path to LadybugDB (default: NIMA_HOME/memory/ladybug.lbug)
-
-    Returns:
-        True if stored successfully, False otherwise.
+    Note: ``model_used`` is accepted for API compatibility but intentionally
+    not stored — model provenance is considered internal metadata and is not
+    persisted to the shared hive memory store.
     """
     import time
 
-    try:
-        import real_ladybug as lb
-    except ImportError:
-        print(
-            "[nima-hive] real_ladybug not available — cannot capture agent result",
-            flush=True,
-        )
+    _ = model_used  # intentionally not stored — see docstring
+    sqlite_db_path = db_path or get_db_path()
+    if str(sqlite_db_path).endswith(".lbug"):
+        sqlite_db_path = get_db_path()
+
+    if not os.path.exists(str(sqlite_db_path)):
         return False
-
-    nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
-    db_path = db_path or os.path.join(nima_home, "memory", "ladybug.lbug")
-
-    if not os.path.exists(db_path):
-        print(f"[nima-hive] LadybugDB not found: {db_path}", flush=True)
-        return False
-
-    db = lb.Database(db_path)
-    conn = lb.Connection(db)
-
-    try:
-        conn.execute("LOAD VECTOR")
-    except Exception as exc:
-        logger.debug(f"LOAD VECTOR not available: {exc}")
-
-    # Get next ID
-    try:
-        res = conn.execute("MATCH (n:MemoryNode) RETURN max(n.id) AS max_id")
-        max_id = 0
-        for row in res:
-            max_id = row[0] or 0
-        new_id = int(max_id) + 1
-    except (RuntimeError, ValueError) as e:
-        logger.warning("Failed to get max node ID from graph, using timestamp: %s", e)
-        max_id = 0
-        new_id = int(time.time())
 
     now_ms = int(time.time() * 1000)
     content = result_summary[:2000]
 
     try:
-        # Note: embedding is NOT included here — real embeddings get added
-        # by the backfill script later
-        conn.execute(
-            """
-            CREATE (n:MemoryNode {
-                id:           $id,
-                who:          $who,
-                text:         $text,
-                summary:      $summary,
-                layer:        $layer,
-                fe_score:     $fe_score,
-                source_agent: $source_agent,
-                model:        $model,
-                timestamp:    $timestamp,
-                strength:     $strength,
-                is_ghost:     $is_ghost
-            })
-        """,
-            {
-                "id": new_id,
-                "who": f"agent:{agent_label}",
-                "text": content,
-                "summary": result_summary[:200],
-                "layer": "output",
-                "fe_score": 0.7,
-                "source_agent": agent_label,
-                "model": model_used,
-                "timestamp": now_ms,
-                "strength": 1.0,
-                "is_ghost": False,
-            },
-        )
-
-        # Link to 3 most recent memories (co-occurrence edges)
-        for offset in range(3):
-            prev_id = int(max_id) - offset
-            if prev_id > 0:
-                try:
-                    conn.execute(
-                        """
-                        MATCH (a:MemoryNode {id: $aid}), (b:MemoryNode {id: $bid})
-                        CREATE (a)-[:relates_to {relation: 'co_occurrence', weight: 1.0}]->(b)
-                    """,
-                        {"aid": new_id, "bid": prev_id},
-                    )
-                except Exception as exc:
-                    logger.debug(f"Edge creation failed for {new_id}->{prev_id}: {exc}")
-
-        print(f"[nima-hive] ✅ Captured {agent_label} → node {new_id}", flush=True)
+        with sqlite3.connect(str(sqlite_db_path)) as conn:
+            conn.execute(
+                """
+                INSERT INTO memory_nodes
+                (timestamp, layer, text, summary, who, fe_score, strength, is_ghost)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now_ms,
+                    "output",
+                    content,
+                    result_summary[:200],
+                    f"agent:{agent_label}",
+                    0.7,
+                    1.0,
+                    0,
+                ),
+            )
         return True
-
     except Exception as e:
         logger.error(f"capture_agent_result failed: {e}")
         return False
-    finally:
-        conn.close()
 
 
-def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
-    """
-    Query LadybugDB for all sub-agent activity in the last N hours.
-
-    Returns dict with count, agent_labels, and recent_activity.
-    """
-    try:
-        import real_ladybug as lb
-    except ImportError:
-        return {"error": "real_ladybug not available", "count": 0}
+def get_swarm_status(db_path: Optional[str] = None, hours: int = 24) -> dict:
 
     import time
 
-    nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
-    db_path = db_path or os.path.join(nima_home, "memory", "ladybug.lbug")
+    sqlite_db_path = db_path or get_db_path()
+    if str(sqlite_db_path).endswith(".lbug"):
+        sqlite_db_path = get_db_path()
 
     # Validate hours parameter to prevent injection via calculation
     try:
@@ -911,28 +837,31 @@ def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
     if cutoff_ms < 0:
         cutoff_ms = 0
 
-    conn = None
+    if not os.path.exists(str(sqlite_db_path)):
+        return {"count": 0, "agent_labels": [], "recent_activity": []}
+
     try:
-        db = lb.Database(db_path)
-        conn = lb.Connection(db)
-        conn.execute("LOAD VECTOR")
-        # SECURITY: Escape the agent prefix to prevent injection
-        agent_prefix = _escape("agent:")
+        with sqlite3.connect(str(sqlite_db_path)) as conn:
+            rows = conn.execute(
+                """
+                SELECT who, timestamp
+                FROM memory_nodes
+                WHERE timestamp > ? AND who LIKE ?
+                ORDER BY timestamp DESC
+                """,
+                (cutoff_ms, "agent:%"),
+            ).fetchall()
 
-        # Build query with validated numeric value and escaped string literal
-        # cutoff_ms is validated integer - safe for interpolation
-        query = f"""
-            MATCH (n:MemoryNode)
-            WHERE n.timestamp > {cutoff_ms} AND n.who STARTS WITH '{agent_prefix}'
-            RETURN n.who, n.source_agent, n.timestamp
-            ORDER BY n.timestamp DESC
-        """
-
-        res = conn.execute(query)
-
-        results = [
-            {"who": row[0], "source_agent": row[1], "timestamp": row[2]} for row in res
-        ]
+        results = []
+        for who, ts in rows:
+            who_str = str(who or "")
+            results.append(
+                {
+                    "who": who_str,
+                    "source_agent": who_str.replace("agent:", "", 1),
+                    "timestamp": ts,
+                }
+            )
         agents = sorted(set(r["who"] for r in results))
 
         return {
@@ -941,10 +870,8 @@ def get_swarm_status(db_path: str = None, hours: int = 24) -> dict:
             "recent_activity": results[:10],
         }
     except Exception as e:
-        return {"error": str(e), "count": 0}
-    finally:
-        if conn is not None:
-            conn.close()
+        logger.error(f"Failed to get swarm status from SQLite: {e}")
+        return {"count": 0, "agent_labels": [], "recent_activity": []}
 
 
 __all__ = ["HiveMind", "HiveBus", "capture_agent_result", "get_swarm_status"]
