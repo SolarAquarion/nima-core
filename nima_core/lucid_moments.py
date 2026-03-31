@@ -3,8 +3,8 @@ NIMA Lucid Memory Moments — Proposal #8
 ========================================
 Surface memories unbidden — like consciousness does.
 
-v2.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
-LadybugDB Cypher. Compatible with both pre- and post-migration deployments.
+v2.0: Uses unified SQLite (nima.db) instead of legacy split stores or
+LadybugDB Cypher.
 
 Usage:
     from nima_core.lucid_moments import LucidMoments
@@ -30,49 +30,71 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from nima_core.config import NIMA_DB_PATH
 from nima_core.llm_config import resolve_llm_config
+from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger(__name__)
 
 # Keywords that indicate a memory should never be surfaced
 _TRAUMA_KEYWORDS = [
-    "died", "death", "dead", "dying", "killed", "murdered", "suicide",
-    "abuse", "abused", "trauma", "traumatic", "ptsd", "rape", "assault",
-    "depressed", "depression", "hopeless", "worthless", "hate myself",
-    "self-harm", "cutting", "overdose", "hospitalized", "crisis",
-    "fired", "bankrupt", "catastrophic", "destroyed", "ruined",
+    "died",
+    "death",
+    "dead",
+    "dying",
+    "killed",
+    "murdered",
+    "suicide",
+    "abuse",
+    "abused",
+    "trauma",
+    "traumatic",
+    "ptsd",
+    "rape",
+    "assault",
+    "depressed",
+    "depression",
+    "hopeless",
+    "worthless",
+    "hate myself",
+    "self-harm",
+    "cutting",
+    "overdose",
+    "hospitalized",
+    "crisis",
+    "fired",
+    "bankrupt",
+    "catastrophic",
+    "destroyed",
+    "ruined",
 ]
 
 
 def _strip_thinking_tags(text: str) -> str:
     """Strip <think>…</think> and similar reasoning blocks from LLM output."""
     import re
+
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(
+        r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE
+    )
+    text = re.sub(
+        r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE
+    )
     lines = [ln for ln in text.splitlines() if ln.strip()]
     return "\n".join(lines).strip()
 
 
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
-    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-    db_env = os.environ.get("NIMA_DB_PATH")
-    if db_env:
-        p = Path(db_env).expanduser()
-        if p.exists():
-            return p
-    nima_db = nima_home / "memory" / "nima.db"
-    if nima_db.exists():
-        return nima_db
-    return nima_home / "memory" / "nima.db"
+    """Return the configured unified NIMA database path."""
+    return Path(NIMA_DB_PATH).expanduser()
 
 
 class LucidMoments:
     """
     Selects and surfaces emotionally resonant memories as spontaneous flashbacks.
 
-    Reads from unified SQLite (nima.db or graph.sqlite) — no LadybugDB dependency.
+    Reads from unified SQLite (nima.db) — no legacy split-DB/LadybugDB dependency.
 
     Memory selection:
     - Age: 3–30 days old (configurable)
@@ -103,12 +125,10 @@ class LucidMoments:
         min_candidate_count: int = 3,
         session_key: Optional[str] = None,
     ):
-        # Resolve SQLite DB path
         if db_path is not None:
             self.db_path: Optional[Path] = Path(db_path).expanduser()
         else:
-            candidate = _default_nima_db()
-            self.db_path = candidate if candidate.exists() else None
+            self.db_path = _default_nima_db()
 
         llm_config = resolve_llm_config(
             api_key=llm_api_key, model=llm_model, base_url=llm_base_url
@@ -126,9 +146,22 @@ class LucidMoments:
         self.max_per_day = max_per_day
         self.ideal_age_min, self.ideal_age_max = ideal_age_range
         self.warm_keywords = warm_keywords or [
-            "built", "created", "realized", "understood", "love", "thank",
-            "excited", "beautiful", "proud", "together", "feel", "moment",
-            "discovered", "insight", "connection", "memory",
+            "built",
+            "created",
+            "realized",
+            "understood",
+            "love",
+            "thank",
+            "excited",
+            "beautiful",
+            "proud",
+            "together",
+            "feel",
+            "moment",
+            "discovered",
+            "insight",
+            "connection",
+            "memory",
         ]
         self.persona_prompt = persona_prompt or (
             "You are an AI assistant with deep memory. A memory just surfaced spontaneously."
@@ -161,8 +194,7 @@ class LucidMoments:
         if self.suppression_path and self.suppression_path.exists():
             try:
                 return set(
-                    str(k)
-                    for k in json.loads(self.suppression_path.read_text()).keys()
+                    str(k) for k in json.loads(self.suppression_path.read_text()).keys()
                 )
             except Exception:
                 pass
@@ -248,10 +280,11 @@ class LucidMoments:
     # ── Candidate pool (SQLite) ───────────────────────────────────────────────
 
     def _open_source(self) -> Optional[sqlite3.Connection]:
-        if self.db_path is None or not self.db_path.exists():
+        if self.db_path is None:
             return None
-        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
+        conn = get_unified_conn(self.db_path)
+        if hasattr(conn, "row_factory"):
+            conn.row_factory = sqlite3.Row
         return conn
 
     def inspect_candidate_pool(self) -> Dict[str, Any]:
@@ -372,6 +405,7 @@ class LucidMoments:
 
         try:
             from nima_core.llm_client import llm_complete
+
             result = llm_complete(
                 user_prompt, max_tokens=250, system=self.persona_prompt
             )
@@ -389,11 +423,10 @@ class LucidMoments:
 
     def _strengthen_memory(self, memory_id: int, session_key: str) -> None:
         """Boost the memory's strength in SQLite (no LadybugDB required)."""
-        if self.db_path is None or not self.db_path.exists():
+        if self.db_path is None:
             return
         try:
-            # Use read-write connection for the write
-            conn = sqlite3.connect(str(self.db_path))
+            conn = get_unified_conn(self.db_path)
             now_ts = int(datetime.now().timestamp() * 1000)
             conn.execute(
                 """
@@ -440,7 +473,8 @@ class LucidMoments:
         candidate = pool.get("candidate") if pool.get("ready") else None
         if not candidate:
             logger.debug(
-                "No lucid moment surfaced: %s", pool.get("reason", "no suitable candidate")
+                "No lucid moment surfaced: %s",
+                pool.get("reason", "no suitable candidate"),
             )
             return None
 
@@ -492,9 +526,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="NIMA Lucid Memory Moments — surface memories spontaneously"
     )
-    parser.add_argument("--status", action="store_true", help="Show status without surfacing")
-    parser.add_argument("--force", action="store_true", help="Skip timing gates, surface immediately")
-    parser.add_argument("--dry-run", action="store_true", help="Select + enrich but don't deliver")
+    parser.add_argument(
+        "--status", action="store_true", help="Show status without surfacing"
+    )
+    parser.add_argument(
+        "--force", action="store_true", help="Skip timing gates, surface immediately"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Select + enrich but don't deliver"
+    )
     parser.add_argument("--db", default=None, help="Path to SQLite memory DB")
     parser.add_argument("--api-key", default=None, help="LLM API key")
     parser.add_argument("--api-url", default=None, help="LLM base URL override")

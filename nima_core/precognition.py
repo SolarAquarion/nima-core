@@ -6,8 +6,8 @@ NIMA Precognition — Proposal #4: Precognitive Memory Injection
 Mine temporal patterns from memory, generate predictions via LLM,
 and inject the most relevant precognitions into agent prompts.
 
-v2.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
-LadybugDB Cypher. Compatible with both backends.
+v2.0: Uses unified SQLite (nima.db) instead of legacy split stores or
+LadybugDB Cypher.
 
 Usage:
     from nima_core.precognition import NimaPrecognition
@@ -32,26 +32,18 @@ import hashlib
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
+from nima_core.config import NIMA_DB_PATH
 from nima_core.llm_config import resolve_llm_config
+from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger(__name__)
 
+
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
-    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-    db_env = os.environ.get("NIMA_DB_PATH")
-    if db_env:
-        p = Path(db_env).expanduser()
-        if p.exists():
-            return p
-    # Prefer unified nima.db if it exists (post-migration)
-    nima_db = nima_home / "memory" / "nima.db"
-    if nima_db.exists():
-        return nima_db
-    # Default to nima.db (unified post-migration DB)
-    return nima_home / "memory" / "nima.db"
+    """Return the configured unified NIMA database path."""
+    return Path(NIMA_DB_PATH).expanduser()
 
 
 class NimaPrecognition:
@@ -59,11 +51,11 @@ class NimaPrecognition:
     Mine temporal patterns from SQLite memory and generate predictions.
     Predictions are stored locally and injected into agent prompts.
 
-    Reads from unified nima.db (or graph.sqlite) using standard sqlite3.
-    No LadybugDB / Cypher dependency.
+    Reads and writes to the unified ``nima.db`` SQLite database.
+    No legacy split-DB or LadybugDB/Cypher dependency.
     """
 
-    DEFAULT_PRECOG_DB = "~/.nima/memory/precognitions.sqlite"
+    DEFAULT_PRECOG_DB = str(NIMA_DB_PATH)
 
     def __init__(
         self,
@@ -81,12 +73,10 @@ class NimaPrecognition:
         min_prediction_confidence: float = 0.6,
         min_predictions_to_store: int = 1,
     ):
-        # Resolve SQLite source DB (nima.db or graph.sqlite)
         if db_path is not None:
             self.db_path: Optional[Path] = Path(db_path).expanduser()
         else:
-            candidate = _default_nima_db()
-            self.db_path = candidate if candidate.exists() else None
+            self.db_path = _default_nima_db()
 
         self.precog_db_path = Path(
             precog_db_path or self.DEFAULT_PRECOG_DB
@@ -97,7 +87,9 @@ class NimaPrecognition:
         self.llm_base_url = llm_config.base_url
         self.llm_api_key = llm_config.api_key
         self.llm_model = llm_config.model
-        self.voyage_api_key = voyage_api_key or os.environ.get("VOYAGE_API_KEY", "")  # kept for compat, unused
+        self.voyage_api_key = voyage_api_key or os.environ.get(
+            "VOYAGE_API_KEY", ""
+        )  # kept for compat, unused
         self.lookback_days = lookback_days
         self.min_memory_count = max(1, int(min_memory_count))
         self.min_pattern_count = max(1, int(min_pattern_count))
@@ -134,8 +126,9 @@ class NimaPrecognition:
         """Lazily initialise the precognitions SQLite connection."""
         if self._conn is None:
             self.precog_db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(self.precog_db_path))
-            self._conn.execute("""
+            conn = cast(sqlite3.Connection, get_unified_conn(self.precog_db_path))
+            self._conn = conn
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS precognitions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     what TEXT NOT NULL,
@@ -153,17 +146,18 @@ class NimaPrecognition:
                     embedding BLOB
                 )
             """)
-            self._conn.commit()
-        return self._conn
+            conn.commit()
+        return cast(sqlite3.Connection, self._conn)
 
-    # ── Memory source (reads from nima.db or graph.sqlite) ───────────────────
+    # ── Memory source (reads from unified nima.db) ───────────────────────────
 
     def _open_source(self) -> Optional[sqlite3.Connection]:
-        """Open a read-only connection to the source memory database."""
-        if self.db_path is None or not self.db_path.exists():
+        """Open a connection to the unified source memory database."""
+        if self.db_path is None:
             return None
-        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
+        conn = get_unified_conn(self.db_path)
+        if hasattr(conn, "row_factory"):
+            conn.row_factory = sqlite3.Row
         return conn
 
     # ── Readiness check ───────────────────────────────────────────────────────
@@ -280,9 +274,9 @@ class NimaPrecognition:
                         pass
 
             top_who = sorted(who_counts.items(), key=lambda x: x[1], reverse=True)[:2]
-            top_themes = sorted(
-                theme_counts.items(), key=lambda x: x[1], reverse=True
-            )[:5]
+            top_themes = sorted(theme_counts.items(), key=lambda x: x[1], reverse=True)[
+                :5
+            ]
             if top_who or top_themes:
                 patterns.append(
                     {
@@ -343,7 +337,10 @@ class NimaPrecognition:
 
         try:
             from nima_core.llm_client import llm_complete
-            content = llm_complete(prompt, max_tokens=1000, timeout=60, model=self.llm_model)
+
+            content = llm_complete(
+                prompt, max_tokens=1000, timeout=60, model=self.llm_model
+            )
             if not content:
                 logger.error("LLM unavailable — cannot generate precognitions")
                 return []
@@ -371,6 +368,7 @@ class NimaPrecognition:
         """Generate embedding for semantic matching via the configured embedding provider."""
         try:
             from nima_core.embeddings import embed_to_bytes
+
             return embed_to_bytes(text)
         except Exception as exc:
             logger.warning("Embedding failed: %s", exc)
