@@ -217,17 +217,17 @@ class MemoryGraph:
                 );
 
                 CREATE TABLE IF NOT EXISTS memory_entities (
-                    memory_idx INTEGER NOT NULL,
+                    memory_id INTEGER NOT NULL,
                     entity_id INTEGER NOT NULL,
                     role TEXT,
                     enriched_at TEXT DEFAULT NULL,
                     FOREIGN KEY (entity_id) REFERENCES entities(id),
-                    UNIQUE(memory_idx, entity_id, role)
+                    UNIQUE(memory_id, entity_id, role)
                 );
 
                 CREATE TABLE IF NOT EXISTS ner_extraction_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    memory_idx INTEGER,
+                    memory_id INTEGER,
                     text_hash TEXT,
                     entities_found INTEGER DEFAULT 0,
                     relations_found INTEGER DEFAULT 0,
@@ -244,9 +244,9 @@ class MemoryGraph:
                 CREATE INDEX IF NOT EXISTS idx_entity_name ON entities(name);
                 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
                 CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
-                CREATE INDEX IF NOT EXISTS idx_mem_entity ON memory_entities(memory_idx);
+                CREATE INDEX IF NOT EXISTS idx_mem_entity ON memory_entities(memory_id);
                 CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp ON ner_extraction_log(timestamp);
-                CREATE INDEX IF NOT EXISTS idx_ner_log_memory_idx ON ner_extraction_log(memory_idx);
+                CREATE INDEX IF NOT EXISTS idx_ner_log_memory_id ON ner_extraction_log(memory_id);
                 CREATE INDEX IF NOT EXISTS idx_edges_ner_source ON edges(ner_source);
                 """
             )
