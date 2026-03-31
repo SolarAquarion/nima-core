@@ -1,11 +1,11 @@
 ---
 name: nima-core
-description: Neural Integrated Memory Architecture — Persistent memory, emotional intelligence, and semantic recall for AI agents. Memory pruner, VADER affect, 5 embedding providers, zero-config install. Learn more at nima-core.ai
-version: 3.1.5
-metadata: {"clawdbot":{"emoji":"🧠","requires":{"bins":["python3","node"],"env":["NIMA_DATA_DIR"]},"optional_env":{"NIMA_EMBEDDER":"voyage|openai|local (default: local)","VOYAGE_API_KEY":"Required when NIMA_EMBEDDER=voyage","OPENAI_API_KEY":"Required when NIMA_EMBEDDER=openai"},"permissions":{"reads":["~/.openclaw/agents/*/sessions/*.jsonl"],"writes":["~/.nima/"],"network":["voyage.ai (conditional)","openai.com (conditional)"]}}}
+description: Neural Integrated Memory Architecture — Persistent memory, emotional intelligence, and semantic recall for AI agents. NIMA 2.0 unified plugin, VADER affect, 5 embedding providers, zero-config install. Learn more at nima-core.ai
+version: 3.2.0
+metadata: {"clawdbot":{"emoji":"🧠","requires":{"bins":["python3","node"],"env":["NIMA_DATA_DIR"]},"optional_env":{"NIMA_EMBEDDER":"voyage|openai|local (default: local)","VOYAGE_API_KEY":"Required when NIMA_EMBEDDER=voyage","OPENAI_API_KEY":"Required when NIMA_EMBEDDER=openai"},"permissions":{"reads":["~/.openclaw/agents/*/sessions/*.jsonl"],"writes":["~/.nima/"],"network":["voyage.ai (conditional)","openai.com (conditional)"]},"slot":"memory"}}
 ---
 
-# NIMA Core 2.3
+# NIMA Core 3.2
 
 **Neural Integrated Memory Architecture** — A complete memory system for AI agents with emotional intelligence.
 
@@ -18,18 +18,36 @@ metadata: {"clawdbot":{"emoji":"🧠","requires":{"bins":["python3","node"],"env
 # Install
 pip install nima-core
 
-# Or with LadybugDB (recommended for production)
+# Or with vector extras (recommended)
 pip install nima-core[vector]
 
-# Set embedding provider
+# Set embedding provider (optional - local is default)
 export NIMA_EMBEDDER=voyage
 export VOYAGE_API_KEY=your-key
 
-# Install hooks
-./install.sh --with-ladybug
+# Run installer
+./install.sh
+
+# Add plugin slot to OpenClaw config
+cat >> ~/.openclaw/openclaw.json << 'EOF'
+{
+  "plugins": {
+    "slots": {
+      "memory": "nima-openclaw-plugin"
+    },
+    "entries": {
+      "nima-openclaw-plugin": {
+        "enabled": true,
+        "identity_name": "nova",
+        "baseline": "guardian"
+      }
+    }
+  }
+}
+EOF
 
 # Restart OpenClaw
-openclaw restart
+openclaw gateway restart
 ```
 
 ## 🔒 Privacy & Permissions
@@ -48,15 +66,17 @@ openclaw restart
 // openclaw.json
 {
   "plugins": {
+    "slots": {
+      "memory": "nima-openclaw-plugin"
+    },
     "entries": {
-      "nima-memory": {
+      "nima-openclaw-plugin": {
         "enabled": true,
-        "skip_subagents": true,      // Exclude subagent sessions (default)
-        "skip_heartbeats": true,      // Exclude heartbeat checks (default)
-        "noise_filtering": {
-          "filter_heartbeat_mechanics": true,
-          "filter_system_noise": true
-        }
+        "skipSubagents": true,
+        "skipHeartbeats": true,
+        "affectEnabled": true,
+        "identity_name": "nova",
+        "baseline": "guardian"
       }
     }
   }
@@ -65,11 +85,11 @@ openclaw restart
 
 **Privacy Defaults:**
 - Subagent sessions excluded
-- Heartbeat/system noise filtered  
+- Heartbeat/system noise filtered
 - Local embeddings (no external calls)
 - All data stored locally
 
-**To disable:** Remove `nima-memory` from `plugins.allow` in `openclaw.json`
+**To disable:** Remove the `memory` slot from `plugins.slots` in `openclaw.json`
 
 ## What's New in 2.1
 
