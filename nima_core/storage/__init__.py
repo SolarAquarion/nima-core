@@ -58,7 +58,15 @@ Typical import::
     from nima_core.storage.persistent_memory import PersistentMemory
 """
 
-from .unified_db import get_unified_conn, unified_retrieve, get_unified_graph
+from .unified_db import (
+    get_unified_conn,
+    unified_retrieve,
+    get_unified_graph,
+    get_memory_with_entities,
+    get_memories_by_entity,
+    get_entity_relationships,
+    store_knowledge_extraction,
+)
 from .hebbian_updater import HebbianGraphUpdater
 from .protocol_store import ProtocolStore, seed_protocols
 from .memory_graph import MemoryGraph
@@ -90,6 +98,11 @@ __all__ = [
     "get_unified_conn",
     "unified_retrieve",
     "get_unified_graph",
+    # Knowledge Graph helpers
+    "get_memory_with_entities",
+    "get_memories_by_entity",
+    "get_entity_relationships",
+    "store_knowledge_extraction",
     # Core scoring primitives
     "HebbianGraphUpdater",
     # Protocol governance
