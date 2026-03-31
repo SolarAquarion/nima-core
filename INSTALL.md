@@ -1,7 +1,7 @@
 # Installing NIMA Core
 
 > **Persistent memory for AI agents running on OpenClaw**
-> Zero-config by default. SQLite backend. Local embeddings. No API keys required.
+> Zero-config by default. Unified SQLite backend (`nima.db`). Local embeddings. No API keys required.
 
 ---
 
@@ -30,7 +30,7 @@ Done. Your bot now has persistent memory.
 ```text
 ~/.nima/
 ├── memory/
-│   └── graph.sqlite      # SQLite database (10+ tables)
+│   └── nima.db           # Unified SQLite database (core + vector + graph)
 ├── affect/
 │   └── affect_state.json # Emotional state
 └── logs/                 # Debug logs (optional)
@@ -71,9 +71,9 @@ Done. Your bot now has persistent memory.
   ┌─────────────┐     agent_end
   │ nima-memory │ ─────────────► 3-layer capture (input/contemplation/output)
   └─────────────┘                 4-phase noise filter
-       │                          Store in SQLite
+       │                          Store in unified SQLite
        ▼
-  DATABASE (~/.nima/memory/graph.sqlite)
+  DATABASE (~/.nima/memory/nima.db)
 ```
 
 ### Hook Event Order
@@ -86,17 +86,22 @@ Done. Your bot now has persistent memory.
 
 ---
 
-## Database Setup
+## Database Setup (NIMA 2.0 Unified Engine)
 
-### SQLite (Default — Recommended)
+NIMA now uses a **single database file** at `~/.nima/memory/nima.db`.
 
-**Why SQLite?**
-- Zero configuration
-- Single file (`~/.nima/memory/graph.sqlite`)
-- Fast enough for most use cases
-- No external dependencies
+### Unified SQLite + Extensions
 
-**Tables Created:**
+The NIMA 2.0 storage layer combines:
+
+- **SQLite** for core relational storage and operational durability
+- **FTS5** for lexical/full-text retrieval
+- **sqlite-vec** for in-database vector similarity search
+- **GraphQLite** for native graph operations (when available)
+
+This replaces the previous split backend model and removes cross-database sync complexity.
+
+**Primary tables created:**
 
 | Table | Purpose |
 |-------|---------|
@@ -104,6 +109,7 @@ Done. Your bot now has persistent memory.
 | `memory_edges` | Relationships between memories |
 | `memory_turns` | Conversation turn structure |
 | `memory_fts` | Full-text search (FTS5 virtual table) |
+| `memories_vec` | Vector index integration for semantic search |
 | `nima_insights` | Dream consolidation insights |
 | `nima_patterns` | Detected patterns |
 | `nima_dream_runs` | Dream cycle history |
@@ -111,87 +117,16 @@ Done. Your bot now has persistent memory.
 | `nima_pruner_runs` | Pruner history |
 | `nima_lucid_moments` | Spontaneous memory surfacing |
 
-**Location:** `~/.nima/memory/graph.sqlite`
+**Location:** `~/.nima/memory/nima.db`
 
-### LadybugDB (Optional Upgrade)
+### Optional Graph Mode (GraphQLite)
 
-**When to use LadybugDB:**
-- High-volume memory (100k+ entries)
-- Need native graph queries (Cypher)
-- Want HNSW vector search
-- Multi-agent shared memory
+GraphQLite is optional. When installed, NIMA enables native graph queries and algorithms over the same `nima.db` file.
 
-**Performance comparison:**
+- If GraphQLite is present → graph-native query path is enabled
+- If GraphQLite is not present → NIMA falls back gracefully to SQL-based graph behavior
 
-| Metric | SQLite | LadybugDB |
-|--------|--------|-----------|
-| Text Search | 31ms | **9ms** (3.4x faster) |
-| Vector Search | External | **Native HNSW** (18ms) |
-| Graph Queries | SQL JOINs | **Native Cypher** |
-| DB Size | ~91 MB | **~50 MB** (44% smaller) |
-
-**How to install:**
-
-```bash
-# Install LadybugDB backend
-pip install real-ladybug
-
-# Run installer with LadybugDB (installs plugin + creates SQLite schema)
-./install.sh --with-ladybug
-
-# Initialize the LadybugDB graph schema (run once, idempotent)
-python scripts/init_ladybug.py
-
-# For existing v3.1.x installs: run the schema migration
-python scripts/migrate_to_3_2_0.py
-```
-
-**LadybugDB Schema (v3.2.0)**
-
-The complete graph schema includes:
-
-| Node type | Description |
-|-----------|-------------|
-| `MemoryNode` | Primary memory — text, embedding (FLOAT[512]), affect, hive metadata |
-| `Turn` | Conversation turn structure |
-| `DreamNode` | Nightly dream consolidation narratives |
-| `InsightNode` | Extracted insights from dream runs |
-| `PatternNode` | Recurring cross-memory patterns |
-
-| Relationship | Connects |
-|-------------|---------|
-| `relates_to` | MemoryNode ↔ MemoryNode (with `relation` + `weight`) |
-| `has_input / has_contemplation / has_output` | Turn → MemoryNode |
-| `derived_from` | InsightNode/DreamNode → source MemoryNodes |
-
-Run `python scripts/init_ladybug.py --dry-run` to preview the full schema.
-
-**⚠️ CRITICAL: LOAD VECTOR Requirement**
-
-LadybugDB requires `LOAD VECTOR` to be called before any vector write operations. If you see `SIGSEGV` or crashes:
-
-1. Ensure `LOAD VECTOR` is called during initialization
-2. Check that the LadybugDB binary supports your platform
-3. Consider falling back to SQLite if issues persist
-
-**Configuration for LadybugDB:**
-
-```json
-{
-  "plugins": {
-    "entries": {
-      "nima-memory": {
-        "enabled": true,
-        "identity_name": "your_bot_name",
-        "database": {
-          "backend": "ladybugdb",
-          "auto_migrate": false
-        }
-      }
-    }
-  }
-}
-```
+No extra database file or backend switch is required.
 
 ---
 
@@ -230,7 +165,7 @@ Add this to `~/.openclaw/openclaw.json`:
 - Captures 3 layers: input (user), contemplation (thinking), output (response)
 - Applies 4-phase noise filtering
 - Calculates Free Energy (FE) score for importance
-- Stores in SQLite or LadybugDB
+- Stores in unified `nima.db`
 
 **Key config options:**
 
@@ -257,7 +192,7 @@ Add this to `~/.openclaw/openclaw.json`:
 | `skip_subagents` | `true` | Don't capture subagent sessions |
 | `skip_heartbeats` | `true` | Don't capture heartbeat messages |
 | `free_energy.min_threshold` | `0.2` | Minimum score to store (0.0-1.0) |
-| `database.backend` | `"sqlite"` | `"sqlite"` or `"ladybugdb"` |
+| `database.backend` | `"sqlite"` | Unified backend (NIMA 2.0 uses `nima.db`) |
 
 ### nima-recall-live (Injects Memories)
 
@@ -378,7 +313,7 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 3. Check logs: `tail -f ~/.nima/logs/nima-*.log`
 4. Is the database writable?
    ```bash
-   python3 -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.nima/memory/graph.sqlite')); c.execute('SELECT 1'); print('OK')"
+   python3 -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.nima/memory/nima.db')); c.execute('SELECT 1'); print('OK')"
    ```
 
 ### "Recall not injecting context"
@@ -389,20 +324,18 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 1. Is `nima-recall-live` enabled?
 2. Are there memories in the database?
    ```bash
-   sqlite3 ~/.nima/memory/graph.sqlite "SELECT COUNT(*) FROM memory_nodes"
+   sqlite3 ~/.nima/memory/nima.db "SELECT COUNT(*) FROM memory_nodes"
    ```
 3. Is the hook firing? Check for `[NIMA RECALL]` in logs
 
-### "LadybugDB SIGSEGV / crash"
+### "Vector/graph features unavailable"
 
-**Symptoms:** Segmentation fault when using LadybugDB
+**Symptoms:** Semantic vector recall degraded or graph-native features unavailable
 
-**Cause:** `LOAD VECTOR` not called before vector write
-
-**Fix:**
-1. Ensure you're using the latest `real-ladybug` package
-2. Check initialization calls `LOAD VECTOR`
-3. **Fallback:** Use SQLite instead (remove `database.backend: "ladybugdb"`)
+**Check/Fix:**
+1. Run `./scripts/doctor.sh` and verify `sqlite-vec` + GraphQLite checks
+2. Confirm you are on the NIMA 2.0 unified DB (`~/.nima/memory/nima.db`)
+3. Re-run install if extensions are missing: `./install.sh`
 
 ### "Database locked"
 
@@ -413,11 +346,11 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 **Fix:**
 ```bash
 # Check WAL mode is enabled
-sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode"
+sqlite3 ~/.nima/memory/nima.db "PRAGMA journal_mode"
 # Should return: wal
 
 # If not, enable it
-sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode=WAL"
+sqlite3 ~/.nima/memory/nima.db "PRAGMA journal_mode=WAL"
 ```
 
 ### "Hook not loading"
@@ -600,7 +533,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME NIMA_DB_BACKEND=ladybug YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
+      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 120
     },
@@ -648,7 +581,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME NIMA_DB_BACKEND=ladybug YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/ladybug.lbug. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
+      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/nima.db. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },

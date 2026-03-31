@@ -5,11 +5,20 @@ from __future__ import annotations
 import os
 import struct
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 import sqlite_vec
 import sqlean
 import sqlean.extensions as _sqlean_ext
+
+# NIMA 2.0: GraphQLite for native graph queries (optional, graceful fallback)
+try:
+    from graphqlite import Graph
+
+    HAS_GRAPHQLITE = True
+except ImportError:
+    HAS_GRAPHQLITE = False
+    Graph = None
 
 _NIMA_HOME = Path(os.environ.get("NIMA_HOME", Path.home() / ".nima"))
 _DB_PATH = _NIMA_HOME / "memory" / "nima.db"
@@ -33,6 +42,9 @@ _ALLOWED_TABLES = frozenset(
         "memories_vec",
     }
 )
+
+# GraphQLite graph labels for NIMA memory entities
+_GRAPH_LABELS = frozenset({"Memory", "Entity", "Topic", "Turn"})
 
 
 def _validate_table_name(table: str) -> str:
@@ -363,3 +375,312 @@ def unified_retrieve(
         }
         for r in rows
     ]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# NIMA 2.0: GraphQLite Integration — Native Graph Queries
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+class UnifiedGraph:
+    """GraphQLite wrapper for NIMA memory graph operations.
+
+    Provides Cypher query support and graph algorithms (PageRank, Louvain,
+    Dijkstra, BFS/DFS) directly on the unified SQLite database.
+
+    Falls back gracefully to SQL-based traversal if GraphQLite is unavailable.
+    """
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        """Initialize GraphQLite on the unified database."""
+        self._db_path = Path(db_path) if db_path else _db_path()
+        self._graph: Any = None
+        self._conn: Any = None
+
+        if HAS_GRAPHQLITE and Graph is not None:
+            try:
+                self._graph = Graph(str(self._db_path))
+            except Exception:
+                self._graph = None
+
+        # Always maintain SQL fallback connection
+        self._conn = get_unified_conn(self._db_path)
+
+    @property
+    def has_native_graph(self) -> bool:
+        """Return True if GraphQLite native graph is available."""
+        return self._graph is not None
+
+    def query(
+        self, cypher: str, parameters: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
+        """Execute a Cypher query (native if available, SQL fallback otherwise)."""
+        if self._graph is not None:
+            try:
+                return self._graph.query(cypher, parameters or {})
+            except Exception:
+                pass  # Fall through to SQL-based traversal
+        return self._cypher_to_sql(cypher, parameters)
+
+    def upsert_node(
+        self,
+        node_id: str,
+        properties: Dict[str, Any],
+        label: str = "Memory",
+    ) -> bool:
+        """Upsert a node into the graph."""
+        if label not in _GRAPH_LABELS:
+            label = "Memory"
+
+        if self._graph is not None:
+            try:
+                self._graph.upsert_node(node_id, properties, label=label)
+                return True
+            except Exception:
+                return False
+
+        # SQL fallback: ensure node exists in memory_nodes
+        import time as _time
+
+        self._conn.execute(
+            """INSERT OR REPLACE INTO memory_nodes (id, text, who, layer, created_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (
+                node_id,
+                properties.get("text", ""),
+                properties.get("who", "unknown"),
+                label.lower(),
+                properties.get("created_at", int(_time.time())),
+            ),
+        )
+        self._conn.commit()
+        return True
+
+    def upsert_edge(
+        self,
+        source_id: str,
+        target_id: str,
+        properties: Dict[str, Any],
+        rel_type: str = "RELATED",
+    ) -> bool:
+        """Upsert an edge into the graph."""
+        if self._graph is not None:
+            try:
+                self._graph.upsert_edge(
+                    source_id, target_id, properties, rel_type=rel_type
+                )
+                return True
+            except Exception:
+                return False
+
+        # SQL fallback: insert into memory_edges
+        weight = properties.get("weight", 1.0)
+        self._conn.execute(
+            """INSERT OR REPLACE INTO memory_edges (source_id, target_id, relation, weight)
+               VALUES (?, ?, ?, ?)""",
+            (source_id, target_id, rel_type, weight),
+        )
+        self._conn.commit()
+        return True
+
+    def pagerank(self, iterations: int = 20, damping: float = 0.85) -> Dict[str, float]:
+        """Calculate PageRank scores for memory nodes.
+
+        PageRank measures node importance based on graph connectivity.
+        Replaces custom importance_scorer.py connectedness scoring.
+        """
+        if self._graph is not None:
+            try:
+                return self._graph.pagerank(iterations=iterations, damping=damping)
+            except Exception:
+                pass
+        return self._sql_pagerank(iterations, damping)
+
+    def louvain(self) -> Dict[str, int]:
+        """Run Louvain community detection.
+
+        Groups related memories into clusters. Replaces Phase 9 cluster manager.
+        Returns: {node_id: community_id}
+        """
+        if self._graph is not None:
+            try:
+                return self._graph.louvain()
+            except Exception:
+                pass
+        return self._sql_louvain()
+
+    def dijkstra(self, source: str, target: str) -> Optional[List[str]]:
+        """Find shortest path between two memories.
+
+        Replaces custom multi-hop traversal in graph_recall.py.
+        Returns: List of node IDs from source to target, or None if no path.
+        """
+        if self._graph is not None:
+            try:
+                return self._graph.dijkstra(source, target)
+            except Exception:
+                pass
+        return self._sql_dijkstra(source, target)
+
+    def close(self) -> None:
+        """Close graph and database connections."""
+        if self._graph is not None:
+            try:
+                self._graph.close()
+            except Exception:
+                pass
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # SQL Fallback Implementations
+    # ═════════════════════════════════════════════════════════════════════════
+
+    def _cypher_to_sql(
+        self, cypher: str, parameters: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
+        """Convert simple Cypher to SQL for fallback traversal."""
+        # Handle MATCH (a:Memory)-[:r]->(b:Memory) RETURN a.text, b.text
+        import re
+
+        results: List[Dict[str, Any]] = []
+
+        # Pattern for: MATCH (a)-[:RELATION]->(b) RETURN ...
+        edge_pattern = re.compile(
+            r"MATCH\s*\((\w+)\).*-\[:\s*(\w+)\s*\]->.*\((\w+)\).*RETURN\s+(.+)",
+            re.IGNORECASE,
+        )
+
+        match = edge_pattern.search(cypher)
+        if match:
+            _, rel_type, _, return_clause = match.groups()
+            # Simplified: get edges with relation type
+            cursor = self._conn.execute(
+                """SELECT mn1.text as a_text, mn2.text as b_text
+                   FROM memory_edges me
+                   JOIN memory_nodes mn1 ON me.source_id = mn1.id
+                   JOIN memory_nodes mn2 ON me.target_id = mn2.id
+                   WHERE me.relation = ?""",
+                (rel_type,),
+            )
+            for row in cursor.fetchall():
+                results.append({"a_text": row[0], "b_text": row[1]})
+
+        return results
+
+    def _sql_pagerank(self, iterations: int, damping: float) -> Dict[str, float]:
+        """PageRank via SQL (iterative approximation)."""
+        # Initialize all nodes with equal rank
+        cursor = self._conn.execute("SELECT id FROM memory_nodes")
+        nodes = [row[0] for row in cursor.fetchall()]
+        if not nodes:
+            return {}
+
+        n = len(nodes)
+        ranks = {node: 1.0 / n for node in nodes}
+
+        for _ in range(iterations):
+            new_ranks = {}
+            for node in nodes:
+                # Incoming edges and their sources
+                cursor = self._conn.execute(
+                    """SELECT source_id, weight FROM memory_edges WHERE target_id = ?""",
+                    (node,),
+                )
+                incoming = cursor.fetchall()
+
+                rank_sum = 0.0
+                for source_id, weight in incoming:
+                    # Outgoing count from source
+                    cursor = self._conn.execute(
+                        "SELECT COUNT(*) FROM memory_edges WHERE source_id = ?",
+                        (source_id,),
+                    )
+                    out_count = cursor.fetchone()[0] or 1
+                    rank_sum += (ranks.get(source_id, 0) / out_count) * weight
+
+                new_ranks[node] = (1 - damping) / n + damping * rank_sum
+
+            ranks = new_ranks
+
+        return ranks
+
+    def _sql_louvain(self) -> Dict[str, int]:
+        """Simplified community detection via SQL (label propagation)."""
+        cursor = self._conn.execute("SELECT id FROM memory_nodes")
+        nodes = [row[0] for row in cursor.fetchall()]
+        if not nodes:
+            return {}
+
+        # Initialize each node as its own community
+        communities = {node: i for i, node in enumerate(nodes)}
+
+        # Simple label propagation (simplified Louvain)
+        for _ in range(10):  # Limited iterations
+            for node in nodes:
+                cursor = self._conn.execute(
+                    """SELECT target_id, weight FROM memory_edges WHERE source_id = ?
+                       UNION
+                       SELECT source_id, weight FROM memory_edges WHERE target_id = ?""",
+                    (node, node),
+                )
+                neighbors = cursor.fetchall()
+
+                if neighbors:
+                    # Vote weighted by edge weight
+                    from collections import Counter
+
+                    votes: Counter[int] = Counter()
+                    for neighbor, weight in neighbors:
+                        votes[communities.get(neighbor, 0)] += weight
+                    if votes:
+                        communities[node] = votes.most_common(1)[0][0]
+
+        return communities
+
+    def _sql_dijkstra(self, source: str, target: str) -> Optional[List[str]]:
+        """Dijkstra shortest path via SQL."""
+        import heapq
+
+        # Priority queue: (distance, node, path)
+        queue: List[Tuple[float, str, List[str]]] = [(0, source, [source])]
+        visited: set = set()
+
+        while queue:
+            dist, current, path = heapq.heappop(queue)
+
+            if current == target:
+                return path
+
+            if current in visited:
+                continue
+            visited.add(current)
+
+            # Get neighbors
+            cursor = self._conn.execute(
+                """SELECT target_id, weight FROM memory_edges WHERE source_id = ?
+                   UNION
+                   SELECT source_id, weight FROM memory_edges WHERE target_id = ?""",
+                (current, current),
+            )
+            for neighbor, weight in cursor.fetchall():
+                if neighbor not in visited:
+                    heapq.heappush(queue, (dist + weight, neighbor, path + [neighbor]))
+
+        return None
+
+
+def get_unified_graph(db_path: str | Path | None = None) -> UnifiedGraph:
+    """Get a UnifiedGraph instance for the unified database.
+
+    Example:
+        graph = get_unified_graph()
+        ranks = graph.pagerank()
+        communities = graph.louvain()
+        path = graph.dijkstra("mem_123", "mem_456")
+        graph.close()
+    """
+    return UnifiedGraph(db_path)

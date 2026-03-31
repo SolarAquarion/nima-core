@@ -45,18 +45,24 @@ def get_db_path() -> str:
 
 NIMA_HOME: Path = Path(os.path.expanduser(os.environ.get("NIMA_HOME", "~/.nima")))
 
-# Canonical DB path (consolidates NIMA_DB, NIMA_SQLITE_DB, NIMA_DB_PATH)
+# NIMA 2.0: Unified SQLite database (single file with extensions)
+# Default: ~/.nima/memory/nima.db (replaces graph.sqlite + embedding_cache.db)
+# Legacy paths still supported via fallback chain for backward compatibility.
 NIMA_DB_PATH: Path = Path(
     os.path.expanduser(
         os.environ.get(
             "NIMA_DB_PATH",
-            os.environ.get(
-                "NIMA_DB",
-                os.environ.get(
-                    "NIMA_SQLITE_DB",
-                    str(NIMA_HOME / "memory" / "nima.db"),
-                ),
-            ),
+            str(NIMA_HOME / "memory" / "nima.db"),
+        )
+    )
+)
+
+# Legacy fallback (pre-NIMA-2.0): ~/.nima/memory/graph.sqlite
+NIMA_LEGACY_DB_PATH: Path = Path(
+    os.path.expanduser(
+        os.environ.get(
+            "NIMA_LEGACY_DB_PATH",
+            str(NIMA_HOME / "memory" / "graph.sqlite"),
         )
     )
 )

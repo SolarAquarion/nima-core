@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.3.0-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/version-3.2.0-blue" alt="Version" />
   <img src="https://img.shields.io/badge/python-3.8%2B-green" alt="Python" />
   <img src="https://img.shields.io/badge/node-18%2B-green" alt="Node" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
@@ -51,12 +51,12 @@ git clone https://github.com/lilubot/nima-core.git && cd nima-core
 
 ---
 
-## 🆕 What's New in v2.3.0
+## 🆕 What's New in NIMA 2.0 (v3.2.0)
 
-- **Memory Pruner** — LLM-distills aging transcripts into compact gists; raw turns enter 30-day suppression limbo (restorable)
-- **Structured Logging** — Singleton logger, file + console, `NIMA_LOG_LEVEL` env var
-- **Metrics** — Thread-safe counters and timings with `Timer` context manager
-- **SQLite Connection Pool** — WAL mode, up to 5 connections, no more lock contention
+- **Unified Database Engine** — NIMA now runs on a single `~/.nima/memory/nima.db` file powered by SQLite
+- **Native Extensions Built-In** — `sqlite-vec` for vector search + GraphQLite for graph operations in one runtime
+- **No Dual-Backend Drift** — one source of truth for memory, recall, pruning, dreams, and precognition
+- **Migration Complete** — legacy split storage architecture replaced by one unified store
 
 [Full changelog →](./CHANGELOG.md)
 
@@ -73,6 +73,8 @@ Three hooks run invisibly on every message:
 | **nima-affect** | Reads emotional tone → updates your bot's real-time affect state |
 
 That third one? **Nobody else does that.**
+
+Under the hood, all hooks now write/read from a unified SQLite database (`nima.db`) with `sqlite-vec` and GraphQLite extensions enabled.
 
 ---
 
@@ -113,24 +115,13 @@ affect = DynamicAffectSystem(identity_name="my_bot", baseline="guardian")
 
 ---
 
-## 🚀 Performance That Doesn't Slow You Down
+## 🚀 Unified DB Benefits (NIMA 2.0)
 
-| Metric | SQLite | LadybugDB |
-|--------|--------|-----------|
-| Text search | 31ms | **9ms** (3.4× faster) |
-| Vector search | — | **18ms** native HNSW |
-| Full recall cycle | ~50ms | **<30ms** |
-| Recall context overhead | ~180 tokens | ~30 tokens |
-| Memory footprint (10K) | 91 MB | **50 MB** (44% smaller) |
-
-LadybugDB is optional but recommended for production:
-
-```bash
-pip install real-ladybug
-python scripts/ladybug_parallel.py --migrate
-```
-
-Default SQLite works great to start. Zero config, zero cost.
+- **One file, one truth** — everything lives in `~/.nima/memory/nima.db`
+- **Faster operational reliability** — no cross-backend sync jobs or migration drift
+- **Native hybrid retrieval** — FTS + vector search (`sqlite-vec`) from the same DB
+- **Graph-ready memory** — GraphQLite graph ops available when installed
+- **Simpler ops** — fewer moving parts, cleaner backups, easier recovery
 
 ---
 
@@ -227,7 +218,7 @@ git pull origin main && pip install -e . && openclaw gateway restart
 | [SETUP_GUIDE.md](./SETUP_GUIDE.md) | Step-by-step installation |
 | [QUICK_REFERENCE.md](./QUICK_REFERENCE.md) | Command cheat sheet |
 | [docs/AFFECTIVE_CORE_PROFILES_GUIDE.md](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md) | Full personality archetypes guide |
-| [docs/DATABASE_OPTIONS.md](./docs/DATABASE_OPTIONS.md) | SQLite vs LadybugDB deep dive |
+| [docs/DATABASE_OPTIONS.md](./docs/DATABASE_OPTIONS.md) | Unified database architecture and storage details |
 | [docs/EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) | All embedding options |
 | [CHANGELOG.md](./CHANGELOG.md) | What's new |
 

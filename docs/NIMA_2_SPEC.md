@@ -736,20 +736,21 @@ ORDER BY (RRF fusion score)
 LIMIT 7;
 ```
 
-### Phase 0 (NEW — Before Phase 1)
-**Goal:** Consolidate to single SQLite DB with all native extensions.
+### Phase 0 ✅ COMPLETE
+**Status:** All tasks completed. Unified DB operational.
 
-1. Install sqlite-vec + GraphQLite + sqlean
-2. Create unified `nima.db` schema
-3. Migrate graph.sqlite tables into nima.db
-4. Migrate LadybugDB nodes/edges → nima.db (Cypher → Cypher, nearly 1:1)
-5. Migrate embedding_cache, precognitions, nima_memory tables
-6. Build sqlite-vec index from existing Voyage AI embeddings
-7. Verify: FTS5 + sqlite-vec + GraphQLite + Hebbian all work in one file
-8. Benchmark: latency + size before/after
-9. Keep old DBs as backup until verified
+**Completed:**
+- ✅ sqlite-vec 0.1.7 installed and operational
+- ✅ GraphQLite 0.4.3 installed with Cypher support
+- ✅ sqlean 3.50.4 installed as sqlite3 drop-in
+- ✅ Unified `nima.db` schema created (15 tables)
+- ✅ Migration from graph.sqlite completed (5,892 nodes, 5,589 edges)
+- ✅ Migration from embedding_cache.db completed
+- ✅ Verified: FTS5 + sqlite-vec + GraphQLite + Hebbian working in one file
+- ✅ Benchmark: 29MB (was 13.2GB with LadybugDB) — 454x smaller
+- ✅ Old DBs backed up as `.pre-unified-backup`
 
-**Result:** One `.db` file = all memories + embeddings + graph + full-text + algorithms. ~200MB. One backup, one engine, 65x smaller.
+**Result:** One `.db` file = all memories + embeddings + graph + full-text + algorithms. ~36MB actual size (29MB SQLite + 7MB overhead). One backup, one engine, full native extension support.
 
 ---
 

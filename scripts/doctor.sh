@@ -30,20 +30,8 @@ fi
 
 python3 -c "import numpy" 2>/dev/null && echo "   ✅ numpy" || { echo "   ❌ numpy missing"; echo "      FIX: pip install numpy"; ISSUES=$((ISSUES + 1)); }
 
-# real_ladybug — check version (0.15.2+ required for parameters= keyword arg)
-python3 -c "
-import real_ladybug as lb
-v = getattr(lb, 'version', getattr(lb, '__version__', '?'))
-parts = [int(x) for x in str(v).split('.')[:3] if x.isdigit()]
-ok = parts >= [0, 15, 2]
-icon = '✅' if ok else '❌'
-note = '' if ok else ' (0.15.2+ required — older versions silently fail kuzu param binding)'
-print(f'   {icon} real_ladybug {v}{note}')
-if not ok:
-    print('      FIX: pip install real-ladybug==0.15.2')
-    exit(1)
-" 2>/dev/null || { ISSUES=$((ISSUES + 1)); }
-python3 -c "import real_ladybug" 2>/dev/null || echo "   ℹ️  real_ladybug not installed (optional — needed for LadybugDB)"
+python3 -c "import sqlite_vec; print('   ✅ sqlite-vec module available')" 2>/dev/null || { echo "   ❌ sqlite-vec module missing"; echo "      FIX: pip install sqlite-vec"; ISSUES=$((ISSUES + 1)); }
+python3 -c "from graphqlite import Graph; print('   ✅ GraphQLite module available')" 2>/dev/null || echo "   ⚠️  GraphQLite not installed (optional — SQL fallback remains available)"
 echo ""
 
 # ── uv Environment (Standard) ───────────────────────────────────────────────
@@ -65,11 +53,18 @@ if command -v uv &> /dev/null; then
             ISSUES=$((ISSUES + 1))
         fi
         
-        if "$REPO_DIR/.venv/bin/python" -c "import real_ladybug" 2>/dev/null; then
-            echo "   ✅ real_ladybug in .venv"
+        if "$REPO_DIR/.venv/bin/python" -c "import sqlite_vec" 2>/dev/null; then
+            echo "   ✅ sqlite-vec in .venv"
         else
-            echo "   ⚠️  real_ladybug not in .venv"
-            echo "      FIX: cd $REPO_DIR && uv pip install real-ladybug==0.15.2"
+            echo "   ❌ sqlite-vec not in .venv"
+            echo "      FIX: cd $REPO_DIR && uv pip install sqlite-vec"
+            ISSUES=$((ISSUES + 1))
+        fi
+
+        if "$REPO_DIR/.venv/bin/python" -c "from graphqlite import Graph" 2>/dev/null; then
+            echo "   ✅ GraphQLite in .venv"
+        else
+            echo "   ⚠️  GraphQLite not in .venv (optional — SQL fallback remains available)"
         fi
     else
         echo "   ❌ .venv not found at $REPO_DIR/.venv"
@@ -116,7 +111,7 @@ echo ""
 # ── Databases ────────────────────────────────────────────────────────────────
 echo "🗄️  Databases"
 
-SQLITE_DB="$NIMA_HOME/memory/graph.sqlite"
+SQLITE_DB="$NIMA_HOME/memory/nima.db"
 if [ -f "$SQLITE_DB" ]; then
     SIZE=$(du -h "$SQLITE_DB" | cut -f1)
     echo "   ✅ SQLite: $SQLITE_DB ($SIZE)"
@@ -184,111 +179,51 @@ else:
 conn.close()
 " 2>/dev/null || ISSUES=$((ISSUES + 1))
 else
-    echo "   ⚠️  SQLite not found — run init_db.py to create it"
+    echo "   ⚠️  Unified DB not found — run init_db.py to create it"
     echo "      FIX: python3 scripts/init_db.py --verbose"
     WARNINGS=$((WARNINGS + 1))
 fi
+if [ -f "$SQLITE_DB" ]; then
+    python3 << PYEOF
+import sqlite3, sys
 
-LADYBUG_DB="${NIMA_LADYBUG_DB:-$NIMA_HOME/memory/ladybug.lbug}"
-if [ "${NIMA_DB_BACKEND:-sqlite}" = "ladybug" ]; then
-    if [ -f "$LADYBUG_DB" ]; then
-        SIZE=$(du -h "$LADYBUG_DB" | cut -f1)
-        echo "   ✅ LadybugDB: $LADYBUG_DB ($SIZE)"
-        LB_EXIT=$(python3 << LBEOF
-import sys, sqlite3
+db = "$SQLITE_DB"
 try:
-    import real_ladybug as lb
-except ImportError:
-    print("   ❌ real_ladybug not installed — cannot open LadybugDB")
-    print("      FIX: pip install real-ladybug==0.15.2")
-    sys.exit(3)
-
-db = lb.Database("$LADYBUG_DB")
-conn = lb.Connection(db)
-
-# 1. INSTALL + LOAD VECTOR
-try:
-    conn.execute("INSTALL vector")
-except Exception:
-    pass
-try:
-    conn.execute("LOAD VECTOR")
-    print("   ✅ LOAD VECTOR: OK")
+    import sqlite_vec
 except Exception as e:
-    print(f"   ❌ LOAD VECTOR failed: {e}")
-    print("      FIX: Recreate the DB — real_ladybug version mismatch likely")
-    sys.exit(2)
+    print(f"   ❌ sqlite-vec unavailable: {e}")
+    print("      FIX: pip install sqlite-vec")
+    sys.exit(1)
 
-# 2. INSERT smoke test (catches the 0.15.1 vector-index-not-loaded bug)
 try:
-    conn.execute("CREATE (n:MemoryNode {id: -999, text: 'doctor_smoke_test', layer: 0, timestamp: 0})")
-    conn.execute("MATCH (n:MemoryNode WHERE n.id = -999) DETACH DELETE n")
-    print("   ✅ Insert smoke test: OK")
+    conn = sqlite3.connect(db)
+    conn.enable_load_extension(True)
+    sqlite_vec.load(conn)
+    conn.enable_load_extension(False)
+    conn.execute("SELECT vec_version()")
+    print("   ✅ sqlite-vec extension loads in nima.db")
 except Exception as e:
-    print(f"   ❌ Insert smoke test FAILED: {e}")
-    print("      This usually means the DB was created with an older real_ladybug.")
-    print("      FIX: Backup + recreate DB:")
-    print(f"        cp $LADYBUG_DB $LADYBUG_DB.bak && rm -rf $LADYBUG_DB")
-    print(f"        python3 scripts/init_ladybug.py --db $LADYBUG_DB")
-    print(f"        python3 scripts/migrate_sqlite_to_ladybug.py --db $SQLITE_DB --ladybug $LADYBUG_DB")
-    sys.exit(2)
-
-# 3. Node count
-lbug_nodes = list(conn.execute("MATCH (n:MemoryNode) RETURN count(n)"))[0][0]
-lbug_non_ghost = list(conn.execute("MATCH (n:MemoryNode) WHERE n.is_ghost = false RETURN count(n)"))[0][0]
-print(f"   📊 {lbug_nodes} LadybugDB nodes ({lbug_non_ghost} non-ghost)")
-
-# 4. Schema drift — all columns from MEMORYNODE_COLUMN_MIGRATIONS plus base columns
-ALL_COLS = [
-    'is_ghost','strength','decay_rate','last_accessed','dismissal_count','recall_count',
-    'recall_total','recall_successes','bayes_confidence',
-    'memory_type','importance','emotions','themes','source_agent','model',
-    'affect_json','session_key','conversation_id','turn_id','summary','who','fe_score',
-]
-missing = []
-for col in ALL_COLS:
+    print(f"   ❌ sqlite-vec load check failed: {e}")
+    print("      FIX: reinstall sqlite-vec and re-run ./install.sh")
+    sys.exit(1)
+finally:
     try:
-        conn.execute(f"MATCH (n:MemoryNode) RETURN n.{col} LIMIT 0")
+        conn.close()
     except Exception:
-        missing.append(col)
-if missing:
-    print(f"   ❌ Schema drift — missing columns: {', '.join(missing)}")
-    print("      FIX: python3 scripts/init_ladybug.py --db $LADYBUG_DB")
-    sys.exit(2)
-else:
-    print("   ✅ Schema: all required columns present")
+        pass
 
-# 5. SQLite vs LadybugDB node count drift
 try:
-    sq = sqlite3.connect("$SQLITE_DB")
-    sqlite_count = sq.execute("SELECT COUNT(*) FROM memory_nodes WHERE is_ghost = 0").fetchone()[0]
-    sq.close()
-    diff = sqlite_count - lbug_non_ghost
-    if diff > 100:
-        print(f"   ⚠️  SQLite has {sqlite_count} nodes but LadybugDB has {lbug_non_ghost} — {diff} un-migrated")
-        print(f"      FIX: python3 scripts/migrate_sqlite_to_ladybug.py --db $SQLITE_DB --ladybug $LADYBUG_DB")
-    elif diff > 0:
-        print(f"   ✅ Node sync: {diff} SQLite nodes pending migration (within tolerance)")
-    else:
-        print(f"   ✅ Node sync: LadybugDB in sync with SQLite ({lbug_non_ghost} nodes)")
+    from graphqlite import Graph
+    g = Graph(db)
+    g.close()
+    print("   ✅ GraphQLite available (native graph mode enabled)")
+except ImportError:
+    print("   ⚠️  GraphQLite not installed (SQL graph fallback active)")
 except Exception as e:
-    print(f"   ⚠️  Could not compare SQLite vs LadybugDB counts: {e}")
-
-sys.exit(0)
-LBEOF
-)
-        LB_STATUS=$?
-        if [ $LB_STATUS -eq 2 ]; then ISSUES=$((ISSUES + 1)); fi
-        if [ $LB_STATUS -eq 3 ]; then ISSUES=$((ISSUES + 1)); fi
-    else
-        echo "   ❌ NIMA_DB_BACKEND=ladybug but $LADYBUG_DB not found"
-        echo "      FIX: python3 scripts/init_ladybug.py --db $LADYBUG_DB"
-        ISSUES=$((ISSUES + 1))
-    fi
-elif [ -f "$LADYBUG_DB" ]; then
-    echo "   ℹ️  LadybugDB file exists but NIMA_DB_BACKEND=sqlite — set NIMA_DB_BACKEND=ladybug to enable"
-else
-    echo "   ℹ️  LadybugDB not configured (set NIMA_DB_BACKEND=ladybug to enable)"
+    print(f"   ⚠️  GraphQLite installed but unavailable: {e}")
+    print("      FIX: reinstall graphqlite or continue with SQL fallback")
+PYEOF
+    [ $? -ne 0 ] && ISSUES=$((ISSUES + 1))
 fi
 echo ""
 
@@ -552,24 +487,20 @@ else
     WARNINGS=$((WARNINGS + 1))
 fi
 
-# NIMA_DB_BACKEND
-DB_BACKEND="${NIMA_DB_BACKEND:-sqlite}"
-if [ "$DB_BACKEND" = "ladybug" ]; then
-    echo "   ✅ NIMA_DB_BACKEND=ladybug"
-elif [ "$DB_BACKEND" = "sqlite" ]; then
-    echo "   ✅ NIMA_DB_BACKEND=sqlite"
-    [ -f "$LADYBUG_DB" ] && echo "   ℹ️  LadybugDB file exists — consider setting NIMA_DB_BACKEND=ladybug"
+if [ -n "${NIMA_DB_BACKEND:-}" ]; then
+    echo "   ⚠️  NIMA_DB_BACKEND is set (${NIMA_DB_BACKEND}) but ignored in unified DB mode"
+    echo "      FIX: remove NIMA_DB_BACKEND from ~/.nima/.env and openclaw.json env"
+    WARNINGS=$((WARNINGS + 1))
 else
-    echo "   ❌ NIMA_DB_BACKEND=$DB_BACKEND (invalid — use 'ladybug' or 'sqlite')"
-    ISSUES=$((ISSUES + 1))
+    echo "   ✅ Unified DB mode active (nima.db)"
 fi
 
 # Check for old/conflicting env vars
 python3 -c "
 import os
 old_vars = {
-    'NIMA_LADYBUG_ENABLED': 'use NIMA_DB_BACKEND=ladybug instead',
-    'NIMA_STORE':           'use NIMA_DB_BACKEND instead',
+    'NIMA_LADYBUG_ENABLED': 'removed in NIMA 2.0 unified DB mode',
+    'NIMA_STORE':           'removed in NIMA 2.0 unified DB mode',
     'NIMA_LLM_BASE':        'use NIMA_LLM_BASE_URL instead (missing _URL suffix)',
     'NIMA_LLM_KEY':         'use NIMA_LLM_API_KEY instead',
 }
@@ -719,7 +650,8 @@ import importlib, sys
 packages = [
     ('voyageai', '⚠️  voyageai not installed — embedding backfill will fail', 'pip install voyageai', False),
     ('faiss', '⚠️  faiss-cpu not installed — semantic search uses brute force (slow)', 'pip install faiss-cpu', False),
-    ('real_ladybug', '❌ real_ladybug not installed — LadybugDB backend will fail', 'pip install real-ladybug==0.15.2', True),
+    ('sqlite_vec', '❌ sqlite-vec not installed — unified vector search will fail', 'pip install sqlite-vec', True),
+    ('graphqlite', '⚠️  graphqlite not installed — native graph mode disabled (SQL fallback active)', 'pip install graphqlite', False),
 ]
 
 issues = 0
@@ -858,7 +790,7 @@ python3 << 'PYEOF'
 import sqlite3, os, sys
 
 NIMA_HOME = os.path.expanduser(os.environ.get('NIMA_HOME', '~/.nima'))
-sqlite_db = os.path.join(NIMA_HOME, 'memory', 'graph.sqlite')
+sqlite_db = os.path.join(NIMA_HOME, 'memory', 'nima.db')
 
 if not os.path.exists(sqlite_db):
     print("   ℹ️  SQLite DB not found — skipping migration check")

@@ -2,14 +2,17 @@
 """
 NIMA 2.0 — Local FastAPI Server
 ================================
-Thin HTTP wrapper around NIMA's existing query and capture logic.
+Thin HTTP wrapper around NIMA's unified query and capture logic.
 Runs on port 8766. Called exclusively by the OpenClaw plugin.
 
 Endpoints:
   POST /retrieve          — query memories (hebbian_rrf default)
-  POST /memorize          — persist conversation turn to LadybugDB/graph.sqlite
+  POST /memorize          — persist conversation turn to unified nima.db
   GET  /profile/{user_id} — return structured user profile (or best-effort from graph)
   GET  /health            — liveness check
+
+NIMA 2.0: Uses unified SQLite database (nima.db) with sqlite-vec and GraphQLite extensions.
+Legacy LadybugDB support removed.
 
 Author: Stella <stella@nova.ai>
 Co-Authored-By: Nova <nova@nova.ai>
@@ -37,17 +40,23 @@ _repo_root = Path(__file__).parent.parent.parent
 if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
-_recall_hook_dir = Path.home() / ".openclaw" / "workspace" / "nima-core" / "openclaw_hooks" / "nima-recall-live"
+_recall_hook_dir = (
+    Path.home()
+    / ".openclaw"
+    / "workspace"
+    / "nima-core"
+    / "openclaw_hooks"
+    / "nima-recall-live"
+)
 if str(_recall_hook_dir) not in sys.path:
     sys.path.insert(0, str(_recall_hook_dir))
 
 from nima_core.config import (  # noqa: E402
     NIMA_DB_PATH,
     NIMA_HOME,
-    NIMA_LADYBUG_DB,
     NIMA_LOG_LEVEL,
-    NIMA_USE_LADYBUG,
 )
+from nima_core.storage.unified_db import get_unified_conn, unified_retrieve
 
 # ── Logging ────────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -72,6 +81,7 @@ app.add_middleware(
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────
 
+
 class RetrieveRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     topK: int = Field(default=7, ge=1, le=50)
@@ -80,7 +90,9 @@ class RetrieveRequest(BaseModel):
     )
     method: str = Field(default="hebbian_rrf")
     userId: Optional[str] = None
-    tool_name: Optional[str] = None  # Phase 3: filter by tool name from tool_call_memories
+    tool_name: Optional[str] = (
+        None  # Phase 3: filter by tool name from tool_call_memories
+    )
 
 
 class MessageItem(BaseModel):
@@ -104,7 +116,7 @@ class MemorizeRequest(BaseModel):
     sessionKey: Optional[str] = None
     conversationId: Optional[str] = None
     boundaryDetection: bool = False  # Phase 8: enable conversation boundary detection
-    sessionEnded: bool = False        # Phase 8: force flush on session end
+    sessionEnded: bool = False  # Phase 8: force flush on session end
 
 
 class MemoryResult(BaseModel):
@@ -146,21 +158,30 @@ class ProfileResponse(BaseModel):
 
 # ── Retrieve endpoint ──────────────────────────────────────────────────────────
 
+
 @app.post("/retrieve", response_model=RetrieveResponse)
 async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
     """
-    Query NIMA memory using existing ladybug_recall / lazy_recall logic.
-    Wraps the existing hybrid_search (vector + FTS5 + Hebbian) layer.
+    Query NIMA memory using unified_db (sqlite-vec + FTS5 + Hebbian RRF).
+    NIMA 2.0: Uses unified nima.db with native extensions.
     """
     t0 = time.monotonic()
 
     try:
-        from ladybug_recall import lazy_recall  # compat shim (now uses Ollama)
+        from nima_core.embeddings import embed
 
-        raw_results: List[Dict[str, Any]] = lazy_recall(
-            req.query,
-            query_embedding=None,  # let lazy_recall own embedding to avoid double timeout
-            top_k=req.topK,
+        # Get unified DB connection
+        conn = get_unified_conn()
+
+        # Get query embedding for vector search
+        query_vec = embed(req.query) if req.query else None
+
+        # Use unified_retrieve (RRF fusion of vector + FTS5)
+        raw_results = unified_retrieve(
+            conn,
+            query_text=req.query,
+            query_vec=query_vec,
+            limit=req.topK * 3,  # Get extra for filtering
         )
 
         # Optional: filter by memory type (layer) if types specified
@@ -179,14 +200,21 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         memories = [_to_memory_result(r) for r in raw_results[: req.topK]]
         elapsed = (time.monotonic() - t0) * 1000
 
-        logger.info("retrieve: query=%r topK=%d found=%d method=%s elapsed=%.1fms",
-                    req.query[:50], req.topK, len(memories), req.method, elapsed)
+        logger.info(
+            "retrieve: query=%r topK=%d found=%d method=%s elapsed=%.1fms",
+            req.query[:50],
+            req.topK,
+            len(memories),
+            req.method,
+            elapsed,
+        )
 
         # Phase 5: inject profile summary if userId is provided
         profile_summary: Optional[str] = None
         if req.userId:
             try:
                 from nima_core.cognition.profile_manager import ProfileManager
+
                 profile_summary = ProfileManager().get_summary(req.userId, max_facts=5)
             except Exception:
                 pass
@@ -202,13 +230,16 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
 
     except ImportError as exc:
         logger.error("retrieve: ladybug_recall import failed: %s", exc)
-        raise HTTPException(status_code=503, detail=f"Memory backend unavailable: {exc}")
+        raise HTTPException(
+            status_code=503, detail=f"Memory backend unavailable: {exc}"
+        )
     except Exception as exc:
         logger.error("retrieve: unexpected error: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 # ── Memorize endpoint ──────────────────────────────────────────────────────────
+
 
 @app.post("/memorize", response_model=MemorizeResponse)
 async def memorize(req: MemorizeRequest) -> MemorizeResponse:
@@ -227,8 +258,13 @@ async def memorize(req: MemorizeRequest) -> MemorizeResponse:
 
         elapsed = (time.monotonic() - t0) * 1000
 
-        logger.info("memorize: msgs=%d toolCalls=%d stored=%s elapsed=%.1fms",
-                    len(req.messages), len(req.toolCalls), stored, elapsed)
+        logger.info(
+            "memorize: msgs=%d toolCalls=%d stored=%s elapsed=%.1fms",
+            len(req.messages),
+            len(req.toolCalls),
+            stored,
+            elapsed,
+        )
 
         return MemorizeResponse(
             ok=True,
@@ -249,6 +285,7 @@ async def memorize(req: MemorizeRequest) -> MemorizeResponse:
 
 
 # ── Profile endpoint ───────────────────────────────────────────────────────────
+
 
 @app.get("/profile/{user_id}", response_model=ProfileResponse)
 async def get_profile(user_id: str) -> ProfileResponse:
@@ -298,25 +335,27 @@ async def get_profile(user_id: str) -> ProfileResponse:
 
 # ── Health endpoint ────────────────────────────────────────────────────────────
 
+
 @app.get("/health")
 async def health() -> Dict[str, Any]:
     """Liveness check with storage status."""
-    graph_ok = NIMA_DB_PATH.exists()
-    ladybug_ok = NIMA_LADYBUG_DB.exists() if NIMA_USE_LADYBUG else None
+    from nima_core.storage.unified_db import HAS_GRAPHQLITE
+
+    unified_ok = NIMA_DB_PATH.exists()
 
     return {
         "ok": True,
         "version": "2.0.0",
         "storage": {
-            "graph_sqlite": str(NIMA_DB_PATH),
-            "graph_exists": graph_ok,
-            "ladybug_lbug": str(NIMA_LADYBUG_DB) if NIMA_USE_LADYBUG else None,
-            "ladybug_exists": ladybug_ok,
+            "unified_db": str(NIMA_DB_PATH),
+            "unified_exists": unified_ok,
+            "graphqlite_available": HAS_GRAPHQLITE,
         },
     }
 
 
 # ── Internal helpers ───────────────────────────────────────────────────────────
+
 
 def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
     """Convert ladybug_recall result dict to MemoryResult schema."""
@@ -423,7 +462,6 @@ async def _store_turn(req: MemorizeRequest) -> bool:
     if not input_text and not output_text:
         return False
 
-
     graph_db = str(NIMA_DB_PATH)
     turn_id = f"api_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
     timestamp = int(time.time() * 1000)
@@ -443,8 +481,15 @@ async def _store_turn(req: MemorizeRequest) -> bool:
                (timestamp, layer, text, summary, who, affect_json, session_key,
                 conversation_id, turn_id, fe_score)
                VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6)""",
-            (timestamp, input_text, summary_input, input_who,
-             session_key, conversation_id, turn_id),
+            (
+                timestamp,
+                input_text,
+                summary_input,
+                input_who,
+                session_key,
+                conversation_id,
+                turn_id,
+            ),
         )
         input_id = cur.lastrowid
 
@@ -453,8 +498,14 @@ async def _store_turn(req: MemorizeRequest) -> bool:
                (timestamp, layer, text, summary, who, affect_json, session_key,
                 conversation_id, turn_id, fe_score)
                VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6)""",
-            (timestamp, output_text, summary_output,
-             session_key, conversation_id, turn_id),
+            (
+                timestamp,
+                output_text,
+                summary_output,
+                session_key,
+                conversation_id,
+                turn_id,
+            ),
         )
         output_id = cur.lastrowid
 
@@ -476,8 +527,12 @@ async def _store_turn(req: MemorizeRequest) -> bool:
 
         conn.commit()
         conn.close()
-        logger.debug("_store_turn: committed turn_id=%s input_id=%d output_id=%d",
-                     turn_id, input_id, output_id)
+        logger.debug(
+            "_store_turn: committed turn_id=%s input_id=%d output_id=%d",
+            turn_id,
+            input_id,
+            output_id,
+        )
 
         # Phase 4: async MemCell extraction — fire-and-forget
         asyncio.create_task(_extract_and_persist(input_id, input_text))
@@ -494,7 +549,9 @@ async def _store_turn(req: MemorizeRequest) -> bool:
         return False
 
 
-def _maybe_store_tool_calls(conn: Any, memory_id: int, tool_calls: List[ToolCallItem]) -> None:
+def _maybe_store_tool_calls(
+    conn: Any, memory_id: int, tool_calls: List[ToolCallItem]
+) -> None:
     """
     Persist tool calls to tool_call_memories table if it exists.
     The table is created by NIMA 2.0 Phase 3 migration.
@@ -550,14 +607,22 @@ async def _store_with_boundary(req: "MemorizeRequest") -> bool:
 
         logger.debug(
             "_store_with_boundary: conv=%s trigger=%s should_flush=%s msgs=%d",
-            req.conversationId, result.trigger, result.should_flush, result.message_count,
+            req.conversationId,
+            result.trigger,
+            result.should_flush,
+            result.message_count,
         )
 
         if result.should_flush:
             # Use the flushed buffer messages instead of the raw request messages
             if result.buffer_messages:
                 flushed_req = MemorizeRequest(
-                    messages=[MessageItem(role=m.get("role", "user"), content=m.get("content", "")) for m in result.buffer_messages],
+                    messages=[
+                        MessageItem(
+                            role=m.get("role", "user"), content=m.get("content", "")
+                        )
+                        for m in result.buffer_messages
+                    ],
                     toolCalls=req.toolCalls,
                     userId=req.userId,
                     sessionKey=req.sessionKey,
@@ -567,7 +632,9 @@ async def _store_with_boundary(req: "MemorizeRequest") -> bool:
         return False  # Not yet time to store; buffered
 
     except Exception as exc:
-        logger.warning("_store_with_boundary: error, falling back to direct store: %s", exc)
+        logger.warning(
+            "_store_with_boundary: error, falling back to direct store: %s", exc
+        )
         return await _store_turn(req)
 
 
@@ -660,7 +727,11 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
         edges = extractor.create_graph_edges_from_cell(memory_id, cell)
         logger.debug(
             "_extract_and_persist: id=%d type=%s importance=%.2f edges=%d method=%s",
-            memory_id, cell.memory_type, cell.importance_hint, edges, cell.extraction_method,
+            memory_id,
+            cell.memory_type,
+            cell.importance_hint,
+            edges,
+            cell.extraction_method,
         )
     except Exception as exc:
         logger.debug("_extract_and_persist: non-fatal error: %s", exc)
@@ -688,6 +759,7 @@ def _load_profile_from_db(db_path: str, user_id: str) -> Optional[Dict[str, Any]
 
 
 # ── Entrypoint ─────────────────────────────────────────────────────────────────
+
 
 def main() -> None:
     port = int(os.environ.get("NIMA_API_PORT", "8766"))

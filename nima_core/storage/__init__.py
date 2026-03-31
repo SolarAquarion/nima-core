@@ -6,11 +6,14 @@ Provides cognitive memory primitives for ACT-R temporal decay,
 Hebbian associative learning, Bayesian confidence scoring, and
 protocol governance.
 
+NIMA 2.0: Uses unified SQLite database with sqlite-vec and GraphQLite extensions.
+Legacy LadybugDB support removed.
+
 Modules
 -------
-temporal_decay
-    ACT-R base-level activation scorer.  Tracks access history and
-    computes activation scores using the formula B_i = ln(Σ t_j^(-d)).
+unified_db
+    NIMA 2.0 unified SQLite database with all extensions (sqlite-vec, GraphQLite).
+    Single-file storage replacing graph.sqlite + embedding_cache.db + LadybugDB.
 
 hebbian_updater
     Hebbian edge-weight manager for the memory graph.  Strengthens
@@ -46,6 +49,7 @@ migration_manager
 
 Typical import::
 
+    from nima_core.storage.unified_db import get_unified_conn, unified_retrieve
     from nima_core.storage.hebbian_updater import HebbianGraphUpdater
     from nima_core.storage.protocol_store  import ProtocolStore, seed_protocols
     from nima_core.storage.hyperbolic_memory import HyperbolicSemanticMemory
@@ -54,22 +58,27 @@ Typical import::
     from nima_core.storage.persistent_memory import PersistentMemory
 """
 
+from .unified_db import get_unified_conn, unified_retrieve, get_unified_graph
 from .hebbian_updater import HebbianGraphUpdater
-from .protocol_store  import ProtocolStore, seed_protocols
-from .ladybug_guard   import ladybug_open_safe, ladybug_health_check, get_recovery_history
+from .protocol_store import ProtocolStore, seed_protocols
 from .memory_graph import MemoryGraph
 from .memory_manager import MemoryManager, MemoryLimits
 
 # Optional: requires torch
 try:
     from .persistent_memory import PersistentMemory, PersistenceConfig
+
     HAS_PERSISTENT = True
 except ImportError:
     PersistentMemory = None  # type: ignore
     PersistenceConfig = None  # type: ignore
     HAS_PERSISTENT = False
 try:
-    from nima_core.experimental.hyperbolic_memory import HyperbolicSemanticMemory, build_default_hierarchy
+    from nima_core.experimental.hyperbolic_memory import (
+        HyperbolicSemanticMemory,
+        build_default_hierarchy,
+    )
+
     HAS_HYPERBOLIC = True
 except ImportError:
     HyperbolicSemanticMemory = None  # type: ignore
@@ -77,18 +86,16 @@ except ImportError:
     HAS_HYPERBOLIC = False
 
 __all__ = [
+    # NIMA 2.0 Unified Database
+    "get_unified_conn",
+    "unified_retrieve",
+    "get_unified_graph",
     # Core scoring primitives
-    "ACTRDecayScorer",
     "HebbianGraphUpdater",
-    "BayesianScorer",
     # Protocol governance
     "ProtocolStore",
     "seed_protocols",
-    # Ladybug safety
-    "ladybug_open_safe",
-    "ladybug_health_check",
-    "get_recovery_history",
-    # Memory architecture (forward-ported from lilu_core)
+    # Memory architecture
     "HyperbolicSemanticMemory",
     "build_default_hierarchy",
     "MemoryGraph",
