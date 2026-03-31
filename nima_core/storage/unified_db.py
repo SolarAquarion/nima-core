@@ -284,10 +284,11 @@ def _create_schema(conn: Any) -> None:
         -- Tool call memories (Phase 3)
         CREATE TABLE IF NOT EXISTS tool_call_memories (
             id INTEGER PRIMARY KEY,
-            turn_id TEXT,
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
             tool_name TEXT,
-            input_json TEXT,
-            output_json TEXT,
+            tool_params TEXT,
+            tool_result TEXT,
+            success INTEGER DEFAULT 1,
             timestamp INTEGER,
             session_key TEXT,
             created_at INTEGER  -- Unix epoch
