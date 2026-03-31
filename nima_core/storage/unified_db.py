@@ -87,6 +87,13 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
 def _create_schema(conn: Any) -> None:
     """Create all tables if they don't exist."""
     conn.execute("PRAGMA foreign_keys = ON")
+
+    # Migration: Add workspace_path to existing memory_nodes table
+    try:
+        conn.execute("ALTER TABLE memory_nodes ADD COLUMN workspace_path TEXT")
+    except Exception:
+        pass  # Column already exists
+
     conn.executescript("""
         -- Core memory nodes
         CREATE TABLE IF NOT EXISTS memory_nodes (
