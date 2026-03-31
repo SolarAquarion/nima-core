@@ -40,6 +40,10 @@ _ALLOWED_TABLES = frozenset(
         "profiles",
         "tool_call_memories",
         "memories_vec",
+        "entities",
+        "memory_entities",
+        "knowledge_relations",
+        "memory_kernels",
     }
 )
 
@@ -280,6 +284,53 @@ def _create_schema(conn: Any) -> None:
             created_at INTEGER  -- Unix epoch
         );
 
+        -- NIMA 2.0: Knowledge Graph Entities (from KnowledgeMiner)
+        CREATE TABLE IF NOT EXISTS entities (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,              -- "David", "NIMA", "AtlasDB"
+            type TEXT NOT NULL,              -- "Person", "Project", "Concept", "File"
+            attributes TEXT,                 -- JSON: {"role": "developer", "status": "active"}
+            first_seen INTEGER,              -- timestamp (Unix epoch ms)
+            last_seen INTEGER,               -- timestamp (Unix epoch ms)
+            occurrence_count INTEGER DEFAULT 1,
+            workspace_path TEXT              -- "where is it?" context
+        );
+
+        -- NIMA 2.0: Junction table for memory-entity relationships
+        CREATE TABLE IF NOT EXISTS memory_entities (
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            extraction_confidence REAL DEFAULT 1.0,
+            extracted_at INTEGER,            -- timestamp
+            PRIMARY KEY (memory_id, entity_id)
+        );
+
+        -- NIMA 2.0: Knowledge Relations (from KnowledgeMiner relationships)
+        CREATE TABLE IF NOT EXISTS knowledge_relations (
+            id INTEGER PRIMARY KEY,
+            source_entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            target_entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            relation TEXT NOT NULL,          -- "works_for", "created", "part_of", "located_in"
+            confidence REAL DEFAULT 1.0,
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            first_seen INTEGER,              -- timestamp
+            occurrence_count INTEGER DEFAULT 1
+        );
+
+        -- NIMA 2.0: MemoryKernel structured data
+        CREATE TABLE IF NOT EXISTS memory_kernels (
+            memory_id INTEGER PRIMARY KEY REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            core_fact TEXT,                  -- "David fixed AtlasDB crash"
+            memory_type TEXT,                -- "case", "semantic", "episodic", "skill"
+            topic TEXT,                      -- "software/bugfix", "database/maintenance"
+            importance_hint REAL,            -- 0.0-1.0
+            affect_signal TEXT,              -- "neutral", "positive", "negative"
+            entities_json TEXT,              -- JSON cache of extracted entities
+            relations_json TEXT,             -- JSON cache of extracted relations
+            extracted_at INTEGER,            -- when KnowledgeMiner ran
+            extraction_latency_ms INTEGER    -- performance tracking
+        );
+
         -- Indexes
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_layer ON memory_nodes(layer);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_timestamp ON memory_nodes(timestamp);
@@ -290,6 +341,20 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_tool_call_memories_turn ON tool_call_memories(turn_id);
         CREATE INDEX IF NOT EXISTS idx_tool_call_memories_tool ON tool_call_memories(tool_name);
         CREATE INDEX IF NOT EXISTS idx_embedding_cache_last_accessed ON embedding_cache(last_accessed);
+        
+        -- NIMA 2.0: Knowledge graph indexes
+        CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
+        CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);
+        CREATE INDEX IF NOT EXISTS idx_entities_workspace ON entities(workspace_path);
+        CREATE INDEX IF NOT EXISTS idx_memory_entities_memory ON memory_entities(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_memory_entities_entity ON memory_entities(entity_id);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_source ON knowledge_relations(source_entity_id);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_target ON knowledge_relations(target_entity_id);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_relation ON knowledge_relations(relation);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_memory ON knowledge_relations(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_memory_kernels_type ON memory_kernels(memory_type);
+        CREATE INDEX IF NOT EXISTS idx_memory_kernels_topic ON memory_kernels(topic);
+        CREATE INDEX IF NOT EXISTS idx_memory_kernels_importance ON memory_kernels(importance_hint);
     """)
 
     # Vector table — created separately (sqlite-vec syntax)
