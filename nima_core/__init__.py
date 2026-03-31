@@ -40,6 +40,12 @@ from .metrics import (
     MEMORY_STORE_MS,
 )
 from .connection_pool import get_pool
+from .cache import (
+    CachedEmbedder,
+    LRUEmbeddingCache,
+    FastMemoryIndex,
+    get_cached_embedder,
+)
 
 __all__ = [
     "DynamicAffectSystem",
@@ -68,6 +74,11 @@ __all__ = [
     "AFFECT_UPDATE_MS",
     "MEMORY_STORE_MS",
     "get_pool",
+    # Cache
+    "CachedEmbedder",
+    "LRUEmbeddingCache",
+    "FastMemoryIndex",
+    "get_cached_embedder",
 ]
 # Memory pruner (optional - may fail if ladybug not available)
 try:
