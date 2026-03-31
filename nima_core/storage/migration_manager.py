@@ -497,7 +497,7 @@ def get_default_migrations() -> List[Migration]:
 
             CREATE TABLE IF NOT EXISTS ner_extraction_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                memory_idx INTEGER,
+                memory_id INTEGER,
                 text_hash TEXT NOT NULL,
                 entities_found INTEGER DEFAULT 0,
                 relations_found INTEGER DEFAULT 0,
@@ -514,8 +514,8 @@ def get_default_migrations() -> List[Migration]:
             CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp
             ON ner_extraction_log(timestamp);
 
-            CREATE INDEX IF NOT EXISTS idx_ner_log_memory_idx
-            ON ner_extraction_log(memory_idx);
+            CREATE INDEX IF NOT EXISTS idx_ner_log_memory_id
+            ON ner_extraction_log(memory_id);
         """,
         )
     )
