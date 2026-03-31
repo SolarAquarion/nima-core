@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """
-Memory Pruner — Generic Version for nima-core
-Episodic distillation → file-based suppression registry → zero SIGSEGV risk.
+Memory Pruner — NIMA 2.0 Unified Version
+Episodic distillation → unified DB suppression → workspace-aware.
 
 Architecture:
 1. Score memories in Python (read-only queries = safe)
 2. Distill sessions to semantic gists via LLM
-3. Write pruned IDs to suppression_registry.json
-4. Caller filters suppressed IDs at read time (no DB writes)
+3. Write pruned IDs to memory_nodes.is_ghost flag
+4. Store distillates in memory_nodes.core_fact
+
+NIMA 2.0: Uses unified SQLite database (nima.db) with all extensions.
+Legacy LadybugDB support removed.
 
 Environment Variables:
-- NIMA_DB_PATH: Path to LadybugDB (default: ~/.nima/memory/ladybug.lbug)
+- NIMA_DB_PATH: Path to unified DB (default: ~/.nima/memory/nima.db)
 - NIMA_DATA_DIR: Base data directory (default: ~/.nima/memory)
-- NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config (optional, falls back to extractive)
+- NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config
 """
 
 import os
@@ -127,42 +130,12 @@ def list_suppressed(show_expired=False):
 
 def get_conn():
     """
-    Get database connection.
-    Tries real_ladybug first, falls back to ladybug.
+    Get database connection to unified nima.db.
+    NIMA 2.0: Uses standard SQLite with sqlite-vec extension.
     """
-    # Try real_ladybug first (preferred)
-    try:
-        from real_ladybug import Database, Connection
+    from nima_core.storage.unified_db import get_unified_conn
 
-        db = Database(DB_PATH)
-        conn = Connection(db)
-        try:
-            conn.execute("LOAD VECTOR")
-        except Exception:
-            pass
-        return conn
-    except ImportError:
-        pass
-
-    # Fallback to ladybug
-    try:
-        import importlib
-
-        ladybug_module = importlib.import_module("ladybug")
-        Database = ladybug_module.Database
-        Connection = ladybug_module.Connection
-
-        db = Database(DB_PATH)
-        conn = Connection(db)
-        try:
-            conn.execute("LOAD VECTOR")
-        except Exception:
-            pass
-        return conn
-    except ImportError:
-        pass
-
-    raise ImportError("Neither real_ladybug nor ladybug package available")
+    return get_unified_conn()
 
 
 def get_candidates(min_age_days=7, layers=None, db_path=None):
@@ -538,23 +511,9 @@ def run_pruner(
         LOG_PATH.parent.mkdir(exist_ok=True)
         LOG_PATH.write_text(json.dumps(history[-30:], indent=2))
 
-        # Sync ghost marks to LadybugDB
-        try:
-            from nima_core.dream_db_sync import (
-                sync_pruner_to_ladybug,
-                _get_ladybug_conn,
-            )
-
-            lb_conn = _get_ladybug_conn()
-            if lb_conn:
-                ghost_result = sync_pruner_to_ladybug(lb_conn)
-                print(
-                    "  LadybugDB ghost sync: {ghosted} marked".format(
-                        ghosted=ghost_result.get("ghosted", 0)
-                    )
-                )
-        except Exception as e:
-            print("  LadybugDB ghost sync skipped: {err}".format(err=e))
+        # NIMA 2.0: Ghost marks are already in unified DB via is_ghost flag
+        # No separate sync needed - all in nima.db
+        print("  Ghost marks persisted to unified DB (nima.db)")
 
     print(
         "\nDone: {distilled} sessions distilled, {suppressed} turns suppressed".format(
