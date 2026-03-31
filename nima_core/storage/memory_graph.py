@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
-from nima_core.cognition.ner_extractor import KnowledgeMiner
+from nima_core.cognition.knowledge_miner import KnowledgeMiner
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.llm_adapter import NIMALLMAdapter
 
@@ -119,7 +119,9 @@ class NEREnrichmentWorker:
         self._queue.put((memory_idx, text))
 
     def _run(self) -> None:
-        extractor = self.graph.ner_extractor or KnowledgeMiner(llm_client=NIMALLMAdapter())
+        extractor = self.graph.ner_extractor or KnowledgeMiner(
+            llm_client=NIMALLMAdapter()
+        )
         while not self._stop.is_set():
             try:
                 memory_idx, text = self._queue.get(timeout=0.25)
@@ -133,7 +135,9 @@ class NEREnrichmentWorker:
                 self.graph._log_ner_extraction(memory_idx, text, result, latency_ms)
                 self.graph.apply_ner_enrichment(memory_idx, result)
             except Exception as exc:  # pragma: no cover
-                logger.warning("NER enrichment failed for memory %s: %s", memory_idx, exc)
+                logger.warning(
+                    "NER enrichment failed for memory %s: %s", memory_idx, exc
+                )
             finally:
                 self._queue.task_done()
 
@@ -174,7 +178,8 @@ class MemoryGraph:
         definition: str,
     ) -> None:
         columns = {
-            row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+            row[1]
+            for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
         }
         if column_name not in columns:
             conn.execute(
@@ -246,7 +251,9 @@ class MemoryGraph:
                 """
             )
 
-            self._ensure_column(conn, "entities", "attributes_json", "TEXT DEFAULT NULL")
+            self._ensure_column(
+                conn, "entities", "attributes_json", "TEXT DEFAULT NULL"
+            )
             self._ensure_column(
                 conn, "entities", "extraction_method", "TEXT DEFAULT 'keyword'"
             )
@@ -269,9 +276,7 @@ class MemoryGraph:
             self._ensure_column(conn, "ner_extraction_log", "attempted_at", "TEXT")
             self._ensure_column(conn, "ner_extraction_log", "status", "TEXT")
             self._ensure_column(conn, "ner_extraction_log", "error", "TEXT")
-            self._ensure_column(
-                conn, "ner_extraction_log", "entities_added", "INTEGER"
-            )
+            self._ensure_column(conn, "ner_extraction_log", "entities_added", "INTEGER")
             self._ensure_column(
                 conn, "ner_extraction_log", "relations_added", "INTEGER"
             )
@@ -558,7 +563,9 @@ class MemoryGraph:
                         )
                         if entity_id > 0:
                             memory_entity_ids.append(entity_id)
-                            self._upsert_memory_entity_link(conn, idx, entity_id, entity_type)
+                            self._upsert_memory_entity_link(
+                                conn, idx, entity_id, entity_type
+                            )
 
                 ner_payload = {"entities": [], "relations": []}
                 if self.ner_extractor is not None:
@@ -570,7 +577,9 @@ class MemoryGraph:
                                 timestamp=timestamp,
                             )
                         except TypeError:
-                            raw_result = self.ner_extractor.extract(content, NIMA_ONTOLOGY)
+                            raw_result = self.ner_extractor.extract(
+                                content, NIMA_ONTOLOGY
+                            )
                         ner_payload = self._coerce_ner_result(raw_result)
 
                         llm_entity_ids: Dict[str, int] = {}
@@ -581,7 +590,9 @@ class MemoryGraph:
                             entity_id = self._get_or_create_entity(
                                 conn,
                                 name,
-                                self._normalize_llm_entity_type(str(entity.get("type", ""))),
+                                self._normalize_llm_entity_type(
+                                    str(entity.get("type", ""))
+                                ),
                                 timestamp=timestamp,
                                 extraction_method="llm",
                                 attributes=entity.get("attributes") or {},
@@ -591,12 +602,18 @@ class MemoryGraph:
                                 conn,
                                 idx,
                                 entity_id,
-                                self._normalize_llm_entity_type(str(entity.get("type", ""))),
+                                self._normalize_llm_entity_type(
+                                    str(entity.get("type", ""))
+                                ),
                             )
 
                         for relation in ner_payload["relations"]:
-                            source_id = llm_entity_ids.get(str(relation.get("source", "")).lower())
-                            target_id = llm_entity_ids.get(str(relation.get("target", "")).lower())
+                            source_id = llm_entity_ids.get(
+                                str(relation.get("source", "")).lower()
+                            )
+                            target_id = llm_entity_ids.get(
+                                str(relation.get("target", "")).lower()
+                            )
                             if source_id and target_id:
                                 self._add_edge(
                                     conn,
@@ -713,7 +730,9 @@ class MemoryGraph:
             ).fetchall()
         return [int(row[0]) for row in rows]
 
-    def query_connections(self, entity_name: str, limit: int = 15) -> List[Dict[str, Any]]:
+    def query_connections(
+        self, entity_name: str, limit: int = 15
+    ) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT id FROM entities WHERE name = ?",
@@ -792,7 +811,9 @@ class MemoryGraph:
 
     def get_stats(self) -> Dict[str, Any]:
         with self._connect() as conn:
-            total_entities = int(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
+            total_entities = int(
+                conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+            )
             total_edges = int(conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0])
             type_counts = conn.execute(
                 "SELECT type, COUNT(*) FROM entities GROUP BY type ORDER BY COUNT(*) DESC"
