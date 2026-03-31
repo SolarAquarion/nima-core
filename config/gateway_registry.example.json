@@ -1,0 +1,30 @@
+{
+  "gateways": [
+    {
+      "gateway_id": "nova",
+      "label": "Nova",
+      "memory_url": "http://127.0.0.1:8766",
+      "enabled": true,
+      "priority": 100,
+      "tags": ["primary", "local"]
+    },
+    {
+      "gateway_id": "lilu",
+      "label": "Lilu",
+      "memory_url": "http://100.79.171.119:8766",
+      "enabled": true,
+      "priority": 80,
+      "tags": ["remote", "secondary"]
+    },
+    {
+      "gateway_id": "knox",
+      "label": "Knox",
+      "memory_url": "http://100.64.32.10:8766",
+      "enabled": false,
+      "priority": 60,
+      "tags": ["remote", "experimental"]
+    }
+  ],
+  "version": "1.0",
+  "updated_at": 1711900800
+}

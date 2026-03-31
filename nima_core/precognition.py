@@ -6,8 +6,8 @@ NIMA Precognition — Proposal #4: Precognitive Memory Injection
 Mine temporal patterns from memory, generate predictions via LLM,
 and inject the most relevant precognitions into agent prompts.
 
-v2.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
-LadybugDB Cypher. Compatible with both backends.
+v2.0: Uses unified SQLite (nima.db) instead of legacy split stores or
+LadybugDB Cypher.
 
 Usage:
     from nima_core.precognition import NimaPrecognition
@@ -32,26 +32,18 @@ import hashlib
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
+from nima_core.config import NIMA_DB_PATH
 from nima_core.llm_config import resolve_llm_config
+from nima_core.storage.unified_db import get_memories_by_entity, get_unified_conn
 
 logger = logging.getLogger(__name__)
 
+
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
-    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-    db_env = os.environ.get("NIMA_DB_PATH")
-    if db_env:
-        p = Path(db_env).expanduser()
-        if p.exists():
-            return p
-    # Prefer unified nima.db if it exists (post-migration)
-    nima_db = nima_home / "memory" / "nima.db"
-    if nima_db.exists():
-        return nima_db
-    # Default to nima.db (unified post-migration DB)
-    return nima_home / "memory" / "nima.db"
+    """Return the configured unified NIMA database path."""
+    return Path(NIMA_DB_PATH).expanduser()
 
 
 class NimaPrecognition:
@@ -59,11 +51,11 @@ class NimaPrecognition:
     Mine temporal patterns from SQLite memory and generate predictions.
     Predictions are stored locally and injected into agent prompts.
 
-    Reads from unified nima.db (or graph.sqlite) using standard sqlite3.
-    No LadybugDB / Cypher dependency.
+    Reads and writes to the unified ``nima.db`` SQLite database.
+    No legacy split-DB or LadybugDB/Cypher dependency.
     """
 
-    DEFAULT_PRECOG_DB = "~/.nima/memory/precognitions.sqlite"
+    DEFAULT_PRECOG_DB = str(NIMA_DB_PATH)
 
     def __init__(
         self,
@@ -81,12 +73,10 @@ class NimaPrecognition:
         min_prediction_confidence: float = 0.6,
         min_predictions_to_store: int = 1,
     ):
-        # Resolve SQLite source DB (nima.db or graph.sqlite)
         if db_path is not None:
             self.db_path: Optional[Path] = Path(db_path).expanduser()
         else:
-            candidate = _default_nima_db()
-            self.db_path = candidate if candidate.exists() else None
+            self.db_path = _default_nima_db()
 
         self.precog_db_path = Path(
             precog_db_path or self.DEFAULT_PRECOG_DB
@@ -97,7 +87,9 @@ class NimaPrecognition:
         self.llm_base_url = llm_config.base_url
         self.llm_api_key = llm_config.api_key
         self.llm_model = llm_config.model
-        self.voyage_api_key = voyage_api_key or os.environ.get("VOYAGE_API_KEY", "")  # kept for compat, unused
+        self.voyage_api_key = voyage_api_key or os.environ.get(
+            "VOYAGE_API_KEY", ""
+        )  # kept for compat, unused
         self.lookback_days = lookback_days
         self.min_memory_count = max(1, int(min_memory_count))
         self.min_pattern_count = max(1, int(min_pattern_count))
@@ -134,8 +126,9 @@ class NimaPrecognition:
         """Lazily initialise the precognitions SQLite connection."""
         if self._conn is None:
             self.precog_db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(self.precog_db_path))
-            self._conn.execute("""
+            conn = cast(sqlite3.Connection, get_unified_conn(self.precog_db_path))
+            self._conn = conn
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS precognitions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     what TEXT NOT NULL,
@@ -153,17 +146,18 @@ class NimaPrecognition:
                     embedding BLOB
                 )
             """)
-            self._conn.commit()
-        return self._conn
+            conn.commit()
+        return cast(sqlite3.Connection, self._conn)
 
-    # ── Memory source (reads from nima.db or graph.sqlite) ───────────────────
+    # ── Memory source (reads from unified nima.db) ───────────────────────────
 
     def _open_source(self) -> Optional[sqlite3.Connection]:
-        """Open a read-only connection to the source memory database."""
-        if self.db_path is None or not self.db_path.exists():
+        """Open a connection to the unified source memory database."""
+        if self.db_path is None:
             return None
-        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
+        conn = get_unified_conn(self.db_path)
+        if hasattr(conn, "row_factory"):
+            conn.row_factory = sqlite3.Row
         return conn
 
     # ── Readiness check ───────────────────────────────────────────────────────
@@ -225,12 +219,24 @@ class NimaPrecognition:
         try:
             rows = src.execute(
                 """
-                SELECT timestamp, who, text, summary, themes
-                FROM memory_nodes
-                WHERE is_ghost = 0
-                  AND timestamp >= ?
-                  AND layer IN ('input', 'contemplation', 'output', 'episodic', 'semantic')
-                ORDER BY timestamp ASC
+                SELECT
+                    mn.id,
+                    mn.timestamp,
+                    mn.who,
+                    mn.text,
+                    mn.summary,
+                    mn.themes,
+                    mk.topic,
+                    COALESCE(GROUP_CONCAT(DISTINCT e.name), '') AS entity_names
+                FROM memory_nodes mn
+                LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
+                LEFT JOIN memory_entities me ON me.memory_id = mn.id
+                LEFT JOIN entities e ON e.id = me.entity_id
+                WHERE mn.is_ghost = 0
+                  AND mn.timestamp >= ?
+                  AND mn.layer IN ('input', 'contemplation', 'output', 'episodic', 'semantic')
+                GROUP BY mn.id, mn.timestamp, mn.who, mn.text, mn.summary, mn.themes, mk.topic
+                ORDER BY mn.timestamp ASC
                 """,
                 (cutoff_ms,),
             ).fetchall()
@@ -242,16 +248,29 @@ class NimaPrecognition:
 
         time_buckets: Dict[str, List] = defaultdict(list)
         for row in rows:
-            ts_ms = row[0]
-            who = row[1]
-            text = row[2]
-            summary = row[3]
-            themes = row[4]
+            ts_ms = row[1]
+            who = row[2]
+            text = row[3]
+            summary = row[4]
+            themes = row[5]
+            topic = row[6]
+            entities_csv = row[7]
             try:
                 dt = datetime.fromtimestamp(float(ts_ms) / 1000)
                 bucket = f"{dt.strftime('%A')}_{dt.hour:02d}"
                 time_buckets[bucket].append(
-                    {"who": who, "text": text, "summary": summary, "themes": themes}
+                    {
+                        "who": who,
+                        "text": text,
+                        "summary": summary,
+                        "themes": themes,
+                        "topic": topic,
+                        "entities": [
+                            ent.strip()
+                            for ent in str(entities_csv or "").split(",")
+                            if ent.strip()
+                        ],
+                    }
                 )
             except Exception:
                 continue
@@ -263,9 +282,12 @@ class NimaPrecognition:
 
             who_counts: Dict[str, int] = defaultdict(int)
             theme_counts: Dict[str, int] = defaultdict(int)
+            entity_counts: Dict[str, int] = defaultdict(int)
             for m in mems:
                 if m["who"] and m["who"] not in ("self", "unknown", ""):
                     who_counts[m["who"]] += 1
+                if m.get("topic"):
+                    theme_counts[str(m["topic"])] += 1
                 if m.get("themes"):
                     try:
                         tl = (
@@ -278,18 +300,24 @@ class NimaPrecognition:
                                 theme_counts[t] += 1
                     except Exception:
                         pass
+                for entity_name in m.get("entities", []):
+                    entity_counts[entity_name] += 1
 
             top_who = sorted(who_counts.items(), key=lambda x: x[1], reverse=True)[:2]
-            top_themes = sorted(
-                theme_counts.items(), key=lambda x: x[1], reverse=True
+            top_themes = sorted(theme_counts.items(), key=lambda x: x[1], reverse=True)[
+                :5
+            ]
+            top_entities = sorted(
+                entity_counts.items(), key=lambda x: x[1], reverse=True
             )[:5]
-            if top_who or top_themes:
+            if top_who or top_themes or top_entities:
                 patterns.append(
                     {
                         "bucket": bucket,
                         "frequency": len(mems),
                         "common_who": [w[0] for w in top_who],
                         "common_themes": [t[0] for t in top_themes],
+                        "common_entities": [e[0] for e in top_entities],
                         "sample_memories": [
                             (m["summary"] or m["text"] or "")[:100] for m in mems[:3]
                         ],
@@ -297,9 +325,143 @@ class NimaPrecognition:
                     }
                 )
 
+        patterns.extend(self.mine_entity_patterns())
+
         logger.info(
             "Mined %d patterns from %d time buckets", len(patterns), len(time_buckets)
         )
+        return patterns
+
+    def mine_entity_patterns(self, min_occurrences: int = 2) -> List[Dict[str, Any]]:
+        src = self._open_source()
+        if src is None:
+            return []
+
+        cutoff_ms = int(
+            (datetime.now() - timedelta(days=self.lookback_days)).timestamp() * 1000
+        )
+
+        patterns: List[Dict[str, Any]] = []
+        try:
+            people = src.execute(
+                """
+                SELECT e.name, COUNT(DISTINCT me.memory_id) AS mention_count
+                FROM entities e
+                JOIN memory_entities me ON me.entity_id = e.id
+                JOIN memory_nodes mn ON mn.id = me.memory_id
+                WHERE e.type = 'Person'
+                  AND mn.is_ghost = 0
+                  AND mn.timestamp >= ?
+                GROUP BY e.name
+                HAVING mention_count >= ?
+                ORDER BY mention_count DESC
+                LIMIT 30
+                """,
+                (cutoff_ms, min_occurrences),
+            ).fetchall()
+
+            for person_name, mention_count in people:
+                person_memories = get_memories_by_entity(
+                    src,
+                    entity_name=str(person_name),
+                    entity_type="Person",
+                    limit=250,
+                )
+                if len(person_memories) < min_occurrences:
+                    continue
+
+                related_entities = src.execute(
+                    """
+                    SELECT e2.name, e2.type, COUNT(*) AS co_mentions
+                    FROM entities ep
+                    JOIN memory_entities mep ON mep.entity_id = ep.id
+                    JOIN memory_entities me2 ON me2.memory_id = mep.memory_id
+                    JOIN entities e2 ON e2.id = me2.entity_id
+                    JOIN memory_nodes mn ON mn.id = mep.memory_id
+                    WHERE ep.name = ?
+                      AND ep.type = 'Person'
+                      AND e2.id != ep.id
+                      AND mn.is_ghost = 0
+                      AND mn.timestamp >= ?
+                    GROUP BY e2.name, e2.type
+                    ORDER BY co_mentions DESC
+                    LIMIT 5
+                    """,
+                    (person_name, cutoff_ms),
+                ).fetchall()
+
+                relation_rows = src.execute(
+                    """
+                    SELECT te.name, kr.relation,
+                           SUM(COALESCE(kr.occurrence_count, 1)) AS occurrences
+                    FROM knowledge_relations kr
+                    JOIN entities se ON se.id = kr.source_entity_id
+                    JOIN entities te ON te.id = kr.target_entity_id
+                    WHERE se.name = ?
+                    GROUP BY te.name, kr.relation
+                    ORDER BY occurrences DESC, MAX(kr.confidence) DESC
+                    LIMIT 5
+                    """,
+                    (person_name,),
+                ).fetchall()
+
+                bugfix_hits = 0
+                for memory in person_memories:
+                    signal_text = str(
+                        memory.get("core_fact") or memory.get("text") or ""
+                    ).lower()
+                    if any(
+                        token in signal_text
+                        for token in ("fix", "fixed", "bug", "patch", "issue")
+                    ):
+                        bugfix_hits += 1
+
+                top_related = related_entities[0] if related_entities else None
+                top_relation = relation_rows[0] if relation_rows else None
+
+                if top_related and bugfix_hits >= min_occurrences:
+                    pattern_phrase = (
+                        f"{person_name} often fixes bugs in {top_related[0]}"
+                    )
+                elif top_relation:
+                    relation_phrase = str(top_relation[1]).lower().replace("_", " ")
+                    pattern_phrase = (
+                        f"{person_name} often {relation_phrase} {top_relation[0]}"
+                    )
+                else:
+                    continue
+
+                patterns.append(
+                    {
+                        "bucket": "entity_graph",
+                        "frequency": int(mention_count),
+                        "common_who": [str(person_name)],
+                        "common_themes": [],
+                        "common_entities": [
+                            str(r[0]) for r in related_entities if r and r[0]
+                        ],
+                        "sample_memories": [
+                            str(memory.get("core_fact") or memory.get("text") or "")[
+                                :100
+                            ]
+                            for memory in person_memories[:3]
+                        ],
+                        "pattern": pattern_phrase,
+                        "confidence": min(
+                            1.0,
+                            max(
+                                float(mention_count) / 8.0,
+                                float(bugfix_hits) / 5.0,
+                            ),
+                        ),
+                    }
+                )
+        except Exception as exc:
+            logger.warning("Entity pattern mining failed: %s", exc)
+            return []
+        finally:
+            src.close()
+
         return patterns
 
     # ── Pattern / prediction filtering ───────────────────────────────────────
@@ -343,7 +505,10 @@ class NimaPrecognition:
 
         try:
             from nima_core.llm_client import llm_complete
-            content = llm_complete(prompt, max_tokens=1000, timeout=60, model=self.llm_model)
+
+            content = llm_complete(
+                prompt, max_tokens=1000, timeout=60, model=self.llm_model
+            )
             if not content:
                 logger.error("LLM unavailable — cannot generate precognitions")
                 return []
@@ -371,6 +536,7 @@ class NimaPrecognition:
         """Generate embedding for semantic matching via the configured embedding provider."""
         try:
             from nima_core.embeddings import embed_to_bytes
+
             return embed_to_bytes(text)
         except Exception as exc:
             logger.warning("Embedding failed: %s", exc)

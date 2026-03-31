@@ -18,14 +18,18 @@ This document specifies NIMA 2.0 — a synthesis of NIMA's cognitive depth with 
 
 ## 1. What NIMA Has (Preserve Everything)
 
-### 1.1 Storage Layer
-- **LadybugDB** — custom HNSW vector store, local `.lbug` file
-- **graph.sqlite** — memory graph with typed edges (triggered, produced, responded_to, similar_to, mentions, temporal, transitive_cause)
-- **Hebbian edges** — co-activation strengths on graph edges, exponential decay
-- **FTS5** — full-text keyword search in SQLite
-- **Voyage AI embeddings** — dense semantic vectors via API
+### 1.1 Storage Layer (NIMA 2.0 Unified)
+- **nima.db** — unified SQLite database with all extensions (replaces LadybugDB + graph.sqlite)
+  - `sqlite-vec` — native HNSW vector search
+  - `GraphQLite` — native graph queries (Cypher) + PageRank/Louvain
+  - `sqlean` — crypto, stats, fuzzy matching extensions
+- **memory_nodes** — unified memory storage with embeddings
+- **memory_edges** — typed edges (triggered, produced, responded_to, similar_to, mentions, temporal, transitive_cause)
+- **hebbian_edges** — co-activation strengths with exponential decay
+- **memory_fts** — FTS5 full-text keyword search
+- **Voyage AI / Local embeddings** — dense semantic vectors (768D nomic-embed-text default)
 - **VSA hypervectors** — 10,000-dim associative encoding (NIMA-unique)
-- **precognitions.sqlite** — predicted future states
+- **precognitions** — predicted future states (table in unified DB)
 
 ### 1.2 Cognition Layer
 - **Importance scorer** — 5-factor: recency (0.25) + affect (0.25) + frequency (0.20) + connectedness (0.15) + importance flag (0.15)

@@ -31,7 +31,6 @@ Date: 2026-03-27
 
 import concurrent.futures
 import logging
-import sqlite3
 import struct
 from collections import defaultdict
 from pathlib import Path
@@ -39,9 +38,10 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from nima_core.config import get_db_path, NIMA_DB_PATH
+from nima_core.config import NIMA_DB_PATH
 from nima_core.embeddings import embed
 from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+from nima_core.storage.unified_db import get_unified_conn
 from nima_core.cognition.keyword_retriever import KeywordRetriever
 from nima_core.cognition.graph_retriever import GraphRetriever
 
@@ -108,8 +108,8 @@ class RRFRetriever:
     ) -> None:
         """
         Args:
-            graph_db:      Path to graph.sqlite.     Defaults to NIMA_DB_PATH.
-            fts_db:        Path to FTS5 SQLite.      Defaults to ~/.openclaw/memory/main.sqlite.
+            graph_db:      Optional unified DB path override for graph traversal.
+            fts_db:        Optional unified DB path override for keyword retrieval.
             k:             RRF rank-smoothing constant.
             vector_top_k:  Max candidates from vector search.
             keyword_top_k: Max candidates from keyword search.
@@ -121,13 +121,12 @@ class RRFRetriever:
         self._keyword_top_k = keyword_top_k
         self._graph_top_k = graph_top_k
         self._parallel = parallel
+        self._db_path = str(graph_db or fts_db or NIMA_DB_PATH)
 
         # Sub-retrievers
-        self._keyword = KeywordRetriever(db_path=fts_db)
-        self._graph = GraphRetriever(db_path=graph_db)
-        self._hebbian = HebbianGraphUpdater(
-            db_path=str(graph_db) if graph_db else str(NIMA_DB_PATH)
-        )
+        self._keyword = KeywordRetriever(db_path=Path(self._db_path))
+        self._graph = GraphRetriever(db_path=Path(self._db_path))
+        self._hebbian = HebbianGraphUpdater(db_path=self._db_path)
 
     # ------------------------------------------------------------------
     # Vector retrieval (SQLite cosine similarity)
@@ -142,9 +141,8 @@ class RRFRetriever:
             logger.debug("[rrf_retriever] Embedding failed: %s", exc)
             return []
 
-        db_path = get_db_path()
         try:
-            conn = sqlite3.connect(db_path)
+            conn = get_unified_conn(self._db_path)
             try:
                 rows = conn.execute(
                     "SELECT id, embedding FROM memory_nodes WHERE embedding IS NOT NULL"

@@ -50,14 +50,14 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sqlite3
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from nima_core.config import get_db_path
+from nima_core.config import NIMA_DB_PATH
+from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ APPROX_CHARS_PER_TOKEN = 4  # Rough estimate for token counting without a tokeni
 # ---------------------------------------------------------------------------
 
 _BUFFER_DDL = """
-CREATE TABLE IF NOT EXISTS conversation_buffers (
+CREATE TABLE IF NOT EXISTS conv_buffers (
     conversation_id TEXT NOT NULL PRIMARY KEY,
     messages_json   TEXT NOT NULL DEFAULT '[]',
     token_count     INTEGER NOT NULL DEFAULT 0,
@@ -143,9 +143,7 @@ class BoundaryDetector:
         self._model = model
         self._api_key = api_key or self._resolve_api_key()
         self._llm_available = bool(self._api_key) and enable_llm_detection
-        self._db_path = db_path or str(
-            Path(get_db_path()).parent / "conv_buffers.sqlite"
-        )
+        self._db_path = db_path or str(NIMA_DB_PATH)
         self._ensure_db()
 
         # In-memory fast cache to avoid DB round-trips on every message
@@ -248,8 +246,8 @@ class BoundaryDetector:
     def clear_all_buffers(self) -> int:
         """Clear all conversation buffers. Returns count cleared."""
         try:
-            conn = sqlite3.connect(self._db_path, timeout=3.0)
-            cur = conn.execute("DELETE FROM conversation_buffers")
+            conn = get_unified_conn(self._db_path)
+            cur = conn.execute("DELETE FROM conv_buffers")
             deleted = cur.rowcount
             conn.commit()
             conn.close()
@@ -293,9 +291,9 @@ class BoundaryDetector:
             return self._cache[conversation_id].get("messages", [])
 
         try:
-            conn = sqlite3.connect(self._db_path, timeout=3.0)
+            conn = get_unified_conn(self._db_path)
             row = conn.execute(
-                "SELECT messages_json FROM conversation_buffers WHERE conversation_id = ?",
+                "SELECT messages_json FROM conv_buffers WHERE conversation_id = ?",
                 (conversation_id,),
             ).fetchone()
             conn.close()
@@ -317,9 +315,9 @@ class BoundaryDetector:
         self._cache[conversation_id] = {"messages": messages}
 
         try:
-            conn = sqlite3.connect(self._db_path, timeout=3.0)
+            conn = get_unified_conn(self._db_path)
             conn.execute(
-                """INSERT INTO conversation_buffers
+                """INSERT INTO conv_buffers
                    (conversation_id, messages_json, token_count, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(conversation_id) DO UPDATE SET
@@ -336,9 +334,9 @@ class BoundaryDetector:
     def _clear_buffer(self, conversation_id: str) -> None:
         self._cache.pop(conversation_id, None)
         try:
-            conn = sqlite3.connect(self._db_path, timeout=3.0)
+            conn = get_unified_conn(self._db_path)
             conn.execute(
-                "DELETE FROM conversation_buffers WHERE conversation_id = ?",
+                "DELETE FROM conv_buffers WHERE conversation_id = ?",
                 (conversation_id,),
             )
             conn.commit()
@@ -397,7 +395,7 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
             "https://api.anthropic.com/v1/messages",
             data=payload,
             headers={
-                "x-api-key": self._api_key,
+                "x-api-key": self._api_key or "",
                 "anthropic-version": "2023-06-01",
                 "content-type": "application/json",
             },
@@ -423,7 +421,7 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
     def _ensure_db(self) -> None:
         try:
             Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(self._db_path, timeout=3.0)
+            conn = get_unified_conn(self._db_path)
             conn.executescript(_BUFFER_DDL)
             conn.commit()
             conn.close()

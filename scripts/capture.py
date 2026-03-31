@@ -55,13 +55,15 @@ def cmd_episodic(args) -> int:
     import urllib.request
     import urllib.error
 
-    payload = json.dumps({
-        "messages": [
-            {"role": "user", "content": args.text, "who": args.user_id},
-        ],
-        "userId": args.user_id,
-        "sessionKey": "capture-cli",
-    }).encode()
+    payload = json.dumps(
+        {
+            "messages": [
+                {"role": "user", "content": args.text, "who": args.user_id},
+            ],
+            "userId": args.user_id,
+            "sessionKey": "capture-cli",
+        }
+    ).encode()
 
     try:
         req = urllib.request.Request(
@@ -76,7 +78,9 @@ def cmd_episodic(args) -> int:
         return 0
     except urllib.error.URLError as e:
         print(f"❌ NIMA API not reachable at {args.base_url}: {e}")
-        print("   Is the NIMA server running? Start with: python -m nima_core.api.server")
+        print(
+            "   Is the NIMA server running? Start with: python -m nima_core.api.server"
+        )
         return 1
 
 
@@ -133,16 +137,22 @@ def cmd_generic_typed(args, memory_type: str) -> int:
     import urllib.request
     import urllib.error
 
-    # For typed non-case/synthesis memories, send via memorize and let MemCellExtractor
+    # For typed non-case/synthesis memories, send via memorize and let MemoryKernelExtractor
     # handle the type hint. We embed the type hint in the message content.
     content = args.text or ""
-    payload = json.dumps({
-        "messages": [
-            {"role": "user", "content": f"[{memory_type.upper()}] {content}", "who": args.user_id},
-        ],
-        "userId": args.user_id,
-        "sessionKey": "capture-cli",
-    }).encode()
+    payload = json.dumps(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": f"[{memory_type.upper()}] {content}",
+                    "who": args.user_id,
+                },
+            ],
+            "userId": args.user_id,
+            "sessionKey": "capture-cli",
+        }
+    ).encode()
 
     try:
         req = urllib.request.Request(
@@ -153,7 +163,9 @@ def cmd_generic_typed(args, memory_type: str) -> int:
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             result = json.loads(resp.read())
-        print(f"✅ {memory_type.capitalize()} memory stored: {result.get('message', 'ok')}")
+        print(
+            f"✅ {memory_type.capitalize()} memory stored: {result.get('message', 'ok')}"
+        )
         return 0
     except urllib.error.URLError as e:
         print(f"❌ NIMA API not reachable at {args.base_url}: {e}")
@@ -175,7 +187,15 @@ def main() -> int:
     )
     parser.add_argument(
         "--type",
-        choices=["episodic", "semantic", "procedural", "profile", "skill", "case", "synthesis"],
+        choices=[
+            "episodic",
+            "semantic",
+            "procedural",
+            "profile",
+            "skill",
+            "case",
+            "synthesis",
+        ],
         default="episodic",
         help="Memory type (default: episodic)",
     )
@@ -189,7 +209,9 @@ def main() -> int:
     case_group.add_argument("--situation", help="Situation description")
     case_group.add_argument("--action", help="Action taken")
     case_group.add_argument("--outcome", help="Outcome of the action")
-    case_group.add_argument("--confidence", type=float, default=0.7, help="Confidence 0.0–1.0")
+    case_group.add_argument(
+        "--confidence", type=float, default=0.7, help="Confidence 0.0–1.0"
+    )
     case_group.add_argument("--domain", default="general", help="Domain category")
 
     # Synthesis memory args

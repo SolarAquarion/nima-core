@@ -8,7 +8,20 @@ Install NIMA:
 
 Add to `~/.openclaw/openclaw.json`:
 ```json
-{"plugins":{"entries":{"nima-memory":{"enabled":true,"identity_name":"your_bot"},"nima-recall-live":{"enabled":true},"nima-affect":{"enabled":true,"identity_name":"your_bot","baseline":"guardian"}}}}
+{
+  "plugins": {
+    "slots": {
+      "memory": "nima-openclaw-plugin"
+    },
+    "entries": {
+      "nima-openclaw-plugin": {
+        "enabled": true,
+        "identity_name": "your_bot",
+        "baseline": "guardian"
+      }
+    }
+  }
+}
 ```
 
 ```bash

@@ -35,12 +35,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from nima_core.config import NIMA_DB_PATH
+from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ END;
 # Dataclass
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class Synthesis:
     insight: str
@@ -128,6 +130,7 @@ class Synthesis:
 # SynthesisMemory
 # ---------------------------------------------------------------------------
 
+
 class SynthesisMemory:
     """
     Stores and retrieves synthesis memories: cross-domain insight connections.
@@ -140,9 +143,7 @@ class SynthesisMemory:
     MIN_IMPORTANCE = 0.4
 
     def __init__(self, db_path: Optional[str] = None) -> None:
-        self._db_path = db_path or os.environ.get(
-            "NIMA_DB_PATH", str(Path.home() / ".nima" / "memory" / "nima.db")
-        )
+        self._db_path = str(Path(db_path) if db_path else NIMA_DB_PATH)
         self._ensure_schema()
 
     # ------------------------------------------------------------------
@@ -189,7 +190,9 @@ class SynthesisMemory:
             conn.commit()
             logger.debug(
                 "[synthesis] stored id=%d importance=%.2f domains=%s",
-                cur.lastrowid, importance, domains or []
+                cur.lastrowid,
+                importance,
+                domains or [],
             )
             return cur.lastrowid
         finally:
@@ -235,7 +238,11 @@ class SynthesisMemory:
                          AND sm.importance >= ?
                        ORDER BY sm.importance DESC, rank
                        LIMIT ?""",
-                    (fts_query, min_importance, top_k * 2),  # over-fetch for domain filter
+                    (
+                        fts_query,
+                        min_importance,
+                        top_k * 2,
+                    ),  # over-fetch for domain filter
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -290,7 +297,9 @@ class SynthesisMemory:
         """Return all unique domains across stored synthesis memories."""
         conn = self._connect()
         try:
-            rows = conn.execute("SELECT DISTINCT domains FROM synthesis_memories").fetchall()
+            rows = conn.execute(
+                "SELECT DISTINCT domains FROM synthesis_memories"
+            ).fetchall()
             domains: set = set()
             for row in rows:
                 try:
@@ -309,7 +318,6 @@ class SynthesisMemory:
 
     def _ensure_schema(self) -> None:
         try:
-            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
             conn = self._connect()
             conn.executescript(_SYNTHESIS_DDL)
             conn.commit()
@@ -317,8 +325,8 @@ class SynthesisMemory:
         except Exception as exc:
             logger.warning("[synthesis] _ensure_schema: %s", exc)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=5.0)
+    def _connect(self):
+        conn = get_unified_conn(self._db_path)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
@@ -327,6 +335,7 @@ class SynthesisMemory:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _row_to_synthesis(row: tuple) -> Synthesis:
     domains = []
@@ -355,8 +364,9 @@ def _row_to_synthesis(row: tuple) -> Synthesis:
 def _sanitize_fts_query(text: str) -> str:
     """Sanitize text for FTS5 MATCH query."""
     import re
+
     clean = re.sub(r'["\'\*\:\(\)\^\~\!\-]', " ", text)
-    clean = re.sub(r'\s+', " ", clean).strip()
+    clean = re.sub(r"\s+", " ", clean).strip()
     tokens = [t for t in clean.split() if len(t) >= 2]
     if not tokens:
         return ""
