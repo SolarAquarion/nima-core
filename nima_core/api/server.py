@@ -117,6 +117,9 @@ class MemorizeRequest(BaseModel):
     conversationId: Optional[str] = None
     boundaryDetection: bool = False  # Phase 8: enable conversation boundary detection
     sessionEnded: bool = False  # Phase 8: force flush on session end
+    workspacePath: Optional[str] = (
+        None  # Phase 9: workspace/project location for "where is it?" queries
+    )
 
 
 class MemoryResult(BaseModel):
@@ -470,6 +473,7 @@ async def _store_turn(req: MemorizeRequest) -> bool:
 
     summary_input = input_text[:80]
     summary_output = output_text[:100]
+    workspace_path = req.workspacePath or ""
 
     try:
         conn = sqlite3.connect(graph_db, timeout=5.0)
@@ -479,8 +483,8 @@ async def _store_turn(req: MemorizeRequest) -> bool:
         cur = conn.execute(
             """INSERT INTO memory_nodes
                (timestamp, layer, text, summary, who, affect_json, session_key,
-                conversation_id, turn_id, fe_score)
-               VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6)""",
+                conversation_id, turn_id, fe_score, workspace_path)
+               VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?)""",
             (
                 timestamp,
                 input_text,
@@ -489,15 +493,21 @@ async def _store_turn(req: MemorizeRequest) -> bool:
                 session_key,
                 conversation_id,
                 turn_id,
+                workspace_path,
             ),
         )
-        input_id = cur.lastrowid
+        if cur.lastrowid is None:
+            conn.rollback()
+            conn.close()
+            logger.error("_store_turn: failed to obtain input row id")
+            return False
+        input_id = int(cur.lastrowid)
 
         cur = conn.execute(
             """INSERT INTO memory_nodes
                (timestamp, layer, text, summary, who, affect_json, session_key,
-                conversation_id, turn_id, fe_score)
-               VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6)""",
+                conversation_id, turn_id, fe_score, workspace_path)
+               VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?)""",
             (
                 timestamp,
                 output_text,
@@ -505,9 +515,15 @@ async def _store_turn(req: MemorizeRequest) -> bool:
                 session_key,
                 conversation_id,
                 turn_id,
+                workspace_path,
             ),
         )
-        output_id = cur.lastrowid
+        if cur.lastrowid is None:
+            conn.rollback()
+            conn.close()
+            logger.error("_store_turn: failed to obtain output row id")
+            return False
+        output_id = int(cur.lastrowid)
 
         conn.execute(
             "INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'responded_to', 1.0)",
@@ -600,7 +616,7 @@ async def _store_with_boundary(req: "MemorizeRequest") -> bool:
         detector = BoundaryDetector()
         msgs_dicts = [{"role": m.role, "content": m.content} for m in req.messages]
         result = detector.check(
-            conversation_id=req.conversationId,
+            conversation_id=req.conversationId or "",
             messages=msgs_dicts,
             force_flush=req.sessionEnded,
         )
@@ -627,6 +643,7 @@ async def _store_with_boundary(req: "MemorizeRequest") -> bool:
                     userId=req.userId,
                     sessionKey=req.sessionKey,
                     conversationId=req.conversationId,
+                    workspacePath=req.workspacePath,
                 )
                 return await _store_turn(flushed_req)
         return False  # Not yet time to store; buffered

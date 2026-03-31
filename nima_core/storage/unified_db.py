@@ -105,7 +105,8 @@ def _create_schema(conn: Any) -> None:
             themes TEXT,
             recall_total INTEGER DEFAULT 0,
             recall_successes INTEGER DEFAULT 0,
-            bayes_confidence REAL DEFAULT 0.5
+            bayes_confidence REAL DEFAULT 0.5,
+            workspace_path TEXT  -- NIMA 2.0: Project/workspace location for "where is it?" queries
         );
 
         -- Semantic edges between memories
@@ -283,6 +284,7 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_layer ON memory_nodes(layer);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_timestamp ON memory_nodes(timestamp);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_who ON memory_nodes(who);
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_workspace ON memory_nodes(workspace_path);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_source ON memory_edges(source_id);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_target ON memory_edges(target_id);
         CREATE INDEX IF NOT EXISTS idx_tool_call_memories_turn ON tool_call_memories(turn_id);

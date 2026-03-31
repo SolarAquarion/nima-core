@@ -28,7 +28,10 @@ import { LEXICON, EMOJI_AFFECTS } from "./src/affect/emotion-lexicon.js";
 import { analyzeAffect } from "./src/affect/vader-affect.js";
 
 // ── Plugin registry guard — one registration per process ──────────────────────
-const _registry = globalThis.__nimaPluginRegistry2 ?? (globalThis.__nimaPluginRegistry2 = new Set());
+if (!globalThis.__nimaPluginRegistry2) {
+  globalThis.__nimaPluginRegistry2 = new Set();
+}
+const _registry = globalThis.__nimaPluginRegistry2;
 
 // ── Default config ─────────────────────────────────────────────────────────────
 const DEFAULTS = {
@@ -542,6 +545,7 @@ export default function nimaPlugin(api, config = {}) {
           userId: cfg.userId || ctx.userId || ctx.senderId,
           sessionKey: ctx.sessionKey,
           conversationId: ctx.conversationId || ctx.channelId,
+          workspacePath: ctx.workspaceDir,
           // Phase 8: pass boundary detection flags
           boundaryDetection: cfg.boundaryDetection === true,
           sessionEnded: event.sessionEnded === true || event.type === "session_end",
