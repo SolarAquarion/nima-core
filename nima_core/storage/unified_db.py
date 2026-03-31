@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import struct
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -751,3 +753,349 @@ def get_unified_graph(db_path: str | Path | None = None) -> UnifiedGraph:
         graph.close()
     """
     return UnifiedGraph(db_path)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# NIMA 2.0: Knowledge Graph Helper Functions
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def get_memory_with_entities(conn: Any, memory_id: int) -> Optional[Dict[str, Any]]:
+    """Get a memory with all its extracted entities and relations.
+
+    Args:
+        conn: Database connection from get_unified_conn()
+        memory_id: The memory node ID
+
+    Returns:
+        Dictionary with memory, kernel, entities, and relations, or None if not found.
+    """
+    # Get memory node
+    row = conn.execute(
+        """SELECT id, text, summary, who, timestamp, workspace_path
+           FROM memory_nodes WHERE id = ?""",
+        (memory_id,),
+    ).fetchone()
+    if not row:
+        return None
+
+    result = {
+        "id": row[0],
+        "text": row[1],
+        "summary": row[2],
+        "who": row[3],
+        "timestamp": row[4],
+        "workspace_path": row[5],
+        "kernel": None,
+        "entities": [],
+        "relations": [],
+    }
+
+    # Get MemoryKernel data
+    kernel_row = conn.execute(
+        """SELECT core_fact, memory_type, topic, importance_hint,
+                  affect_signal, entities_json, relations_json, extracted_at
+           FROM memory_kernels WHERE memory_id = ?""",
+        (memory_id,),
+    ).fetchone()
+    if kernel_row:
+        result["kernel"] = {
+            "core_fact": kernel_row[0],
+            "memory_type": kernel_row[1],
+            "topic": kernel_row[2],
+            "importance_hint": kernel_row[3],
+            "affect_signal": kernel_row[4],
+            "entities_json": kernel_row[5],
+            "relations_json": kernel_row[6],
+            "extracted_at": kernel_row[7],
+        }
+
+    # Get entities
+    entity_rows = conn.execute(
+        """SELECT e.id, e.name, e.type, e.attributes, e.workspace_path,
+                  me.extraction_confidence
+           FROM entities e
+           JOIN memory_entities me ON me.entity_id = e.id
+           WHERE me.memory_id = ?""",
+        (memory_id,),
+    ).fetchall()
+    result["entities"] = [
+        {
+            "id": r[0],
+            "name": r[1],
+            "type": r[2],
+            "attributes": r[3],
+            "workspace_path": r[4],
+            "confidence": r[5],
+        }
+        for r in entity_rows
+    ]
+
+    # Get knowledge relations
+    relation_rows = conn.execute(
+        """SELECT kr.id, kr.relation, kr.confidence,
+                  se.name AS source_name, se.type AS source_type,
+                  te.name AS target_name, te.type AS target_type
+           FROM knowledge_relations kr
+           JOIN entities se ON se.id = kr.source_entity_id
+           JOIN entities te ON te.id = kr.target_entity_id
+           WHERE kr.memory_id = ?""",
+        (memory_id,),
+    ).fetchall()
+    result["relations"] = [
+        {
+            "id": r[0],
+            "relation": r[1],
+            "confidence": r[2],
+            "source": {"name": r[3], "type": r[4]},
+            "target": {"name": r[5], "type": r[6]},
+        }
+        for r in relation_rows
+    ]
+
+    return result
+
+
+def get_memories_by_entity(
+    conn: Any,
+    entity_name: str,
+    entity_type: Optional[str] = None,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Find all memories that mention a specific entity.
+
+    Args:
+        conn: Database connection
+        entity_name: Name of the entity (e.g., "David", "NIMA")
+        entity_type: Optional filter by type (e.g., "Person", "Project")
+        limit: Maximum results
+
+    Returns:
+        List of memories with kernel data.
+    """
+    if entity_type:
+        rows = conn.execute(
+            """SELECT mn.id, mn.text, mn.who, mn.timestamp, mn.workspace_path,
+                      mk.core_fact, mk.memory_type, mk.importance_hint
+               FROM memory_nodes mn
+               JOIN memory_entities me ON me.memory_id = mn.id
+               JOIN entities e ON e.id = me.entity_id
+               LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
+               WHERE e.name = ? AND e.type = ? AND mn.is_ghost = 0
+               ORDER BY mn.timestamp DESC
+               LIMIT ?""",
+            (entity_name, entity_type, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT mn.id, mn.text, mn.who, mn.timestamp, mn.workspace_path,
+                      mk.core_fact, mk.memory_type, mk.importance_hint
+               FROM memory_nodes mn
+               JOIN memory_entities me ON me.memory_id = mn.id
+               JOIN entities e ON e.id = me.entity_id
+               LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
+               WHERE e.name = ? AND mn.is_ghost = 0
+               ORDER BY mn.timestamp DESC
+               LIMIT ?""",
+            (entity_name, limit),
+        ).fetchall()
+
+    return [
+        {
+            "id": r[0],
+            "text": r[1],
+            "who": r[2],
+            "timestamp": r[3],
+            "workspace_path": r[4],
+            "core_fact": r[5],
+            "memory_type": r[6],
+            "importance_hint": r[7],
+        }
+        for r in rows
+    ]
+
+
+def get_entity_relationships(
+    conn: Any,
+    entity_name: str,
+    relation_type: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Get all relationships for an entity (as source or target).
+
+    Args:
+        conn: Database connection
+        entity_name: The entity to query
+        relation_type: Optional filter by relation (e.g., "works_for")
+
+    Returns:
+        List of relationships with connected entities.
+    """
+    if relation_type:
+        rows = conn.execute(
+            """SELECT kr.relation, kr.confidence, kr.occurrence_count,
+                      se.name AS source_name, se.type AS source_type,
+                      te.name AS target_name, te.type AS target_type
+               FROM knowledge_relations kr
+               JOIN entities se ON se.id = kr.source_entity_id
+               JOIN entities te ON te.id = kr.target_entity_id
+               WHERE (se.name = ? OR te.name = ?) AND kr.relation = ?
+               ORDER BY kr.confidence DESC, kr.occurrence_count DESC""",
+            (entity_name, entity_name, relation_type),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT kr.relation, kr.confidence, kr.occurrence_count,
+                      se.name AS source_name, se.type AS source_type,
+                      te.name AS target_name, te.type AS target_type
+               FROM knowledge_relations kr
+               JOIN entities se ON se.id = kr.source_entity_id
+               JOIN entities te ON te.id = kr.target_entity_id
+               WHERE se.name = ? OR te.name = ?
+               ORDER BY kr.confidence DESC, kr.occurrence_count DESC""",
+            (entity_name, entity_name),
+        ).fetchall()
+
+    return [
+        {
+            "relation": r[0],
+            "confidence": r[1],
+            "occurrences": r[2],
+            "source": {"name": r[3], "type": r[4]},
+            "target": {"name": r[5], "type": r[6]},
+            "direction": "outgoing" if r[3] == entity_name else "incoming",
+        }
+        for r in rows
+    ]
+
+
+def store_knowledge_extraction(
+    conn: Any,
+    memory_id: int,
+    kernel: Dict[str, Any],
+    entities: List[Dict[str, Any]],
+    relations: List[Dict[str, Any]],
+    extraction_latency_ms: int = 0,
+) -> None:
+    """Store KnowledgeMiner extraction results to unified DB.
+
+    Args:
+        conn: Database connection (should be in transaction)
+        memory_id: The memory this extraction is for
+        kernel: MemoryKernel dict with core_fact, memory_type, topic, etc.
+        entities: List of entity dicts with name, type, attributes
+        relations: List of relation dicts with source, target, relation
+        extraction_latency_ms: Performance metric
+    """
+    now = int(datetime.now().timestamp() * 1000)
+
+    # Store MemoryKernel
+    conn.execute(
+        """INSERT OR REPLACE INTO memory_kernels
+           (memory_id, core_fact, memory_type, topic, importance_hint,
+            affect_signal, entities_json, relations_json, extracted_at, extraction_latency_ms)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (
+            memory_id,
+            kernel.get("core_fact"),
+            kernel.get("memory_type"),
+            kernel.get("topic"),
+            kernel.get("importance_hint"),
+            kernel.get("affect_signal"),
+            kernel.get("entities_json"),
+            kernel.get("relations_json"),
+            now,
+            extraction_latency_ms,
+        ),
+    )
+
+    # Store entities and create junctions
+    for entity in entities:
+        # Check if entity exists
+        cursor = conn.execute(
+            "SELECT id FROM entities WHERE name = ? AND type = ?",
+            (entity["name"], entity["type"]),
+        )
+        existing = cursor.fetchone()
+
+        if existing:
+            entity_id = existing[0]
+            # Update occurrence count and last_seen
+            conn.execute(
+                """UPDATE entities
+                   SET occurrence_count = occurrence_count + 1,
+                       last_seen = ?,
+                       workspace_path = COALESCE(?, workspace_path)
+                   WHERE id = ?""",
+                (now, entity.get("workspace_path"), entity_id),
+            )
+        else:
+            # Insert new entity
+            cursor = conn.execute(
+                """INSERT INTO entities (name, type, attributes, first_seen, last_seen, workspace_path)
+                   VALUES (?,?,?,?,?,?)""",
+                (
+                    entity["name"],
+                    entity["type"],
+                    json.dumps(entity.get("attributes", {})),
+                    now,
+                    now,
+                    entity.get("workspace_path"),
+                ),
+            )
+            entity_id = cursor.lastrowid
+
+        # Create memory-entity junction
+        conn.execute(
+            """INSERT OR REPLACE INTO memory_entities
+               (memory_id, entity_id, extracted_at)
+               VALUES (?,?,?)""",
+            (memory_id, entity_id, now),
+        )
+
+    # Store relations
+    for rel in relations:
+        # Resolve entity IDs
+        source_row = conn.execute(
+            "SELECT id FROM entities WHERE name = ?",
+            (rel["source"],),
+        ).fetchone()
+        target_row = conn.execute(
+            "SELECT id FROM entities WHERE name = ?",
+            (rel["target"],),
+        ).fetchone()
+
+        if source_row and target_row:
+            source_id = source_row[0]
+            target_id = target_row[0]
+
+            # Check if relation exists
+            existing = conn.execute(
+                """SELECT id, occurrence_count FROM knowledge_relations
+                   WHERE source_entity_id = ? AND target_entity_id = ? AND relation = ?""",
+                (source_id, target_id, rel["relation"]),
+            ).fetchone()
+
+            if existing:
+                # Update occurrence count
+                conn.execute(
+                    """UPDATE knowledge_relations
+                       SET occurrence_count = occurrence_count + 1,
+                           confidence = MAX(confidence, ?)
+                       WHERE id = ?""",
+                    (rel.get("confidence", 1.0), existing[0]),
+                )
+            else:
+                # Insert new relation
+                conn.execute(
+                    """INSERT INTO knowledge_relations
+                       (source_entity_id, target_entity_id, relation, confidence, memory_id, first_seen)
+                       VALUES (?,?,?,?,?,?)""",
+                    (
+                        source_id,
+                        target_id,
+                        rel["relation"],
+                        rel.get("confidence", 1.0),
+                        memory_id,
+                        now,
+                    ),
+                )
