@@ -33,6 +33,8 @@
       "retrieveEnabled": { "type": "boolean", "default": true },
       "memorizeEnabled": { "type": "boolean", "default": true },
       "injectFormat": { "type": "string", "enum": ["compact","grouped"], "default": "compact" },
+      "pythonPath": { "type": "string", "description": "Python executable used for precognitive prep commands" },
+      "nimaCoreDir": { "type": "string", "description": "Repo root added to PYTHONPATH for precognitive prep commands" },
       "boundaryDetection": { "type": "boolean", "default": false, "description": "Phase 8: buffer messages until topic segment is complete before crystallizing memory" },
       "affectEnabled": { "type": "boolean", "default": true, "description": "Enable Panksepp 7-affect emotion system" },
       "identityName": { "type": "string", "default": "nova", "description": "Identity name for affect state persistence" },

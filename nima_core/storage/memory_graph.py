@@ -3,44 +3,42 @@
 Memory Knowledge Graph
 ======================
 SQLite-based graph connecting memories through entities and relationships.
-
-Box of photos → Web of connections.
-
-Entities: people, topics, events, emotions
-Edges: co-occurrence in memories, weighted by frequency
-
-Usage:
-    graph = MemoryGraph()
-    graph.build_from_memories(memories)
-    graph.query_connections("David")
-    graph.find_path("David", "neuroscience")
-
-Author: Lilu & Melissa
-Date: Feb 7, 2026
 """
 
-import os
-import sqlite3
-from datetime import datetime
-from typing import List, Dict, Set, Optional
-from nima_core.config import get_db_path
+from __future__ import annotations
 
-# DB-7: Import migration manager
+import hashlib
+import json
+import logging
+import os
+import queue
+import sqlite3
+import threading
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Set
+
+from nima_core.cognition.ner_extractor import NERExtractor
+from nima_core.cognition.ontology import NIMA_ONTOLOGY
+from nima_core.llm_adapter import NIMALLMAdapter
+
 try:
     from nima_core.storage.migration_manager import run_all_migrations
-except ImportError:
-    # Fallback for relative imports
+except ImportError:  # pragma: no cover
     from .migration_manager import run_all_migrations
 
-DB_PATH = get_db_path()
+DB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+DB_PATH = os.path.join(DB_DIR, "memory_graph.db")
+logger = logging.getLogger("nima.memory_graph")
 
-# Known entities for bootstrapping
 KNOWN_PEOPLE = {
     "david",
     "david dorta",
     "melissa",
     "melissa dorta",
     "lilu",
+    "nova",
+    "celeste",
 }
 
 KNOWN_TOPICS = {
@@ -74,166 +72,455 @@ KNOWN_TOPICS = {
     "retrieval",
 }
 
+EMOTION_WORDS = {
+    "excited": "excitement",
+    "proud": "pride",
+    "love": "love",
+    "happy": "happiness",
+    "frustrated": "frustration",
+    "curious": "curiosity",
+    "grateful": "gratitude",
+    "worried": "worry",
+    "amazed": "amazement",
+    "scared": "fear",
+    "angry": "anger",
+    "sad": "sadness",
+    "joy": "joy",
+    "hope": "hope",
+    "trust": "trust",
+}
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat()
+
+
+class NEREnrichmentWorker:
+    """Background worker that enriches submitted memories via the NER pipeline."""
+
+    def __init__(self, graph: "MemoryGraph", enabled: bool = False):
+        self.graph = graph
+        self.enabled = enabled
+        self._queue: "queue.Queue[tuple[int, str]]" = queue.Queue()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+        if enabled:
+            self._thread = threading.Thread(
+                target=self._run,
+                name="nima-ner-enrichment",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def submit(self, memory_idx: int, text: str) -> None:
+        if not self.enabled or not text.strip():
+            return
+        self._queue.put((memory_idx, text))
+
+    def _run(self) -> None:
+        extractor = self.graph.ner_extractor or NERExtractor(llm_client=NIMALLMAdapter())
+        while not self._stop.is_set():
+            try:
+                memory_idx, text = self._queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            started = time.perf_counter()
+            try:
+                result = extractor.extract(text, NIMA_ONTOLOGY)
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                self.graph._log_ner_extraction(memory_idx, text, result, latency_ms)
+                self.graph.apply_ner_enrichment(memory_idx, result)
+            except Exception as exc:  # pragma: no cover
+                logger.warning("NER enrichment failed for memory %s: %s", memory_idx, exc)
+            finally:
+                self._queue.task_done()
+
 
 class MemoryGraph:
     """SQLite-backed knowledge graph for memory connections."""
 
-    def __init__(self, db_path: str = DB_PATH):
+    def __init__(
+        self,
+        db_path: str = DB_PATH,
+        ner_extractor: Optional[NERExtractor] = None,
+    ):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.db_path = db_path
+        self.ner_extractor = ner_extractor
         self._init_db()
+        self._run_migrations()
+        self._ner_enrichment_worker: Optional[NEREnrichmentWorker] = None
+        if os.environ.get("NER_ENABLED") == "1":
+            self._ner_enrichment_worker = NEREnrichmentWorker(self, enabled=True)
 
-    def _init_db(self):
-        """Create tables if they don't exist."""
-        with sqlite3.connect(self.db_path) as conn:
-            # DB-1: Enable foreign key enforcement
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.executescript("""
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    def _run_migrations(self) -> None:
+        try:
+            run_all_migrations(self.db_path)
+        except Exception as exc:
+            logger.warning("Migration warning for %s: %s", self.db_path, exc)
+
+    def _ensure_column(
+        self,
+        conn: sqlite3.Connection,
+        table_name: str,
+        column_name: str,
+        definition: str,
+    ) -> None:
+        columns = {
+            row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+        }
+        if column_name not in columns:
+            conn.execute(
+                f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
+            )
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
                 CREATE TABLE IF NOT EXISTS entities (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT UNIQUE NOT NULL,
-                    type TEXT NOT NULL,  -- person, topic, emotion, event
+                    name TEXT NOT NULL,
+                    type TEXT NOT NULL,
                     mention_count INTEGER DEFAULT 0,
                     first_seen TEXT,
-                    last_seen TEXT
+                    last_seen TEXT,
+                    attributes_json TEXT DEFAULT NULL,
+                    extraction_method TEXT DEFAULT 'keyword',
+                    UNIQUE(name, type)
                 );
-                
+
                 CREATE TABLE IF NOT EXISTS edges (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     source_id INTEGER NOT NULL,
                     target_id INTEGER NOT NULL,
                     weight INTEGER DEFAULT 1,
-                    relationship TEXT,  -- co_occurrence, about, felt, etc
+                    relationship TEXT,
+                    ner_source BOOLEAN DEFAULT 0,
+                    fact TEXT DEFAULT NULL,
+                    directed BOOLEAN DEFAULT 0,
                     FOREIGN KEY (source_id) REFERENCES entities(id),
                     FOREIGN KEY (target_id) REFERENCES entities(id),
                     UNIQUE(source_id, target_id, relationship)
                 );
-                
+
                 CREATE TABLE IF NOT EXISTS memory_entities (
                     memory_idx INTEGER NOT NULL,
                     entity_id INTEGER NOT NULL,
-                    role TEXT,  -- who, topic, emotion
-                    FOREIGN KEY (entity_id) REFERENCES entities(id)
+                    role TEXT,
+                    enriched_at TEXT DEFAULT NULL,
+                    FOREIGN KEY (entity_id) REFERENCES entities(id),
+                    UNIQUE(memory_idx, entity_id, role)
                 );
-                
+
+                CREATE TABLE IF NOT EXISTS ner_extraction_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    memory_idx INTEGER,
+                    text_hash TEXT,
+                    entities_found INTEGER DEFAULT 0,
+                    relations_found INTEGER DEFAULT 0,
+                    model_used TEXT,
+                    latency_ms INTEGER,
+                    timestamp TEXT,
+                    attempted_at TEXT,
+                    status TEXT,
+                    error TEXT,
+                    entities_added INTEGER,
+                    relations_added INTEGER
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_entity_name ON entities(name);
                 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
                 CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
                 CREATE INDEX IF NOT EXISTS idx_mem_entity ON memory_entities(memory_idx);
-            """)
+                CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp ON ner_extraction_log(timestamp);
+                CREATE INDEX IF NOT EXISTS idx_ner_log_memory_idx ON ner_extraction_log(memory_idx);
+                CREATE INDEX IF NOT EXISTS idx_edges_ner_source ON edges(ner_source);
+                """
+            )
+
+            self._ensure_column(conn, "entities", "attributes_json", "TEXT DEFAULT NULL")
+            self._ensure_column(
+                conn, "entities", "extraction_method", "TEXT DEFAULT 'keyword'"
+            )
+            self._ensure_column(conn, "edges", "ner_source", "BOOLEAN DEFAULT 0")
+            self._ensure_column(conn, "edges", "fact", "TEXT DEFAULT NULL")
+            self._ensure_column(conn, "edges", "directed", "BOOLEAN DEFAULT 0")
+            self._ensure_column(
+                conn, "memory_entities", "enriched_at", "TEXT DEFAULT NULL"
+            )
+            self._ensure_column(conn, "ner_extraction_log", "text_hash", "TEXT")
+            self._ensure_column(
+                conn, "ner_extraction_log", "entities_found", "INTEGER DEFAULT 0"
+            )
+            self._ensure_column(
+                conn, "ner_extraction_log", "relations_found", "INTEGER DEFAULT 0"
+            )
+            self._ensure_column(conn, "ner_extraction_log", "model_used", "TEXT")
+            self._ensure_column(conn, "ner_extraction_log", "latency_ms", "INTEGER")
+            self._ensure_column(conn, "ner_extraction_log", "timestamp", "TEXT")
+            self._ensure_column(conn, "ner_extraction_log", "attempted_at", "TEXT")
+            self._ensure_column(conn, "ner_extraction_log", "status", "TEXT")
+            self._ensure_column(conn, "ner_extraction_log", "error", "TEXT")
+            self._ensure_column(
+                conn, "ner_extraction_log", "entities_added", "INTEGER"
+            )
+            self._ensure_column(
+                conn, "ner_extraction_log", "relations_added", "INTEGER"
+            )
+            conn.commit()
 
     def _get_or_create_entity(
-        self, conn, name: str, entity_type: str, timestamp: Optional[str] = None
+        self,
+        conn: sqlite3.Connection,
+        name: str,
+        entity_type: str,
+        timestamp: Optional[str] = None,
+        extraction_method: str = "keyword",
+        attributes: Optional[Dict[str, Any]] = None,
     ) -> int:
-        """Get or create an entity, return its ID."""
         name_lower = name.lower().strip()
         if not name_lower:
             return -1
 
+        now = timestamp or _now_iso()
         row = conn.execute(
-            "SELECT id FROM entities WHERE name = ?", (name_lower,)
+            "SELECT id FROM entities WHERE name = ? AND type = ? ORDER BY id LIMIT 1",
+            (name_lower, entity_type),
         ).fetchone()
-
         if row:
             conn.execute(
-                "UPDATE entities SET mention_count = mention_count + 1, last_seen = ? WHERE id = ?",
-                (timestamp or datetime.now().isoformat(), row[0]),
-            )
-            return row[0]
-        else:
-            cursor = conn.execute(
-                "INSERT INTO entities (name, type, mention_count, first_seen, last_seen) VALUES (?, ?, 1, ?, ?)",
+                """
+                UPDATE entities
+                SET mention_count = mention_count + 1,
+                    last_seen = ?,
+                    attributes_json = COALESCE(?, attributes_json),
+                    extraction_method = COALESCE(?, extraction_method)
+                WHERE id = ? AND type = ?
+                """,
                 (
-                    name_lower,
+                    now,
+                    json.dumps(attributes) if attributes else None,
+                    extraction_method,
+                    row[0],
                     entity_type,
-                    timestamp or datetime.now().isoformat(),
-                    timestamp or datetime.now().isoformat(),
                 ),
             )
-            return cursor.lastrowid
+            return int(row[0])
+
+        cursor = conn.execute(
+            """
+            INSERT INTO entities
+            (name, type, mention_count, first_seen, last_seen, attributes_json, extraction_method)
+            VALUES (?, ?, 1, ?, ?, ?, ?)
+            """,
+            (
+                name_lower,
+                entity_type,
+                now,
+                now,
+                json.dumps(attributes) if attributes else None,
+                extraction_method,
+            ),
+        )
+        return int(cursor.lastrowid)
 
     def _add_edge(
-        self, conn, source_id: int, target_id: int, relationship: str = "co_occurrence"
-    ):
-        """Add or strengthen an edge between entities."""
+        self,
+        conn: sqlite3.Connection,
+        source_id: int,
+        target_id: int,
+        relationship: str = "co_occurrence",
+        *,
+        ner_source: Any = 0,
+        fact: Optional[str] = None,
+        directed: int = 0,
+    ) -> None:
         if source_id < 0 or target_id < 0 or source_id == target_id:
             return
 
-        # Ensure consistent ordering for undirected edges
-        if source_id > target_id:
-            source_id, target_id = target_id, source_id
+        edge_source_id = source_id
+        edge_target_id = target_id
+        if not directed and edge_source_id > edge_target_id:
+            edge_source_id, edge_target_id = edge_target_id, edge_source_id
 
         existing = conn.execute(
-            "SELECT id, weight FROM edges WHERE source_id = ? AND target_id = ? AND relationship = ?",
-            (source_id, target_id, relationship),
+            """
+            SELECT id, weight FROM edges
+            WHERE source_id = ? AND target_id = ? AND relationship = ?
+            """,
+            (edge_source_id, edge_target_id, relationship),
         ).fetchone()
 
         if existing:
             conn.execute(
-                "UPDATE edges SET weight = weight + 1 WHERE id = ?", (existing[0],)
+                """
+                UPDATE edges
+                SET weight = weight + 1,
+                    ner_source = ?,
+                    fact = COALESCE(?, fact),
+                    directed = ?
+                WHERE id = ?
+                """,
+                (ner_source, fact, directed, existing[0]),
             )
-        else:
+            return
+
+        conn.execute(
+            """
+            INSERT INTO edges
+            (source_id, target_id, weight, relationship, ner_source, fact, directed)
+            VALUES (?, ?, 1, ?, ?, ?, ?)
+            """,
+            (
+                edge_source_id,
+                edge_target_id,
+                relationship,
+                ner_source,
+                fact,
+                directed,
+            ),
+        )
+
+    def _upsert_memory_entity_link(
+        self,
+        conn: sqlite3.Connection,
+        memory_idx: int,
+        entity_id: int,
+        role: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO memory_entities (memory_idx, entity_id, role, enriched_at)
+            VALUES (?, ?, ?, NULL)
+            """,
+            (memory_idx, entity_id, role),
+        )
+
+    def _log_ner_extraction(
+        self,
+        memory_idx: int,
+        text: str,
+        result: Dict[str, Any],
+        latency_ms: int = 0,
+    ) -> None:
+        with self._connect() as conn:
             conn.execute(
-                "INSERT INTO edges (source_id, target_id, weight, relationship) VALUES (?, ?, 1, ?)",
-                (source_id, target_id, relationship),
+                """
+                INSERT INTO ner_extraction_log
+                (
+                    memory_idx, text_hash, entities_found, relations_found, model_used,
+                    latency_ms, timestamp, attempted_at, status, entities_added, relations_added
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    memory_idx,
+                    hashlib.sha256(text.encode()).hexdigest()[:16],
+                    len(result.get("entities", [])),
+                    len(result.get("relations", [])),
+                    "nima-ner",
+                    latency_ms,
+                    _now_iso(),
+                    _now_iso(),
+                    "success",
+                    len(result.get("entities", [])),
+                    len(result.get("relations", [])),
+                ),
             )
+            conn.commit()
 
     def extract_entities(self, text: str) -> Dict[str, Set[str]]:
-        """Extract entities from memory text."""
         entities = {"person": set(), "topic": set(), "emotion": set()}
         text_lower = text.lower()
 
-        # People
         for person in KNOWN_PEOPLE:
             if person in text_lower:
                 entities["person"].add(person)
 
-        # Topics
         for topic in KNOWN_TOPICS:
             if topic in text_lower:
                 entities["topic"].add(topic)
 
-        # Emotions (from text patterns)
-        emotion_words = {
-            "excited": "excitement",
-            "proud": "pride",
-            "love": "love",
-            "happy": "happiness",
-            "frustrated": "frustration",
-            "curious": "curiosity",
-            "grateful": "gratitude",
-            "worried": "worry",
-            "amazed": "amazement",
-            "scared": "fear",
-            "angry": "anger",
-            "sad": "sadness",
-            "joy": "joy",
-            "hope": "hope",
-            "trust": "trust",
-        }
-        for word, emotion in emotion_words.items():
+        for word, emotion in EMOTION_WORDS.items():
             if word in text_lower:
                 entities["emotion"].add(emotion)
 
         return entities
 
-    def build_from_memories(self, memories: List[Dict]) -> Dict:
-        """Build the full graph from memory list."""
+    def _normalize_llm_entity_type(self, entity_type: str) -> str:
+        kind = entity_type.strip().lower()
+        if kind in {"person", "agent"}:
+            return "person"
+        if kind in {"project", "concept"}:
+            return "topic"
+        if kind in {"emotion"}:
+            return "emotion"
+        if kind in {"event"}:
+            return "event"
+        return kind or "topic"
+
+    def _coerce_ner_result(self, result: Any) -> Dict[str, List[Dict[str, Any]]]:
+        if isinstance(result, dict):
+            entities = result.get("entities", [])
+            relations = result.get("relations", [])
+        else:
+            entities = getattr(result, "entities", [])
+            relations = getattr(result, "relations", [])
+
+        clean_entities = []
+        for entity in entities:
+            if isinstance(entity, dict):
+                clean_entities.append(entity)
+                continue
+            clean_entities.append(
+                {
+                    "name": getattr(entity, "name", ""),
+                    "type": getattr(entity, "entity_type", getattr(entity, "type", "")),
+                    "attributes": getattr(entity, "attributes", {}),
+                }
+            )
+
+        clean_relations = []
+        for relation in relations:
+            if isinstance(relation, dict):
+                clean_relations.append(relation)
+                continue
+            clean_relations.append(
+                {
+                    "source": getattr(relation, "source", ""),
+                    "target": getattr(relation, "target", ""),
+                    "type": getattr(
+                        relation, "relation_type", getattr(relation, "type", "")
+                    ),
+                    "fact": getattr(relation, "fact", ""),
+                }
+            )
+
+        return {"entities": clean_entities, "relations": clean_relations}
+
+    def build_from_memories(self, memories: List[Dict[str, Any]]) -> Dict[str, int]:
         stats = {
             "memories_processed": 0,
             "entities_created": 0,
             "edges_created": 0,
         }
 
-        with sqlite3.connect(self.db_path) as conn:
-            # DB-1: Enable foreign key enforcement
-            conn.execute("PRAGMA foreign_keys = ON")
-            # Clear existing data for rebuild
-            conn.executescript("""
+        with self._connect() as conn:
+            conn.executescript(
+                """
                 DELETE FROM memory_entities;
                 DELETE FROM edges;
                 DELETE FROM entities;
-            """)
+                """
+            )
 
             for idx, mem in enumerate(memories):
                 content = (
@@ -241,186 +528,303 @@ class MemoryGraph:
                     or mem.get("raw_text", "")
                     or mem.get("context", "")
                 )
-                source = mem.get("who", "unknown")
-                timestamp = mem.get("timestamp", "")
+                source = str(mem.get("who", "unknown"))
+                timestamp = mem.get("timestamp") or _now_iso()
                 emotions = mem.get("emotions", [])
 
                 if not content:
                     continue
 
                 stats["memories_processed"] += 1
-
-                # Extract entities from content
                 extracted = self.extract_entities(content)
 
-                # Add source as person entity
                 source_lower = source.lower().strip()
-                if source_lower and source_lower not in ("user", "unknown"):
+                if source_lower and source_lower not in {"user", "unknown"}:
                     extracted["person"].add(source_lower)
 
-                # Add explicit emotions
-                for emo in emotions:
-                    if isinstance(emo, str):
-                        extracted["emotion"].add(emo.lower())
+                for emotion in emotions:
+                    if isinstance(emotion, str):
+                        extracted["emotion"].add(emotion.lower())
 
-                # Create all entities and track IDs for this memory
-                memory_entity_ids = []
+                memory_entity_ids: List[int] = []
 
                 for entity_type, names in extracted.items():
                     for name in names:
-                        eid = self._get_or_create_entity(
-                            conn, name, entity_type, timestamp
+                        entity_id = self._get_or_create_entity(
+                            conn,
+                            name,
+                            entity_type,
+                            timestamp=timestamp,
                         )
-                        if eid > 0:
-                            memory_entity_ids.append(eid)
-                            conn.execute(
-                                "INSERT INTO memory_entities (memory_idx, entity_id, role) VALUES (?, ?, ?)",
-                                (idx, eid, entity_type),
+                        if entity_id > 0:
+                            memory_entity_ids.append(entity_id)
+                            self._upsert_memory_entity_link(conn, idx, entity_id, entity_type)
+
+                ner_payload = {"entities": [], "relations": []}
+                if self.ner_extractor is not None:
+                    try:
+                        try:
+                            raw_result = self.ner_extractor.extract(
+                                content,
+                                source=source,
+                                timestamp=timestamp,
+                            )
+                        except TypeError:
+                            raw_result = self.ner_extractor.extract(content, NIMA_ONTOLOGY)
+                        ner_payload = self._coerce_ner_result(raw_result)
+
+                        llm_entity_ids: Dict[str, int] = {}
+                        for entity in ner_payload["entities"]:
+                            name = str(entity.get("name", "")).strip()
+                            if not name:
+                                continue
+                            entity_id = self._get_or_create_entity(
+                                conn,
+                                name,
+                                self._normalize_llm_entity_type(str(entity.get("type", ""))),
+                                timestamp=timestamp,
+                                extraction_method="llm",
+                                attributes=entity.get("attributes") or {},
+                            )
+                            llm_entity_ids[name.lower()] = entity_id
+                            self._upsert_memory_entity_link(
+                                conn,
+                                idx,
+                                entity_id,
+                                self._normalize_llm_entity_type(str(entity.get("type", ""))),
                             )
 
-                # Create edges between all co-occurring entities
-                for i, eid1 in enumerate(memory_entity_ids):
-                    for eid2 in memory_entity_ids[i + 1 :]:
-                        self._add_edge(conn, eid1, eid2, "co_occurrence")
+                        for relation in ner_payload["relations"]:
+                            source_id = llm_entity_ids.get(str(relation.get("source", "")).lower())
+                            target_id = llm_entity_ids.get(str(relation.get("target", "")).lower())
+                            if source_id and target_id:
+                                self._add_edge(
+                                    conn,
+                                    source_id,
+                                    target_id,
+                                    str(relation.get("type", "RELATED_TO")),
+                                    ner_source="llm",
+                                    fact=str(relation.get("fact", "") or None),
+                                    directed=1,
+                                )
+                    except Exception as exc:
+                        logger.warning("LLM NER failed for memory %s: %s", idx, exc)
 
-        # DB-7: Run migrations after initialization
-        try:
-            run_all_migrations(self.db_path)
-        except Exception as e:
-            print(f"⚠️ Migration warning: {e}")
+                for position, first_id in enumerate(memory_entity_ids):
+                    for second_id in memory_entity_ids[position + 1 :]:
+                        self._add_edge(conn, first_id, second_id, "co_occurrence")
 
-        with sqlite3.connect(self.db_path) as conn:
-            stats["entities_created"] = conn.execute(
-                "SELECT COUNT(*) FROM entities"
-            ).fetchone()[0]
-            stats["edges_created"] = conn.execute(
-                "SELECT COUNT(*) FROM edges"
-            ).fetchone()[0]
+                conn.execute(
+                    """
+                    INSERT INTO ner_extraction_log
+                    (
+                        memory_idx, text_hash, entities_found, relations_found, model_used,
+                        latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        idx,
+                        hashlib.sha256(content.encode()).hexdigest()[:16],
+                        len(ner_payload["entities"]),
+                        len(ner_payload["relations"]),
+                        "llm" if self.ner_extractor else "keyword",
+                        0,
+                        _now_iso(),
+                        _now_iso(),
+                        "success",
+                        None,
+                        len(ner_payload["entities"]),
+                        len(ner_payload["relations"]),
+                    ),
+                )
+
+            conn.commit()
+            stats["entities_created"] = int(
+                conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+            )
+            stats["edges_created"] = int(
+                conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+            )
 
         return stats
 
-    def query_connections(self, entity_name: str, limit: int = 15) -> List[Dict]:
-        """Find everything connected to an entity."""
-        with sqlite3.connect(self.db_path) as conn:
-            # DB-1: Enable foreign key enforcement
-            conn.execute("PRAGMA foreign_keys = ON")
-            # Find entity
+    def apply_ner_enrichment(self, memory_idx: int, result: Dict[str, Any]) -> None:
+        payload = self._coerce_ner_result(result)
+
+        with self._connect() as conn:
+            entity_ids: Dict[str, int] = {}
+            for entity in payload["entities"]:
+                name = str(entity.get("name", "")).strip()
+                if not name:
+                    continue
+                entity_type = str(entity.get("type", "")).strip() or "Entity"
+                entity_id = self._get_or_create_entity(
+                    conn,
+                    name.lower(),
+                    entity_type,
+                    extraction_method="ner",
+                    attributes=entity.get("attributes") or {},
+                )
+                entity_ids[name.lower()] = entity_id
+                self._upsert_memory_entity_link(
+                    conn,
+                    memory_idx,
+                    entity_id,
+                    entity_type.lower(),
+                )
+
+            for relation in payload["relations"]:
+                source_id = entity_ids.get(str(relation.get("source", "")).lower())
+                target_id = entity_ids.get(str(relation.get("target", "")).lower())
+                if not source_id or not target_id:
+                    continue
+                self._add_edge(
+                    conn,
+                    source_id,
+                    target_id,
+                    str(relation.get("type", "RELATED_TO")),
+                    ner_source=1,
+                    fact=str(relation.get("fact", "") or None),
+                    directed=1,
+                )
+
+            conn.execute(
+                """
+                UPDATE memory_entities
+                SET enriched_at = ?
+                WHERE memory_idx = ? AND enriched_at IS NULL
+                """,
+                (_now_iso(), memory_idx),
+            )
+            conn.commit()
+
+    def get_unenriched_memories(self, limit: int = 50) -> List[int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT memory_idx
+                FROM memory_entities
+                WHERE enriched_at IS NULL
+                ORDER BY memory_idx
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def query_connections(self, entity_name: str, limit: int = 15) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, type, mention_count FROM entities WHERE name = ?",
+                "SELECT id FROM entities WHERE name = ?",
                 (entity_name.lower().strip(),),
             ).fetchone()
-
             if not row:
                 return []
 
-            entity_id, entity_type, mentions = row
-
-            # Find connected entities
+            entity_id = int(row[0])
             connections = conn.execute(
                 """
                 SELECT e.name, e.type, ed.weight, ed.relationship
-                FROM edges ed
-                JOIN entities e ON (
+                FROM edges AS ed
+                JOIN entities AS e ON (
                     CASE WHEN ed.source_id = ? THEN ed.target_id ELSE ed.source_id END = e.id
                 )
                 WHERE ed.source_id = ? OR ed.target_id = ?
                 ORDER BY ed.weight DESC
                 LIMIT ?
-            """,
+                """,
                 (entity_id, entity_id, entity_id, limit),
             ).fetchall()
 
-            return [
-                {"name": c[0], "type": c[1], "weight": c[2], "relationship": c[3]}
-                for c in connections
-            ]
+        return [
+            {"name": row[0], "type": row[1], "weight": row[2], "relationship": row[3]}
+            for row in connections
+        ]
 
     def find_path(self, start: str, end: str, max_depth: int = 4) -> List[str]:
-        """Find the shortest path between two entities (BFS)."""
-        with sqlite3.connect(self.db_path) as conn:
-            # DB-1: Enable foreign key enforcement
-            conn.execute("PRAGMA foreign_keys = ON")
+        with self._connect() as conn:
             start_row = conn.execute(
-                "SELECT id FROM entities WHERE name = ?", (start.lower(),)
+                "SELECT id FROM entities WHERE name = ?",
+                (start.lower(),),
             ).fetchone()
             end_row = conn.execute(
-                "SELECT id FROM entities WHERE name = ?", (end.lower(),)
+                "SELECT id FROM entities WHERE name = ?",
+                (end.lower(),),
             ).fetchone()
-
             if not start_row or not end_row:
                 return []
 
-            start_id, end_id = start_row[0], end_row[0]
-
-            # BFS
+            start_id = int(start_row[0])
+            end_id = int(end_row[0])
             visited = {start_id}
-            queue = [(start_id, [start.lower()])]
+            bfs_queue: List[tuple[int, List[str]]] = [(start_id, [start.lower()])]
 
-            while queue and len(queue[0][1]) <= max_depth:
-                current_id, path = queue.pop(0)
-
+            while bfs_queue and len(bfs_queue[0][1]) <= max_depth:
+                current_id, path = bfs_queue.pop(0)
                 neighbors = conn.execute(
                     """
-                    SELECT 
-                        CASE WHEN source_id = ? THEN target_id ELSE source_id END as neighbor_id
+                    SELECT CASE WHEN source_id = ? THEN target_id ELSE source_id END
                     FROM edges
                     WHERE source_id = ? OR target_id = ?
-                """,
+                    """,
                     (current_id, current_id, current_id),
                 ).fetchall()
 
                 for (neighbor_id,) in neighbors:
                     if neighbor_id == end_id:
-                        name = conn.execute(
-                            "SELECT name FROM entities WHERE id = ?", (neighbor_id,)
+                        neighbor_name = conn.execute(
+                            "SELECT name FROM entities WHERE id = ?",
+                            (neighbor_id,),
                         ).fetchone()[0]
-                        return path + [name]
+                        return path + [str(neighbor_name)]
 
-                    if neighbor_id not in visited:
-                        visited.add(neighbor_id)
-                        name = conn.execute(
-                            "SELECT name FROM entities WHERE id = ?", (neighbor_id,)
-                        ).fetchone()[0]
-                        queue.append((neighbor_id, path + [name]))
+                    if neighbor_id in visited:
+                        continue
+                    visited.add(neighbor_id)
+                    neighbor_name = conn.execute(
+                        "SELECT name FROM entities WHERE id = ?",
+                        (neighbor_id,),
+                    ).fetchone()[0]
+                    bfs_queue.append((neighbor_id, path + [str(neighbor_name)]))
 
-            return []  # No path found
+        return []
 
-    def get_stats(self) -> Dict:
-        """Get graph statistics."""
-        with sqlite3.connect(self.db_path) as conn:
-            # DB-1: Enable foreign key enforcement
-            conn.execute("PRAGMA foreign_keys = ON")
-            total_entities = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
-            total_edges = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
-
-            # By type
+    def get_stats(self) -> Dict[str, Any]:
+        with self._connect() as conn:
+            total_entities = int(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
+            total_edges = int(conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0])
             type_counts = conn.execute(
                 "SELECT type, COUNT(*) FROM entities GROUP BY type ORDER BY COUNT(*) DESC"
             ).fetchall()
-
-            # Top entities
-            top = conn.execute(
-                "SELECT name, type, mention_count FROM entities ORDER BY mention_count DESC LIMIT 10"
+            top_entities = conn.execute(
+                """
+                SELECT name, type, mention_count
+                FROM entities
+                ORDER BY mention_count DESC
+                LIMIT 10
+                """
             ).fetchall()
-
-            # Strongest connections
-            strongest = conn.execute("""
+            strongest = conn.execute(
+                """
                 SELECT e1.name, e2.name, ed.weight
-                FROM edges ed
-                JOIN entities e1 ON ed.source_id = e1.id
-                JOIN entities e2 ON ed.target_id = e2.id
+                FROM edges AS ed
+                JOIN entities AS e1 ON ed.source_id = e1.id
+                JOIN entities AS e2 ON ed.target_id = e2.id
                 ORDER BY ed.weight DESC
                 LIMIT 10
-            """).fetchall()
+                """
+            ).fetchall()
 
-            return {
-                "total_entities": total_entities,
-                "total_edges": total_edges,
-                "types": {t: c for t, c in type_counts},
-                "top_entities": [
-                    {"name": t[0], "type": t[1], "mentions": t[2]} for t in top
-                ],
-                "strongest_connections": [
-                    {"from": s[0], "to": s[1], "weight": s[2]} for s in strongest
-                ],
-            }
+        return {
+            "total_entities": total_entities,
+            "total_edges": total_edges,
+            "types": {row[0]: row[1] for row in type_counts},
+            "top_entities": [
+                {"name": row[0], "type": row[1], "mentions": row[2]}
+                for row in top_entities
+            ],
+            "strongest_connections": [
+                {"from": row[0], "to": row[1], "weight": row[2]} for row in strongest
+            ],
+        }

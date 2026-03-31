@@ -19,6 +19,7 @@
 import { createNimaApi } from "./src/nima-api.js";
 import { format } from "./src/formatter.js";
 import { toNimaMessages, toNimaToolCalls } from "./src/message-utils.js";
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -379,6 +380,22 @@ function resolveBaseline(configValue) {
   return [...DEFAULT_BASELINE];
 }
 
+function runPrecogActionsSubcommand(subcommand, cfg) {
+  const python = cfg.pythonPath || "python3";
+  const nimaCoreDir = cfg.nimaCoreDir || join(dirname(__filename), "..");
+  const pythonPath = process.env.PYTHONPATH
+    ? `${nimaCoreDir}:${process.env.PYTHONPATH}`
+    : nimaCoreDir;
+  return execFileSync(
+    python,
+    ["-m", "nima_core.cognition.precog_actions", subcommand],
+    {
+      env: { ...process.env, PYTHONPATH: pythonPath },
+      timeout: 8000,
+    },
+  ).toString().trim();
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // PLUGIN EXPORT
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -455,6 +472,22 @@ export default function nimaPlugin(api, config = {}) {
       } catch (err) {
         log.warn?.("[nima-plugin/affect] before_agent_start affect error: " + err.message);
       }
+    }
+
+    try {
+      runPrecogActionsSubcommand("prepare", cfg);
+    } catch (err) {
+      log.debug?.("[nima-plugin/precog] prepare failed (non-fatal): " + err.message);
+    }
+
+    try {
+      const precogContext = runPrecogActionsSubcommand("context", cfg);
+      if (precogContext && precogContext !== "No context available.") {
+        ctx.inject?.(precogContext);
+        log.debug?.("[nima-plugin] Injected precog prep context");
+      }
+    } catch (err) {
+      log.debug?.("[nima-plugin/precog] prep context unavailable (non-fatal): " + err.message);
     }
 
     // ── Memory: retrieve relevant memories ──

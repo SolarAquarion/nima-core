@@ -106,6 +106,7 @@ class NimaPrecognition:
         self.min_prediction_confidence = float(min_prediction_confidence)
         self.min_predictions_to_store = max(1, int(min_predictions_to_store))
         self._conn: Optional[sqlite3.Connection] = None
+        self._get_conn()
 
     # ── Context manager / cleanup ─────────────────────────────────────────────
 
@@ -543,7 +544,13 @@ class NimaPrecognition:
         return c.rowcount
 
 
-__all__ = ["NimaPrecognition"]
+def mine(**kwargs: Any) -> Dict[str, Any]:
+    """Run the precognition mining cycle for cron-style callers."""
+    with NimaPrecognition(**kwargs) as pc:
+        return pc.run_mining_cycle()
+
+
+__all__ = ["NimaPrecognition", "mine"]
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -553,12 +560,11 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.WARNING)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "mine"
-    pc = NimaPrecognition()
-
     if cmd == "mine":
-        result = pc.run_mining_cycle()
+        result = mine()
         print(json.dumps(result, indent=2))
     elif cmd == "status":
+        pc = NimaPrecognition()
         readiness = pc.assess_readiness()
         conn = pc._get_conn()
         total = conn.execute("SELECT COUNT(*) FROM precognitions").fetchone()[0]
@@ -576,6 +582,7 @@ if __name__ == "__main__":
         for r in rows:
             print(f"  [{r[2]}] {r[0][:70]} ({r[1]:.0%})")
     elif cmd == "cleanup":
+        pc = NimaPrecognition()
         n = pc.cleanup_expired()
         print(f"Expired {n} precognitions.")
     else:

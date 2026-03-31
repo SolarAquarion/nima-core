@@ -24,6 +24,7 @@ Date: Feb 17, 2026
 
 import sqlite3
 import hashlib
+import re
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict
@@ -66,13 +67,44 @@ class MigrationManager:
     def _get_connection(self) -> sqlite3.Connection:
         """Get a database connection with FK enforcement enabled."""
         conn = sqlite3.connect(self.db_path)
-        try:
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.row_factory = sqlite3.Row
-            return conn
-        except Exception:
-            conn.close()
-            raise
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _column_exists(
+        self, conn: sqlite3.Connection, table_name: str, column_name: str
+    ) -> bool:
+        cursor = conn.execute(f"PRAGMA table_info({table_name})")
+        return any(row[1] == column_name for row in cursor.fetchall())
+
+    def _split_sql_statements(self, sql: str) -> List[str]:
+        cleaned_lines = []
+        for line in sql.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("--"):
+                continue
+            cleaned_lines.append(line)
+
+        return [
+            statement.strip()
+            for statement in "\n".join(cleaned_lines).split(";")
+            if statement.strip()
+        ]
+
+    def _execute_migration_sql(self, conn: sqlite3.Connection, sql: str):
+        for statement in self._split_sql_statements(sql):
+            match = re.match(
+                r"ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+COLUMN\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+                statement,
+                re.IGNORECASE | re.DOTALL,
+            )
+
+            if match:
+                table_name, column_name = match.groups()
+                if self._column_exists(conn, table_name, column_name):
+                    continue
+
+            conn.execute(statement)
 
     def initialize(self):
         """
@@ -207,10 +239,8 @@ class MigrationManager:
 
             try:
                 with self._get_connection() as conn:
-                    for stmt in migration.sql.split(";"):
-                        stmt = stmt.strip()
-                        if stmt:
-                            conn.execute(stmt)
+                    # Execute migration in transaction
+                    self._execute_migration_sql(conn, migration.sql)
 
                     # Record migration
                     execution_time = int(
@@ -231,6 +261,8 @@ class MigrationManager:
                             execution_time,
                         ),
                     )
+
+                    conn.commit()
 
                 print(f"   ✅ Applied in {execution_time}ms")
                 applied.append(migration)
@@ -455,131 +487,35 @@ def get_default_migrations() -> List[Migration]:
         )
     )
 
-    # Migration 4: Phase 3 — Tool-call persistence columns + index table
     migrations.append(
         Migration(
-            version=4,
-            name="phase3_tool_call_persistence",
-            description="Phase 3: Add tool_calls/tool_results columns to memory_nodes; create tool_call_memories index table",
+            version=8,
+            name="ner_extractor_schema",
+            description="Add NER entity attributes, extraction metadata, and relation audit fields",
             sql="""
-            -- Add tool lifecycle columns to memory_nodes (idempotent via IF NOT EXISTS workaround)
-            -- SQLite does not support IF NOT EXISTS on ALTER TABLE, so we use a shadow table approach.
-            -- The server already creates tool_call_memories via CREATE TABLE IF NOT EXISTS;
-            -- this migration makes it official and adds the index.
+            PRAGMA foreign_keys = ON;
 
-            CREATE TABLE IF NOT EXISTS tool_call_memories (
-                id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
-                tool_name TEXT NOT NULL,
-                tool_params TEXT,
-                tool_result TEXT,
-                success   INTEGER NOT NULL DEFAULT 1,
-                timestamp INTEGER NOT NULL
+            CREATE TABLE IF NOT EXISTS ner_extraction_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_idx INTEGER,
+                text_hash TEXT NOT NULL,
+                entities_found INTEGER DEFAULT 0,
+                relations_found INTEGER DEFAULT 0,
+                model_used TEXT,
+                latency_ms INTEGER,
+                timestamp TEXT NOT NULL,
+                attempted_at TEXT,
+                status TEXT,
+                error TEXT,
+                entities_added INTEGER,
+                relations_added INTEGER
             );
 
-            CREATE INDEX IF NOT EXISTS idx_tcm_tool_name
-            ON tool_call_memories(tool_name);
+            CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp
+            ON ner_extraction_log(timestamp);
 
-            CREATE INDEX IF NOT EXISTS idx_tcm_memory_id
-            ON tool_call_memories(memory_id);
-
-            CREATE INDEX IF NOT EXISTS idx_tcm_timestamp
-            ON tool_call_memories(timestamp);
-        """,
-        )
-    )
-
-    # Migration 5: Phase 4 — MemCell structured extraction columns on memory_nodes
-    migrations.append(
-        Migration(
-            version=5,
-            name="phase4_memcell_columns",
-            description="Phase 4: Add MemCell extraction columns (core_fact, entities, topic, affect_signal, importance_hint, memory_type) to memory_nodes",
-            sql="""
-            -- MemCell structured fields — stored as TEXT/REAL on memory_nodes.
-            -- SQLite ALTER TABLE ADD COLUMN is idempotent-safe when wrapped in a
-            -- try/except at the application layer; here we add them via separate
-            -- statements so the migration runner can execute them.
-            ALTER TABLE memory_nodes ADD COLUMN core_fact TEXT;
-            ALTER TABLE memory_nodes ADD COLUMN entities TEXT;
-            ALTER TABLE memory_nodes ADD COLUMN topic TEXT;
-            ALTER TABLE memory_nodes ADD COLUMN affect_signal TEXT;
-            ALTER TABLE memory_nodes ADD COLUMN importance_hint REAL DEFAULT 0.5;
-            ALTER TABLE memory_nodes ADD COLUMN memory_type TEXT DEFAULT 'episodic';
-            ALTER TABLE memory_nodes ADD COLUMN relationships TEXT;
-            ALTER TABLE memory_nodes ADD COLUMN extraction_status TEXT DEFAULT 'pending';
-
-            CREATE INDEX IF NOT EXISTS idx_mn_memory_type
-            ON memory_nodes(memory_type);
-
-            CREATE INDEX IF NOT EXISTS idx_mn_topic
-            ON memory_nodes(topic);
-
-            CREATE INDEX IF NOT EXISTS idx_mn_importance_hint
-            ON memory_nodes(importance_hint);
-
-            CREATE INDEX IF NOT EXISTS idx_mn_extraction_status
-            ON memory_nodes(extraction_status);
-        """,
-        )
-    )
-
-    # Migration 6: Phase 5 — User profiles table
-    migrations.append(
-        Migration(
-            version=6,
-            name="phase5_user_profiles",
-            description="Phase 5: Create user_profiles table for ProfileManager",
-            sql="""
-            CREATE TABLE IF NOT EXISTS user_profiles (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id     TEXT NOT NULL,
-                version     INTEGER NOT NULL DEFAULT 1,
-                profile_json TEXT NOT NULL DEFAULT '{}',
-                updated_at  TEXT NOT NULL,
-                UNIQUE(user_id)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_up_user_id
-            ON user_profiles(user_id);
-
-            CREATE TABLE IF NOT EXISTS profile_facts (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id         TEXT NOT NULL,
-                fact            TEXT NOT NULL,
-                confidence      REAL NOT NULL DEFAULT 0.6,
-                first_seen      TEXT NOT NULL,
-                last_confirmed  TEXT NOT NULL,
-                source_memory_ids TEXT DEFAULT '[]',
-                FOREIGN KEY(user_id) REFERENCES user_profiles(user_id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_pf_user_id
-            ON profile_facts(user_id);
-        """,
-        )
-    )
-
-    # Migration 7: Embedding dimension tracking + 768D vec table
-    migrations.append(
-        Migration(
-            version=7,
-            name="embedding_dim_768",
-            description=(
-                "Add embedding_dim column to memory_nodes for 512→768D migration tracking; "
-                "recreate memories_vec virtual table at 768D (nomic-embed-text standard)"
-            ),
-            sql="""
-            -- Track embedding dimension so stale 512D blobs can be identified and backfilled
-            ALTER TABLE memory_nodes ADD COLUMN embedding_dim INTEGER DEFAULT NULL;
-
-            CREATE INDEX IF NOT EXISTS idx_mn_embedding_dim
-            ON memory_nodes(embedding_dim);
-
-            -- Recreate vec virtual table at 768D (drop old 512D table if present)
-            DROP TABLE IF EXISTS memories_vec;
-            CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
-            USING vec0(embedding float[768]);
+            CREATE INDEX IF NOT EXISTS idx_ner_log_memory_idx
+            ON ner_extraction_log(memory_idx);
         """,
         )
     )
