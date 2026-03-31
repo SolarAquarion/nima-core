@@ -736,9 +736,9 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
     Called as a fire-and-forget background task from _store_turn.
     """
     try:
-        from nima_core.cognition.memcell_extractor import MemCellExtractor
+        from nima_core.cognition.memory_kernel_extractor import MemoryKernelExtractor
 
-        extractor = MemCellExtractor()
+        extractor = MemoryKernelExtractor()
         cell = await extractor.extract(text)
         extractor.persist_to_db(memory_id, cell)
         edges = extractor.create_graph_edges_from_cell(memory_id, cell)

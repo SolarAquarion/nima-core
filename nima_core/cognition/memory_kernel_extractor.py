@@ -66,7 +66,7 @@ VALID_AFFECT_SIGNALS = frozenset({
 
 
 @dataclass
-class MemCell:
+class MemoryKernel:
     """Structured memory cell produced by MemCellExtractor."""
 
     core_fact: str
@@ -97,7 +97,7 @@ class MemCell:
         }
 
     @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> "MemCell":
+    def from_dict(cls, d: Dict[str, Any]) -> "MemoryKernel":
         return cls(
             core_fact=d.get("core_fact", ""),
             entities=d.get("entities", []),
@@ -153,7 +153,7 @@ Guidelines:
 # ---------------------------------------------------------------------------
 
 
-class MemCellExtractor:
+class MemoryKernelExtractor:
     """
     LLM-based structured memory extraction.
 
@@ -196,7 +196,7 @@ class MemCellExtractor:
     # Public API
     # ------------------------------------------------------------------
 
-    async def extract(self, text: str) -> MemCell:
+    async def extract(self, text: str) -> MemoryKernel:
         """
         Extract a MemCell from text asynchronously.
 
@@ -216,13 +216,13 @@ class MemCellExtractor:
 
     async def extract_batch(
         self, texts: List[str]
-    ) -> List[MemCell]:
+    ) -> List[MemoryKernel]:
         """
         Extract MemCells for a batch of texts concurrently.
 
         Splits into chunks of BATCH_SIZE and runs concurrently.
         """
-        results: List[MemCell] = []
+        results: List[MemoryKernel] = []
         for i in range(0, len(texts), self.BATCH_SIZE):
             chunk = texts[i : i + self.BATCH_SIZE]
             cells = await asyncio.gather(
@@ -237,7 +237,7 @@ class MemCellExtractor:
                     results.append(cell)
         return results
 
-    def extract_sync(self, text: str) -> MemCell:
+    def extract_sync(self, text: str) -> MemoryKernel:
         """Synchronous extraction for non-async contexts."""
         if not text or not text.strip():
             return self._passthrough_cell(text)
@@ -257,7 +257,7 @@ class MemCellExtractor:
     # DB persistence helpers
     # ------------------------------------------------------------------
 
-    def persist_to_db(self, memory_id: int, cell: MemCell) -> bool:
+    def persist_to_db(self, memory_id: int, cell: MemoryKernel) -> bool:
         """
         Write extracted MemCell fields to memory_nodes columns.
         Requires Phase 4 migration (columns must exist).
@@ -298,7 +298,7 @@ class MemCellExtractor:
             logger.warning("[memcell] persist_to_db failed for id=%d: %s", memory_id, exc)
             return False
 
-    def create_graph_edges_from_cell(self, memory_id: int, cell: MemCell) -> int:
+    def create_graph_edges_from_cell(self, memory_id: int, cell: MemoryKernel) -> int:
         """
         Auto-create graph edges from cell.relationships array.
 
@@ -384,7 +384,7 @@ class MemCellExtractor:
     # Internal: LLM extraction
     # ------------------------------------------------------------------
 
-    def _llm_extract_sync(self, text: str) -> MemCell:
+    def _llm_extract_sync(self, text: str) -> MemoryKernel:
         """Call Anthropic API synchronously and parse response."""
         import urllib.request
 
@@ -413,7 +413,7 @@ class MemCellExtractor:
         raw_text = data["content"][0]["text"].strip()
         return self._parse_llm_response(raw_text, text)
 
-    def _parse_llm_response(self, raw: str, source_text: str) -> MemCell:
+    def _parse_llm_response(self, raw: str, source_text: str) -> MemoryKernel:
         """Parse LLM JSON output into a MemCell, with validation."""
         # Strip markdown code fences if present
         clean = raw
@@ -464,7 +464,7 @@ class MemCellExtractor:
                     "relation": str(r.get("relation", "related_to"))[:50],
                 })
 
-        return MemCell(
+        return MemoryKernel(
             core_fact=str(d.get("core_fact", source_text[:100])),
             entities=entities,
             topic=str(d.get("topic", "general"))[:50],
@@ -480,7 +480,7 @@ class MemCellExtractor:
     # Internal: heuristic fallback
     # ------------------------------------------------------------------
 
-    def _heuristic_extract(self, text: str) -> MemCell:
+    def _heuristic_extract(self, text: str) -> MemoryKernel:
         """
         Fast heuristic extraction when LLM is unavailable.
         Uses keyword matching for affect/type detection and text truncation for core_fact.
@@ -514,7 +514,7 @@ class MemCellExtractor:
         if any(w in text_lower for w in ("important", "critical", "must", "never", "always", "remember")):
             importance = 0.75
 
-        return MemCell(
+        return MemoryKernel(
             core_fact=core_fact,
             entities=[],
             topic="general",
@@ -526,8 +526,8 @@ class MemCellExtractor:
             extraction_method="heuristic",
         )
 
-    def _passthrough_cell(self, text: str) -> MemCell:
-        return MemCell(
+    def _passthrough_cell(self, text: str) -> MemoryKernel:
+        return MemoryKernel(
             core_fact="(empty input)",
             source_text=text or "",
             extraction_method="passthrough",

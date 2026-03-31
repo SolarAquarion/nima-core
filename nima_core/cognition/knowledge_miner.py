@@ -17,19 +17,19 @@ __all__ = [
     "NEREntity",
     "NERRelation",
     "NERExtractionResult",
-    "NERExtractor",
+    "KnowledgeMiner",
 ]
 
 
 @dataclass
-class NEREntity:
+class KnowledgeEntity:
     name: str
     entity_type: str
     attributes: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
-class NERRelation:
+class KnowledgeRelation:
     source: str
     target: str
     relation_type: str
@@ -37,9 +37,9 @@ class NERRelation:
 
 
 @dataclass
-class NERExtractionResult:
-    entities: list[NEREntity] = field(default_factory=list)
-    relations: list[NERRelation] = field(default_factory=list)
+class KnowledgeExtractionResult:
+    entities: list[KnowledgeEntity] = field(default_factory=list)
+    relations: list[KnowledgeRelation] = field(default_factory=list)
 
 # System prompt template for NER/RE extraction
 _SYSTEM_PROMPT = """You are a Named Entity Recognition and Relation Extraction system.
@@ -71,7 +71,7 @@ _USER_PROMPT = """Extract entities and relations from the following text:
 {text}"""
 
 
-class NERExtractor:
+class KnowledgeMiner:
     """Extract entities and relations from text using local LLM."""
 
     def __init__(self, llm_client: Optional[Any] = None, max_retries: int = 2):

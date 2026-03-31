@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
-from nima_core.cognition.ner_extractor import NERExtractor
+from nima_core.cognition.ner_extractor import KnowledgeMiner
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.llm_adapter import NIMALLMAdapter
 
@@ -119,7 +119,7 @@ class NEREnrichmentWorker:
         self._queue.put((memory_idx, text))
 
     def _run(self) -> None:
-        extractor = self.graph.ner_extractor or NERExtractor(llm_client=NIMALLMAdapter())
+        extractor = self.graph.ner_extractor or KnowledgeMiner(llm_client=NIMALLMAdapter())
         while not self._stop.is_set():
             try:
                 memory_idx, text = self._queue.get(timeout=0.25)
@@ -144,7 +144,7 @@ class MemoryGraph:
     def __init__(
         self,
         db_path: str = DB_PATH,
-        ner_extractor: Optional[NERExtractor] = None,
+        ner_extractor: Optional[KnowledgeMiner] = None,
     ):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.db_path = db_path

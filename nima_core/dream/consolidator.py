@@ -44,12 +44,24 @@ from datetime import datetime, timedelta, timezone
 from collections import Counter, deque
 from typing import Dict, List, Optional, Union
 
-from .models import Insight, Pattern, DreamSession, _utcnow, _now_str, _atomic_write_json
+from .models import (
+    Insight,
+    Pattern,
+    DreamSession,
+    _utcnow,
+    _now_str,
+    _atomic_write_json,
+)
 from .domain_classifier import classify_domain, DOMAINS
 from .pattern_detector import PatternDetector
 from .insight_generator import InsightGenerator
 from .narrative_generator import generate_dream_narrative, save_dream_markdown
-from .db_operations import open_connection, ensure_tables, load_memories, load_sqlite_turns
+from .db_operations import (
+    open_connection,
+    ensure_tables,
+    load_memories,
+    load_sqlite_turns,
+)
 from .vsa_blender import blend_dream_vector, has_numpy
 
 __all__ = [
@@ -65,6 +77,7 @@ logger = logging.getLogger(__name__)
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
+
 def _base_dir() -> Path:
     """Get base data directory from environment or default to ~/.nima"""
     return Path(os.environ.get("NIMA_DATA_DIR", Path.home() / ".nima"))
@@ -72,8 +85,7 @@ def _base_dir() -> Path:
 
 def _default_db() -> Path:
     """Get default database path from environment or default location"""
-    return Path(os.environ.get("NIMA_DB_PATH",
-                               _base_dir() / "memory" / "nima.sqlite"))
+    return Path(os.environ.get("NIMA_DB_PATH", _base_dir() / "memory" / "nima.sqlite"))
 
 
 def _dreams_dir() -> Path:
@@ -85,14 +97,15 @@ def _dreams_dir() -> Path:
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-MAX_INSIGHTS    = int(os.environ.get("NIMA_MAX_INSIGHTS", 500))
-MAX_PATTERNS    = int(os.environ.get("NIMA_MAX_PATTERNS", 200))
-MAX_DREAM_LOG   = int(os.environ.get("NIMA_MAX_DREAM_LOG", 100))
-DEFAULT_HOURS   = int(os.environ.get("NIMA_DREAM_HOURS", 24))
+MAX_INSIGHTS = int(os.environ.get("NIMA_MAX_INSIGHTS", 500))
+MAX_PATTERNS = int(os.environ.get("NIMA_MAX_PATTERNS", 200))
+MAX_DREAM_LOG = int(os.environ.get("NIMA_MAX_DREAM_LOG", 100))
+DEFAULT_HOURS = int(os.environ.get("NIMA_DREAM_HOURS", 24))
 DEFAULT_NER_BACKFILL_LIMIT = int(os.environ.get("NIMA_NER_BACKFILL_LIMIT", 50))
 
 
 # ── DreamConsolidator ─────────────────────────────────────────────────────────
+
 
 class DreamConsolidator:
     """
@@ -129,9 +142,9 @@ class DreamConsolidator:
             dry_run: If True, skip database writes and external API calls
             data_dir: Base data directory (default: from env or ~/.nima)
         """
-        self.db_path  = Path(db_path or _default_db()).expanduser()
+        self.db_path = Path(db_path or _default_db()).expanduser()
         self.bot_name = bot_name or os.environ.get("NIMA_BOT_NAME", "bot")
-        self.dry_run  = dry_run
+        self.dry_run = dry_run
         self.data_dir = Path(data_dir or _base_dir()).expanduser()
         self.memory_graph_path = Path(
             memory_graph_path
@@ -142,17 +155,17 @@ class DreamConsolidator:
         ).expanduser()
 
         # State files
-        self._dreams_dir   = self.data_dir / "dreams"
-        self._insights_f   = self._dreams_dir / "insights.json"
-        self._patterns_f   = self._dreams_dir / "patterns.json"
-        self._dream_log_f  = self._dreams_dir / "dream_log.json"
+        self._dreams_dir = self.data_dir / "dreams"
+        self._insights_f = self._dreams_dir / "insights.json"
+        self._patterns_f = self._dreams_dir / "patterns.json"
+        self._dream_log_f = self._dreams_dir / "dream_log.json"
         self._dreams_dir.mkdir(parents=True, exist_ok=True)
 
         # Bounded in-memory state (deques auto-prune oldest)
-        self.insights:   deque = deque(maxlen=MAX_INSIGHTS)
-        self.patterns:   deque = deque(maxlen=MAX_PATTERNS)
-        self.dream_log:  deque = deque(maxlen=MAX_DREAM_LOG)
-        self._ner_extractor = None
+        self.insights: deque = deque(maxlen=MAX_INSIGHTS)
+        self.patterns: deque = deque(maxlen=MAX_PATTERNS)
+        self.dream_log: deque = deque(maxlen=MAX_DREAM_LOG)
+        self._knowledge_miner = None
 
         self._lock = threading.Lock()
         self._load_state()
@@ -190,8 +203,8 @@ class DreamConsolidator:
 
     def _load_state(self) -> None:
         """Load persisted insights, patterns, and dream log from JSON files."""
-        self._load_json_deque("insights", self._insights_f,  Insight)
-        self._load_json_deque("patterns", self._patterns_f,  Pattern)
+        self._load_json_deque("insights", self._insights_f, Insight)
+        self._load_json_deque("patterns", self._patterns_f, Pattern)
         self._load_dream_log_state()
 
     def _save_state(self) -> None:
@@ -199,9 +212,27 @@ class DreamConsolidator:
         if self.dry_run:
             return
         with self._lock:
-            _atomic_write_json(self._insights_f,  {"insights":  [i.to_dict() for i in self.insights],  "updated": _now_str()})
-            _atomic_write_json(self._patterns_f,  {"patterns":  [p.to_dict() for p in self.patterns],  "updated": _now_str()})
-            _atomic_write_json(self._dream_log_f, {"sessions":  [s.to_dict() for s in self.dream_log], "updated": _now_str()})
+            _atomic_write_json(
+                self._insights_f,
+                {
+                    "insights": [i.to_dict() for i in self.insights],
+                    "updated": _now_str(),
+                },
+            )
+            _atomic_write_json(
+                self._patterns_f,
+                {
+                    "patterns": [p.to_dict() for p in self.patterns],
+                    "updated": _now_str(),
+                },
+            )
+            _atomic_write_json(
+                self._dream_log_f,
+                {
+                    "sessions": [s.to_dict() for s in self.dream_log],
+                    "updated": _now_str(),
+                },
+            )
 
     # ── DB persistence ────────────────────────────────────────────────────────
 
@@ -214,36 +245,70 @@ class DreamConsolidator:
     ) -> None:
         """Persist insights, patterns, and session to database."""
         for ins in insights:
-            conn.execute("""
+            conn.execute(
+                """
                 INSERT OR REPLACE INTO nima_insights
                 (id, type, content, confidence, sources, domains,
                  timestamp, importance, bot_name)
                 VALUES (?,?,?,?,?,?,?,?,?)
-            """, (ins.id, ins.type, ins.content, ins.confidence,
-                  json.dumps(ins.sources), json.dumps(ins.domains),
-                  ins.timestamp, ins.importance, self.bot_name))
+            """,
+                (
+                    ins.id,
+                    ins.type,
+                    ins.content,
+                    ins.confidence,
+                    json.dumps(ins.sources),
+                    json.dumps(ins.domains),
+                    ins.timestamp,
+                    ins.importance,
+                    self.bot_name,
+                ),
+            )
 
         for p in patterns:
-            conn.execute("""
+            conn.execute(
+                """
                 INSERT OR REPLACE INTO nima_patterns
                 (id, name, description, occurrences, domains, examples,
                  first_seen, last_seen, strength, bot_name)
                 VALUES (?,?,?,?,?,?,?,?,?,?)
-            """, (p.id, p.name, p.description, p.occurrences,
-                  json.dumps(p.domains), json.dumps(p.examples),
-                  p.first_seen, p.last_seen, p.strength, self.bot_name))
+            """,
+                (
+                    p.id,
+                    p.name,
+                    p.description,
+                    p.occurrences,
+                    json.dumps(p.domains),
+                    json.dumps(p.examples),
+                    p.first_seen,
+                    p.last_seen,
+                    p.strength,
+                    self.bot_name,
+                ),
+            )
 
-        conn.execute("""
+        conn.execute(
+            """
             INSERT INTO nima_dream_runs
             (session_id, started_at, ended_at, hours, memories_processed,
              patterns_found, insights_generated, top_domains,
              dominant_emotion, narrative, bot_name)
             VALUES (?,?,?,?,?,?,?,?,?,?,?)
-        """, (session.id, session.started_at, session.ended_at,
-              session.hours, session.memories_processed,
-              session.patterns_found, session.insights_generated,
-              json.dumps(session.top_domains), session.dominant_emotion,
-              session.narrative, self.bot_name))
+        """,
+            (
+                session.id,
+                session.started_at,
+                session.ended_at,
+                session.hours,
+                session.memories_processed,
+                session.patterns_found,
+                session.insights_generated,
+                json.dumps(session.top_domains),
+                session.dominant_emotion,
+                session.narrative,
+                self.bot_name,
+            ),
+        )
 
         conn.commit()
 
@@ -254,7 +319,7 @@ class DreamConsolidator:
         """Return the top 3 domain labels across all memories."""
         domain_counter: Counter = Counter()
         for m in memories:
-            text = (m.get("text") or m.get("summary") or "")
+            text = m.get("text") or m.get("summary") or ""
             for d in classify_domain(text):
                 domain_counter[d] += 1
         return [d for d, _ in domain_counter.most_common(3)]
@@ -283,14 +348,14 @@ class DreamConsolidator:
     ) -> Dict:
         """Assemble and return the result dict from a completed run."""
         return {
-            "session_id":       session_id,
-            "memories_in":      len(memories),
-            "patterns":         len(new_patterns),
-            "insights":         len(new_insights),
-            "top_domains":      top_domains,
+            "session_id": session_id,
+            "memories_in": len(memories),
+            "patterns": len(new_patterns),
+            "insights": len(new_insights),
+            "top_domains": top_domains,
             "dominant_emotion": dominant_emotion,
-            "narrative":        narrative,
-            "vsa_available":    has_numpy(),
+            "narrative": narrative,
+            "vsa_available": has_numpy(),
             "insight_details": [
                 {"type": i.type, "domain": i.domains, "content": i.content[:120]}
                 for i in new_insights
@@ -299,8 +364,8 @@ class DreamConsolidator:
                 {"name": p.name, "strength": p.strength, "occurrences": p.occurrences}
                 for p in new_patterns[:10]
             ],
-            "summary":   summary,
-            "dry_run":   self.dry_run,
+            "summary": summary,
+            "dry_run": self.dry_run,
             "darwinism": darwin_stats,
         }
 
@@ -320,6 +385,7 @@ class DreamConsolidator:
             save_dream_markdown(narrative, session, self._dreams_dir)
         try:
             from nima_core.dream_db_sync import sync_all as dream_sync
+
             sync_results = dream_sync(verbose=verbose)
             if verbose:
                 logger.info(f"Dream DB sync: {sync_results}")
@@ -331,6 +397,7 @@ class DreamConsolidator:
         stats = {"clusters_found": 0, "ghosted": 0}
         try:
             from nima_core.darwinism import DarwinianEngine
+
             if str(self.db_path).endswith(".lbug"):
                 darwin = DarwinianEngine(
                     db_path=str(self.db_path),
@@ -395,7 +462,7 @@ class DreamConsolidator:
             return stats
 
         try:
-            from nima_core.cognition.ner_extractor import NERExtractor
+            from nima_core.cognition.knowledge_miner import KnowledgeMiner
             from nima_core.cognition.ontology import NIMA_ONTOLOGY
             from nima_core.llm_adapter import NIMALLMAdapter
             from nima_core.storage.memory_graph import MemoryGraph
@@ -407,8 +474,8 @@ class DreamConsolidator:
                 return stats
 
             memory_lookup = self._build_memory_text_lookup(memories)
-            if self._ner_extractor is None:
-                self._ner_extractor = NERExtractor(llm_client=NIMALLMAdapter())
+            if self._knowledge_miner is None:
+                self._knowledge_miner = KnowledgeMiner(llm_client=NIMALLMAdapter())
 
             for memory_idx in pending:
                 text = memory_lookup.get(memory_idx, "").strip()
@@ -418,7 +485,7 @@ class DreamConsolidator:
 
                 started = time.perf_counter()
                 try:
-                    result = self._ner_extractor.extract(text, NIMA_ONTOLOGY)
+                    result = self._knowledge_miner.extract(text, NIMA_ONTOLOGY)
                     latency_ms = int((time.perf_counter() - started) * 1000)
                     graph._log_ner_extraction(
                         memory_idx,
@@ -508,9 +575,18 @@ class DreamConsolidator:
         return new_patterns, new_insights
 
     def _build_session_and_persist(
-        self, conn, memories, new_patterns, new_insights,
-        session_id: str, started_at: str,
-        top_domains, dominant_emotion, narrative, hours: int, verbose: bool,
+        self,
+        conn,
+        memories,
+        new_patterns,
+        new_insights,
+        session_id: str,
+        started_at: str,
+        top_domains,
+        dominant_emotion,
+        narrative,
+        hours: int,
+        verbose: bool,
     ) -> "DreamSession":
         """Construct a DreamSession record, append it to the log, and persist it.
 
@@ -532,12 +608,20 @@ class DreamConsolidator:
         )
         self.dream_log.append(session)
         if not self.dry_run:
-            self._persist_run(conn, new_insights, new_patterns, session, narrative, verbose)
+            self._persist_run(
+                conn, new_insights, new_patterns, session, narrative, verbose
+            )
         return session
 
     def _build_run_summary(
-        self, memories, new_patterns, new_insights,
-        top_domains, dominant_emotion, hours: int, verbose: bool,
+        self,
+        memories,
+        new_patterns,
+        new_insights,
+        top_domains,
+        dominant_emotion,
+        hours: int,
+        verbose: bool,
     ) -> str:
         """Build the human-readable consolidation summary string."""
         summary = (
@@ -589,8 +673,10 @@ class DreamConsolidator:
                 "dry_run": self.dry_run,
             }
 
-        session_id  = hashlib.sha256(f"{self.bot_name}{_utcnow()}".encode()).hexdigest()[:12]
-        started_at  = _now_str()
+        session_id = hashlib.sha256(f"{self.bot_name}{_utcnow()}".encode()).hexdigest()[
+            :12
+        ]
+        started_at = _now_str()
 
         conn = open_connection(self.db_path)
         try:
@@ -600,7 +686,9 @@ class DreamConsolidator:
             memories = self._load_memories_from_conn(conn, hours, verbose)
             if not memories:
                 return {
-                    "memories_in": 0, "patterns": 0, "insights": 0,
+                    "memories_in": 0,
+                    "patterns": 0,
+                    "insights": 0,
                     "summary": "No memories to consolidate.",
                     "dry_run": self.dry_run,
                 }
@@ -610,7 +698,9 @@ class DreamConsolidator:
             _dream_vector = self._blend_vsa_vector(memories, verbose)
 
             # 3–4. Pattern detection + insight generation
-            new_patterns, new_insights = self._detect_patterns_and_insights(memories, verbose)
+            new_patterns, new_insights = self._detect_patterns_and_insights(
+                memories, verbose
+            )
 
             # 4b. Backfill pending NER enrichments in the graph database
             ner_backfill = self._backfill_ner_memories(memories, verbose)
@@ -622,16 +712,24 @@ class DreamConsolidator:
             # 6. Dream narrative (optional LLM)
             narrative = None
             if not self.dry_run:
-                theme     = top_domains[0] if top_domains else "memory"
+                theme = top_domains[0] if top_domains else "memory"
                 narrative = generate_dream_narrative(memories, theme)
                 if narrative and verbose:
                     logger.info("Dream narrative generated.")
 
             # 7–8. Build session record and persist
             self._build_session_and_persist(
-                conn, memories, new_patterns, new_insights,
-                session_id, started_at,
-                top_domains, dominant_emotion, narrative, hours, verbose,
+                conn,
+                memories,
+                new_patterns,
+                new_insights,
+                session_id,
+                started_at,
+                top_domains,
+                dominant_emotion,
+                narrative,
+                hours,
+                verbose,
             )
 
             # 9. Darwinian selection — merge near-duplicate memories
@@ -641,13 +739,25 @@ class DreamConsolidator:
 
             # 10. Summary
             summary = self._build_run_summary(
-                memories, new_patterns, new_insights,
-                top_domains, dominant_emotion, hours, verbose,
+                memories,
+                new_patterns,
+                new_insights,
+                top_domains,
+                dominant_emotion,
+                hours,
+                verbose,
             )
 
             return self._build_run_result(
-                session_id, memories, new_patterns, new_insights,
-                top_domains, dominant_emotion, narrative, darwin_stats, summary,
+                session_id,
+                memories,
+                new_patterns,
+                new_insights,
+                top_domains,
+                dominant_emotion,
+                narrative,
+                darwin_stats,
+                summary,
             ) | {"ner_backfill": ner_backfill}
         finally:
             conn.close()
@@ -661,10 +771,13 @@ class DreamConsolidator:
         conn = open_connection(self.db_path)
         try:
             ensure_tables(conn)
-            rows = conn.execute("""
+            rows = conn.execute(
+                """
                 SELECT * FROM nima_dream_runs
                 ORDER BY started_at DESC LIMIT ?
-            """, (limit,)).fetchall()
+            """,
+                (limit,),
+            ).fetchall()
             return [dict(r) for r in rows]
         finally:
             conn.close()
@@ -674,15 +787,18 @@ class DreamConsolidator:
         if not self.db_path.exists():
             return []
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        conn  = open_connection(self.db_path)
+        conn = open_connection(self.db_path)
         try:
             ensure_tables(conn)
-            rows = conn.execute("""
+            rows = conn.execute(
+                """
                 SELECT * FROM nima_insights
                 WHERE timestamp >= ?
                 ORDER BY importance DESC, confidence DESC
                 LIMIT ?
-            """, (since, limit)).fetchall()
+            """,
+                (since, limit),
+            ).fetchall()
             return [dict(r) for r in rows]
         finally:
             conn.close()
@@ -694,12 +810,15 @@ class DreamConsolidator:
         conn = open_connection(self.db_path)
         try:
             ensure_tables(conn)
-            rows = conn.execute("""
+            rows = conn.execute(
+                """
                 SELECT * FROM nima_patterns
                 WHERE strength >= ?
                 ORDER BY strength DESC, occurrences DESC
                 LIMIT ?
-            """, (min_strength, limit)).fetchall()
+            """,
+                (min_strength, limit),
+            ).fetchall()
             return [dict(r) for r in rows]
         finally:
             conn.close()
@@ -707,5 +826,5 @@ class DreamConsolidator:
     def today_journal(self) -> Optional[str]:
         """Return today's dream journal markdown, if it exists."""
         date_str = datetime.now().strftime("%Y-%m-%d")
-        filepath  = self._dreams_dir / f"{date_str}.md"
+        filepath = self._dreams_dir / f"{date_str}.md"
         return filepath.read_text() if filepath.exists() else None
