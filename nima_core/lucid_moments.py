@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from nima_core.config import NIMA_DB_PATH
 from nima_core.llm_config import resolve_llm_config
-from nima_core.storage.unified_db import get_unified_conn
+from nima_core.storage.unified_db import get_memory_with_entities, get_unified_conn
 
 logger = logging.getLogger(__name__)
 
@@ -310,10 +310,19 @@ class LucidMoments:
         try:
             rows = src.execute(
                 """
-                SELECT id, text, timestamp, layer
-                FROM memory_nodes
-                WHERE is_ghost = 0
-                  AND layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
+                SELECT
+                    mn.id,
+                    mn.text,
+                    mn.timestamp,
+                    mn.layer,
+                    COUNT(DISTINCT me.entity_id) AS entity_count,
+                    COUNT(DISTINCT kr.id) AS relation_count
+                FROM memory_nodes mn
+                LEFT JOIN memory_entities me ON me.memory_id = mn.id
+                LEFT JOIN knowledge_relations kr ON kr.memory_id = mn.id
+                WHERE mn.is_ghost = 0
+                  AND mn.layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
+                GROUP BY mn.id, mn.text, mn.timestamp, mn.layer
                 LIMIT 3000
                 """
             ).fetchall()
@@ -338,6 +347,8 @@ class LucidMoments:
             text = row[1]
             ts_ms = row[2]
             layer = row[3]
+            entity_count = int(row[4] or 0)
+            relation_count = int(row[5] or 0)
             mid_str = str(mid) if mid is not None else ""
             if mid_str in suppressed or mid_str in recently_surfaced:
                 continue
@@ -346,7 +357,15 @@ class LucidMoments:
                 continue
             if not self._passes_safety(text):
                 continue
+
+            rich_memory = get_memory_with_entities(src, int(mid))
+            entities = rich_memory.get("entities", []) if rich_memory else []
+            relations = rich_memory.get("relations", []) if rich_memory else []
+            kernel = rich_memory.get("kernel", {}) if rich_memory else {}
+
             score = self._score_memory(str(text or ""), ts, str(layer or ""))
+            score += min(0.2, (entity_count * 0.02) + (relation_count * 0.03))
+            score = round(min(score, 1.0), 3)
             if score > 0.1:
                 candidates.append(
                     {
@@ -354,6 +373,22 @@ class LucidMoments:
                         "text": str(text or ""),
                         "timestamp": ts,
                         "score": score,
+                        "core_fact": str(kernel.get("core_fact") or ""),
+                        "memory_type": str(kernel.get("memory_type") or ""),
+                        "entity_context": [
+                            f"{ent.get('name')} ({ent.get('type')})"
+                            for ent in entities[:6]
+                            if ent.get("name")
+                        ],
+                        "relationship_context": [
+                            (
+                                f"{rel.get('source', {}).get('name')} "
+                                f"{rel.get('relation')} "
+                                f"{rel.get('target', {}).get('name')}"
+                            )
+                            for rel in relations[:5]
+                            if rel.get("relation")
+                        ],
                     }
                 )
 
@@ -398,7 +433,26 @@ class LucidMoments:
         user_prompt = (
             f"A memory from {memory_date} just surfaced spontaneously:\n\n"
             f"{str(memory.get('text', ''))[:600]}\n\n"
-            "Transform this into a brief, organic 1–3 sentence message. "
+            + (
+                f"Core fact: {str(memory.get('core_fact', ''))[:180]}\n"
+                if memory.get("core_fact")
+                else ""
+            )
+            + (
+                "Entities involved: "
+                + ", ".join(memory.get("entity_context", [])[:6])
+                + "\n"
+                if memory.get("entity_context")
+                else ""
+            )
+            + (
+                "Known relationships: "
+                + "; ".join(memory.get("relationship_context", [])[:4])
+                + "\n\n"
+                if memory.get("relationship_context")
+                else ""
+            )
+            + "Transform this into a brief, organic 1–3 sentence message. "
             "Start naturally — 'hey, this just came to me...' or similar. "
             "Be specific, warm, and genuine. No formal framing. Just the moment."
         )

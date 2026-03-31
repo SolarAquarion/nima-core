@@ -63,6 +63,10 @@ from .db_operations import (
     load_sqlite_turns,
 )
 from .vsa_blender import blend_dream_vector, has_numpy
+from nima_core.storage.unified_db import (
+    get_memories_by_entity,
+    store_knowledge_extraction,
+)
 
 __all__ = [
     "DreamConsolidator",
@@ -441,7 +445,22 @@ class DreamConsolidator:
 
         return lookup
 
-    def _backfill_ner_memories(self, memories: list, verbose: bool) -> Dict[str, int]:
+    def _build_memory_id_lookup(self, memories: list) -> Dict[int, int]:
+        lookup: Dict[int, int] = {}
+        for index, memory in enumerate(memories):
+            memory_id = memory.get("id")
+            if isinstance(memory_id, int):
+                lookup[index] = memory_id
+                lookup[memory_id] = memory_id
+            elif isinstance(memory_id, str) and memory_id.isdigit():
+                mid = int(memory_id)
+                lookup[index] = mid
+                lookup[mid] = mid
+        return lookup
+
+    def _backfill_ner_memories(
+        self, conn, memories: list, verbose: bool
+    ) -> Dict[str, int]:
         stats = {
             "requested": 0,
             "processed": 0,
@@ -453,32 +472,39 @@ class DreamConsolidator:
         if self.dry_run or os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1") != "1":
             return stats
 
-        if not self.memory_graph_path.exists():
-            if verbose:
-                logger.info(
-                    "NER backfill skipped: memory graph not found at %s",
-                    self.memory_graph_path,
-                )
-            return stats
-
         try:
             from nima_core.cognition.knowledge_miner import KnowledgeMiner
             from nima_core.cognition.ontology import NIMA_ONTOLOGY
             from nima_core.llm_adapter import NIMALLMAdapter
-            from nima_core.storage.memory_graph import MemoryGraph
 
-            graph = MemoryGraph(db_path=str(self.memory_graph_path))
-            pending = graph.get_unenriched_memories(limit=DEFAULT_NER_BACKFILL_LIMIT)
+            pending = conn.execute(
+                """
+                SELECT mn.id, mn.text, mn.summary, mn.layer, mn.workspace_path
+                FROM memory_nodes mn
+                LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
+                WHERE mn.is_ghost = 0
+                  AND mk.memory_id IS NULL
+                ORDER BY mn.timestamp DESC
+                LIMIT ?
+                """,
+                (DEFAULT_NER_BACKFILL_LIMIT,),
+            ).fetchall()
+
             stats["requested"] = len(pending)
             if not pending:
                 return stats
 
             memory_lookup = self._build_memory_text_lookup(memories)
+            memory_id_lookup = self._build_memory_id_lookup(memories)
             if self._knowledge_miner is None:
                 self._knowledge_miner = KnowledgeMiner(llm_client=NIMALLMAdapter())
 
-            for memory_idx in pending:
-                text = memory_lookup.get(memory_idx, "").strip()
+            for row in pending:
+                memory_idx = int(row[0])
+                memory_id = memory_id_lookup.get(memory_idx, memory_idx)
+                text = str(
+                    row[1] or row[2] or memory_lookup.get(memory_idx, "")
+                ).strip()
                 if not text:
                     stats["skipped"] += 1
                     continue
@@ -487,13 +513,45 @@ class DreamConsolidator:
                 try:
                     result = self._knowledge_miner.extract(text, NIMA_ONTOLOGY)
                     latency_ms = int((time.perf_counter() - started) * 1000)
-                    graph._log_ner_extraction(
-                        memory_idx,
-                        text,
-                        result,
-                        latency_ms=latency_ms,
+
+                    kernel_payload = {
+                        "core_fact": text[:240],
+                        "memory_type": str(row[3] or "episodic"),
+                        "topic": None,
+                        "importance_hint": None,
+                        "entities_json": json.dumps(result.get("entities", [])),
+                        "relations_json": json.dumps(result.get("relations", [])),
+                    }
+                    entities_payload = [
+                        {
+                            "name": entity.get("name", ""),
+                            "type": entity.get("type", "Entity"),
+                            "attributes": entity.get("attributes", {}),
+                            "workspace_path": row[4],
+                        }
+                        for entity in result.get("entities", [])
+                        if entity.get("name")
+                    ]
+                    relations_payload = [
+                        {
+                            "source": relation.get("source", ""),
+                            "target": relation.get("target", ""),
+                            "relation": relation.get("type", "RELATED_TO"),
+                            "confidence": 1.0,
+                        }
+                        for relation in result.get("relations", [])
+                        if relation.get("source") and relation.get("target")
+                    ]
+
+                    store_knowledge_extraction(
+                        conn,
+                        memory_id=memory_id,
+                        kernel=kernel_payload,
+                        entities=entities_payload,
+                        relations=relations_payload,
+                        extraction_latency_ms=latency_ms,
                     )
-                    graph.apply_ner_enrichment(memory_idx, result)
+
                     stats["processed"] += 1
                     if result.get("entities") or result.get("relations"):
                         stats["enriched"] += 1
@@ -501,9 +559,12 @@ class DreamConsolidator:
                     stats["failed"] += 1
                     logger.warning(
                         "Dream NER backfill failed for memory %s: %s",
-                        memory_idx,
+                        memory_id,
                         exc,
                     )
+
+            if stats["processed"]:
+                conn.commit()
 
             if verbose and stats["requested"]:
                 logger.info(
@@ -518,6 +579,63 @@ class DreamConsolidator:
             logger.warning("NER backfill unavailable: %s", exc)
 
         return stats
+
+    def _detect_entity_cross_memory_patterns(self, conn, hours: int) -> List[Pattern]:
+        since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (
+            hours * 3600 * 1000
+        )
+        rows = conn.execute(
+            """
+            SELECT e.name, e.type, COUNT(DISTINCT me.memory_id) AS mention_count
+            FROM entities e
+            JOIN memory_entities me ON me.entity_id = e.id
+            JOIN memory_nodes mn ON mn.id = me.memory_id
+            WHERE mn.is_ghost = 0 AND mn.timestamp >= ?
+            GROUP BY e.id, e.name, e.type
+            HAVING mention_count >= 2
+            ORDER BY mention_count DESC
+            LIMIT 20
+            """,
+            (since_ms,),
+        ).fetchall()
+
+        patterns: List[Pattern] = []
+        now_iso = _now_str()
+        for name, entity_type, mention_count in rows:
+            related_memories = get_memories_by_entity(
+                conn,
+                entity_name=str(name),
+                entity_type=str(entity_type),
+                limit=20,
+            )
+            if len(related_memories) < 2:
+                continue
+
+            examples = [
+                str(memory.get("core_fact") or memory.get("text") or "")[:140]
+                for memory in related_memories[:3]
+            ]
+            pattern_id = hashlib.sha256(
+                f"entity:{name}:{entity_type}".encode()
+            ).hexdigest()[:12]
+            patterns.append(
+                Pattern(
+                    id=f"ent-{pattern_id}",
+                    name=f"Entity recurrence: {name}",
+                    description=(
+                        f"{name} ({entity_type}) appears across {mention_count} memories "
+                        "and forms a recurring cross-memory signal."
+                    ),
+                    occurrences=int(mention_count),
+                    domains=classify_domain(" ".join(examples)),
+                    examples=examples,
+                    first_seen=now_iso,
+                    last_seen=now_iso,
+                    strength=min(1.0, float(mention_count) / 8.0),
+                )
+            )
+
+        return patterns
 
     # ── Main run ──────────────────────────────────────────────────────────────
 
@@ -702,8 +820,12 @@ class DreamConsolidator:
                 memories, verbose
             )
 
-            # 4b. Backfill pending NER enrichments in the graph database
-            ner_backfill = self._backfill_ner_memories(memories, verbose)
+            ner_backfill = self._backfill_ner_memories(conn, memories, verbose)
+
+            entity_patterns = self._detect_entity_cross_memory_patterns(conn, hours)
+            if entity_patterns:
+                new_patterns.extend(entity_patterns)
+                self.patterns.extend(entity_patterns)
 
             # 5. Top domains / dominant emotion
             top_domains = self._compute_top_domains(memories)
