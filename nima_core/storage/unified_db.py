@@ -291,6 +291,7 @@ def _create_schema(conn: Any) -> None:
             success INTEGER DEFAULT 1,
             timestamp INTEGER,
             session_key TEXT,
+            turn_id TEXT,
             created_at INTEGER  -- Unix epoch
         );
 
