@@ -22,6 +22,22 @@ from nima_core.cognition.knowledge_miner import KnowledgeMiner
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.llm_adapter import NIMALLMAdapter
 
+# New refactored modules
+try:
+    from nima_core.storage.graph_repository import GraphRepository
+    from nima_core.storage.batch_rebuild import BatchGraphRebuilder
+    from nima_core.storage.incremental_enrichment import IncrementalEnricher
+    from nima_core.storage.graph_constants import (
+        KNOWN_PEOPLE,
+        KNOWN_TOPICS,
+        EMOTION_WORDS,
+    )
+except ImportError:
+    from .graph_repository import GraphRepository
+    from .batch_rebuild import BatchGraphRebuilder
+    from .incremental_enrichment import IncrementalEnricher
+    from .graph_constants import KNOWN_PEOPLE, KNOWN_TOPICS, EMOTION_WORDS
+
 try:
     from nima_core.storage.migration_manager import run_all_migrations
 except ImportError:  # pragma: no cover
@@ -30,65 +46,6 @@ except ImportError:  # pragma: no cover
 DB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 DB_PATH = os.path.join(DB_DIR, "memory_graph.db")
 logger = logging.getLogger("nima.memory_graph")
-
-KNOWN_PEOPLE = {
-    "david",
-    "david dorta",
-    "melissa",
-    "melissa dorta",
-    "lilu",
-    "nova",
-    "celeste",
-}
-
-KNOWN_TOPICS = {
-    "nima",
-    "vsa",
-    "memory",
-    "heartbeat",
-    "neuroscience",
-    "resonance",
-    "sparse",
-    "schema",
-    "free energy",
-    "affective",
-    "panksepp",
-    "consolidation",
-    "dream",
-    "hyperbolic",
-    "metacognitive",
-    "binding",
-    "temporal",
-    "active inference",
-    "holographic",
-    "openclaw",
-    "clawhub",
-    "vbs",
-    "church",
-    "remotion",
-    "graphiti",
-    "embeddings",
-    "projection",
-    "retrieval",
-}
-
-EMOTION_WORDS = {
-    "excited": "excitement",
-    "proud": "pride",
-    "love": "love",
-    "happy": "happiness",
-    "frustrated": "frustration",
-    "curious": "curiosity",
-    "grateful": "gratitude",
-    "worried": "worry",
-    "amazed": "amazement",
-    "scared": "fear",
-    "angry": "anger",
-    "sad": "sadness",
-    "joy": "joy",
-    "hope": "hope",
-    "trust": "trust",
-}
 
 
 def _now_iso() -> str:
@@ -153,6 +110,7 @@ class MemoryGraph:
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.db_path = db_path
         self.ner_extractor = ner_extractor
+        self._repo = GraphRepository(db_path)
         self._init_db()
         self._run_migrations()
         self._ner_enrichment_worker: Optional[NEREnrichmentWorker] = None
@@ -512,159 +470,23 @@ class MemoryGraph:
         return {"entities": clean_entities, "relations": clean_relations}
 
     def build_from_memories(self, memories: List[Dict[str, Any]]) -> Dict[str, int]:
-        stats = {
-            "memories_processed": 0,
-            "entities_created": 0,
-            "edges_created": 0,
-        }
+        """Build graph from memories using refactored BatchGraphRebuilder."""
+        rebuilder = BatchGraphRebuilder(repository=self._repo)
 
-        with self._connect() as conn:
-            conn.executescript(
-                """
-                DELETE FROM memory_entities;
-                DELETE FROM edges;
-                DELETE FROM entities;
-                """
-            )
+        def extraction_callback(content: str, source: str) -> Optional[Dict[str, Any]]:
+            if self.ner_extractor is None:
+                return None
+            try:
+                raw_result = self.ner_extractor.extract(content, NIMA_ONTOLOGY)
+                return self._coerce_ner_result(raw_result)
+            except Exception as exc:
+                logger.warning("NER extraction failed: %s", exc)
+                return None
 
-            for idx, mem in enumerate(memories):
-                content = (
-                    mem.get("what", "")
-                    or mem.get("raw_text", "")
-                    or mem.get("context", "")
-                )
-                source = str(mem.get("who", "unknown"))
-                timestamp = mem.get("timestamp") or _now_iso()
-                emotions = mem.get("emotions", [])
-
-                if not content:
-                    continue
-
-                stats["memories_processed"] += 1
-                extracted = self.extract_entities(content)
-
-                source_lower = source.lower().strip()
-                if source_lower and source_lower not in {"user", "unknown"}:
-                    extracted["person"].add(source_lower)
-
-                for emotion in emotions:
-                    if isinstance(emotion, str):
-                        extracted["emotion"].add(emotion.lower())
-
-                memory_entity_ids: List[int] = []
-
-                for entity_type, names in extracted.items():
-                    for name in names:
-                        entity_id = self._get_or_create_entity(
-                            conn,
-                            name,
-                            entity_type,
-                            timestamp=timestamp,
-                        )
-                        if entity_id > 0:
-                            memory_entity_ids.append(entity_id)
-                            self._upsert_memory_entity_link(
-                                conn, idx, entity_id, entity_type
-                            )
-
-                ner_payload = {"entities": [], "relations": []}
-                if self.ner_extractor is not None:
-                    try:
-                        try:
-                            raw_result = self.ner_extractor.extract(
-                                content,
-                                source=source,
-                                timestamp=timestamp,
-                            )
-                        except TypeError:
-                            raw_result = self.ner_extractor.extract(
-                                content, NIMA_ONTOLOGY
-                            )
-                        ner_payload = self._coerce_ner_result(raw_result)
-
-                        llm_entity_ids: Dict[str, int] = {}
-                        for entity in ner_payload["entities"]:
-                            name = str(entity.get("name", "")).strip()
-                            if not name:
-                                continue
-                            entity_id = self._get_or_create_entity(
-                                conn,
-                                name,
-                                self._normalize_llm_entity_type(
-                                    str(entity.get("type", ""))
-                                ),
-                                timestamp=timestamp,
-                                extraction_method="llm",
-                                attributes=entity.get("attributes") or {},
-                            )
-                            llm_entity_ids[name.lower()] = entity_id
-                            self._upsert_memory_entity_link(
-                                conn,
-                                idx,
-                                entity_id,
-                                self._normalize_llm_entity_type(
-                                    str(entity.get("type", ""))
-                                ),
-                            )
-
-                        for relation in ner_payload["relations"]:
-                            source_id = llm_entity_ids.get(
-                                str(relation.get("source", "")).lower()
-                            )
-                            target_id = llm_entity_ids.get(
-                                str(relation.get("target", "")).lower()
-                            )
-                            if source_id and target_id:
-                                self._add_edge(
-                                    conn,
-                                    source_id,
-                                    target_id,
-                                    str(relation.get("type", "RELATED_TO")),
-                                    ner_source="llm",
-                                    fact=str(relation.get("fact", "") or None),
-                                    directed=1,
-                                )
-                    except Exception as exc:
-                        logger.warning("LLM NER failed for memory %s: %s", idx, exc)
-
-                for position, first_id in enumerate(memory_entity_ids):
-                    for second_id in memory_entity_ids[position + 1 :]:
-                        self._add_edge(conn, first_id, second_id, "co_occurrence")
-
-                conn.execute(
-                    """
-                    INSERT INTO ner_extraction_log
-                    (
-                        memory_id, text_hash, entities_found, relations_found, model_used,
-                        latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        idx,
-                        hashlib.sha256(content.encode()).hexdigest()[:16],
-                        len(ner_payload["entities"]),
-                        len(ner_payload["relations"]),
-                        "llm" if self.ner_extractor else "keyword",
-                        0,
-                        _now_iso(),
-                        _now_iso(),
-                        "success",
-                        None,
-                        len(ner_payload["entities"]),
-                        len(ner_payload["relations"]),
-                    ),
-                )
-
-            conn.commit()
-            stats["entities_created"] = int(
-                conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
-            )
-            stats["edges_created"] = int(
-                conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
-            )
-
-        return stats
+        return rebuilder.rebuild_from_memories(
+            memories=memories,
+            extraction_callback=extraction_callback if self.ner_extractor else None,
+        )
 
     def apply_ner_enrichment(self, memory_id: int, result: Dict[str, Any]) -> None:
         payload = self._coerce_ner_result(result)
