@@ -89,16 +89,9 @@ class GraphRetriever:
                 """,
                 node_ids + node_ids,
             ).fetchall()
-        except Exception:
-            rows = conn.execute(
-                f"""
-                SELECT source_id AS node_a, target_id AS node_b, weight
-                FROM   hebbian_edges
-                WHERE  source_id IN ({placeholders})
-                   OR  target_id IN ({placeholders})
-                """,
-                node_ids + node_ids,
-            ).fetchall()
+        except Exception as exc:
+            logger.warning("[graph_retriever] Query failed: %s", exc)
+            return {}
 
         seed_set: Set[int] = set(node_ids)
         neighbours: Dict[int, float] = {}

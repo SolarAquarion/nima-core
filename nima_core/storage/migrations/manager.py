@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""Migration Manager - High-level migration orchestration."""
+"""Migration Manager - Legacy migration system for graph.sqlite.
+
+DEPRECATED: This migration system is for the legacy graph.sqlite database.
+            It creates tables like entities, edges, relationships that are
+            NOT the canonical NIMA 3.2.0 schema.
+
+For NIMA 3.2.0+ unified database (nima.db), use unified_db.py instead.
+            The unified_db module creates memory_nodes, memory_edges,
+            knowledge_relations, etc. which is the current canonical schema.
+
+This module is kept for backwards compatibility with existing graph.sqlite
+            databases but new development should use unified_db._create_schema().
+
+Canonical schema location: nima_core/storage/unified_db.py
+"""
 
 from __future__ import annotations
 

@@ -1,4 +1,32 @@
-"""Unified SQLite database for NIMA 2.0 — single file, all extensions."""
+"""Unified SQLite database for NIMA 2.0+ — CANONICAL SCHEMA.
+
+This module creates and manages the canonical NIMA 3.2.0 database schema in nima.db.
+Unlike the legacy migration system (nima_core/storage/migrations/), which managed
+graph.sqlite with tables like 'entities' and 'edges', this module creates the
+unified schema with tables like 'memory_nodes', 'memory_edges', 'knowledge_relations'.
+
+CANONICAL TABLES (NIMA 3.2.0+):
+    - memory_nodes: Core memory storage
+    - memory_edges: Relationships between memories
+    - memory_turns: Conversation turn structure
+    - memory_fts: Full-text search (FTS5)
+    - memories_vec: Vector embeddings (sqlite-vec)
+    - entities: Extracted entities from memories
+    - knowledge_relations: Entity-entity relationships
+    - memory_kernels: Structured memory metadata
+    - hebbian_edges: Co-activation patterns
+    - bayes_scores: Confidence tracking
+    - ...and more
+
+LEGACY NOTE:
+    The old migration system (migration_manager.py) managed graph.sqlite with tables
+    like 'entities', 'edges', 'relationships'. That schema is DEPRECATED. New code
+    should use this unified_db module exclusively.
+
+    The _ALLOWED_TABLES set below includes both legacy and canonical tables for
+    backwards compatibility during migration, but new development should only
+    use canonical tables.
+"""
 
 from __future__ import annotations
 

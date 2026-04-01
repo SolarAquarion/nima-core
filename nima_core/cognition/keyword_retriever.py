@@ -138,9 +138,9 @@ class KeywordRetriever:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT rowid, bm25(chunks_fts) AS rank
-                FROM   chunks_fts
-                WHERE  chunks_fts MATCH ?
+                SELECT rowid, bm25(memory_fts) AS rank
+                FROM   memory_fts
+                WHERE  memory_fts MATCH ?
                 ORDER  BY rank
                 LIMIT  ?
                 """,

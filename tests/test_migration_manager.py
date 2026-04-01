@@ -1,7 +1,21 @@
 #!/usr/bin/env python3
-"""Migration Manager Test Suite
+"""Migration Manager Test Suite - LEGACY SCHEMA
 
-Tests for:
+Tests for the legacy graph.sqlite migration system.
+
+IMPORTANT: These tests validate the OLD graph.sqlite schema (entities, edges,
+relationships). This is NOT the canonical NIMA 3.2.0 schema.
+
+For the current canonical schema tests, see test_unified_db.py which tests:
+    - memory_nodes (not entities)
+    - memory_edges (not edges)
+    - knowledge_relations
+    - etc.
+
+These tests are kept for backwards compatibility with existing graph.sqlite
+installations but new development should use unified_db.py.
+
+Tests:
 - Fresh install path
 - Upgrade path (partial migrations)
 - Partial failure scenarios

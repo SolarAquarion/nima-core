@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Migration Definitions - SQL schema and migration data structures."""
+"""Migration Definitions - Legacy schema for graph.sqlite.
+
+DEPRECATED: This module defines the legacy graph.sqlite schema (entities, edges,
+            relationships tables). This is NOT the canonical NIMA 3.2.0 schema.
+
+For the current canonical schema, see nima_core/storage/unified_db.py which
+            creates memory_nodes, memory_edges, knowledge_relations, etc.
+
+These migrations are kept for backwards compatibility with existing graph.sqlite
+            databases but new installations use unified_db.py exclusively.
+"""
 
 from __future__ import annotations
 

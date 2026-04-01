@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""Migration Manager - Backwards compatibility shim.
+"""Migration Manager - Backwards compatibility shim (LEGACY).
 
-This module re-exports from nima_core.storage.migrations for backwards compatibility.
+DEPRECATED: This module is a shim for the legacy migration system.
 
-Old import (still works):
-    from nima_core.storage.migration_manager import MigrationManager, Migration
+The migration system in nima_core/storage/migrations/ is for the OLD graph.sqlite
+schema (entities, edges, relationships). This is NOT the canonical NIMA 3.2.0 schema.
 
-New recommended import:
-    from nima_core.storage.migrations import MigrationManager, Migration
+For NIMA 3.2.0+ unified database (nima.db), use:
+    from nima_core.storage.unified_db import get_unified_conn, _create_schema
+
+The unified_db module creates the canonical tables:
+    - memory_nodes (not entities)
+    - memory_edges (not edges/relationships)
+    - knowledge_relations
+    - memory_kernels
+    - etc.
+
+This shim is kept for backwards compatibility but new code should NOT use it.
 """
 
 from nima_core.storage.migrations import (
