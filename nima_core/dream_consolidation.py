@@ -45,12 +45,7 @@ NOTE: This module has been refactored into nima_core.dream submodule.
 
 from __future__ import annotations
 
-import os
-import sys
-import json
 import logging
-import argparse
-from typing import Optional, List
 
 # ── Re-export all public API from dream submodule ────────────────────────────
 from nima_core.dream import (

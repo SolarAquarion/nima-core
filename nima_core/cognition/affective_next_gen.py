@@ -17,7 +17,6 @@ from dataclasses import dataclass
 import numpy as np
 
 from nima_core.storage.unified_db import get_unified_conn
-from nima_core.embeddings import embed
 
 
 # Panksepp 7-affect order

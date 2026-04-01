@@ -166,7 +166,7 @@ class SparseBlockHDVector:
             result.blocks[idx] = np.roll(self.blocks[idx], shift)
 
         return result
-    
+
     def to_dense(self) -> np.ndarray:
         """
         Convert sparse block representation to dense numpy array.
@@ -175,14 +175,14 @@ class SparseBlockHDVector:
             Dense vector of shape (block_dim * num_blocks,)
         """
         dense = np.zeros(self.block_dim * self.num_blocks)
-        
+
         for block_idx in self.active_blocks:
             start = block_idx * self.block_dim
             end = start + self.block_dim
             dense[start:end] = self.blocks[block_idx]
-        
+
         return dense
-    
+
     def __repr__(self):
         return f"SparseBlockHDVector(blocks={len(self.active_blocks)}/{self.num_blocks})"
 

@@ -5,11 +5,10 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 from .definitions import Migration, get_default_migrations
 from .executor import MigrationExecutor
-from .helpers import SchemaHelpers
 
 
 class MigrationManager:
@@ -87,7 +86,7 @@ class MigrationManager:
                     print(f"  Applied in {elapsed}ms")
                     applied.append(migration)
                 else:
-                    print(f"  Failed")
+                    print("  Failed")
             except Exception as e:
                 print(f"  Error: {e}")
                 raise

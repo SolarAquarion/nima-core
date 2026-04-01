@@ -19,7 +19,7 @@ import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from nima_core.storage.unified_db import get_memories_by_entity, get_unified_conn
 

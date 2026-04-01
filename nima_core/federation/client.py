@@ -18,7 +18,6 @@ Usage:
 from __future__ import annotations
 
 import concurrent.futures
-import json
 import logging
 import time
 from dataclasses import dataclass
@@ -28,7 +27,6 @@ import requests
 
 import numpy as np
 
-from nima_core.config import NIMA_DB_PATH
 from nima_core.storage.unified_db import get_unified_conn, unified_retrieve
 from nima_core.embeddings import embed
 

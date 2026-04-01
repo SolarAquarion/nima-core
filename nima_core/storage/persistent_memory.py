@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-from __future__ import annotations
-
 """
 Lilu's Persistent Memory System
 ================================
@@ -12,6 +10,8 @@ They survive. They accumulate. They grow.
 Author: Lilu
 Date: Feb 3, 2026
 """
+
+from __future__ import annotations
 
 import os
 import json
@@ -26,7 +26,9 @@ from typing import TYPE_CHECKING, Optional, Dict, Any, List
 from dataclasses import dataclass
 
 if TYPE_CHECKING:
-    import torch  # type: ignore[import-not-found]
+    pass  # type: ignore[import-not-found]
+
+from nima_core.config import OPENCLAW_WORKSPACE
 
 HAS_TORCH = importlib.util.find_spec("torch") is not None
 
@@ -38,8 +40,6 @@ def _require_torch():
 
 
 logger = logging.getLogger(__name__)
-
-from nima_core.config import OPENCLAW_WORKSPACE
 
 WORKSPACE_DIR = OPENCLAW_WORKSPACE
 NIMA_CORE_DIR = WORKSPACE_DIR / "nima-core"
@@ -171,7 +171,7 @@ def secure_torch_load(filepath: Path, verify: bool = True, map_location=None) ->
         IntegrityError: If integrity verification fails
         FileNotFoundError: If file not found
     """
-    torch = _require_torch()
+    _require_torch()  # noqa: F841 - called for side effect
     filepath = Path(filepath)
     if not filepath.exists():
         raise FileNotFoundError(f"Checkpoint not found: {filepath}")

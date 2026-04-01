@@ -243,12 +243,12 @@ def _cmd_run(dc: "DreamConsolidator", hours: int, verbose: bool) -> None:
     patterns = result.get("patterns", 0)
     insights = result.get("insights", 0)
     summary = result.get("summary", "")
-    
+
     if memories == 0 and patterns == 0 and insights == 0:
         # No data to process — emit no_signal for cron silence
         print("no_signal")
         return
-    
+
     if summary and ("No memories" in summary or "Nothing to process" in summary):
         print("no_signal")
         return

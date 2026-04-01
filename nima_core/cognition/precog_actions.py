@@ -92,7 +92,7 @@ def get_available_models() -> List[Dict]:
         config = json.loads(OPENCLAW_CONFIG.read_text())
         models_config = config.get("models", {})
         providers = models_config.get("providers", {})
-        
+
         available = []
         for provider_name, provider in providers.items():
             for model in provider.get("models", []):
@@ -116,50 +116,50 @@ def resolve_tier(tier: str) -> Optional[str]:
     models = get_available_models()
     if not models:
         return None
-    
+
     tier_config = MODEL_TIERS.get(tier, MODEL_TIERS["balanced"])
     keywords = tier_config.get("prefer_keywords", [])
     want_reasoning = tier_config.get("prefer_reasoning", False)
     want_large_ctx = tier_config.get("prefer_large_context", False)
     want_input = tier_config.get("prefer_input", None)
-    
+
     # Score each model
     scored = []
     for m in models:
         score = 0
         mid = m["id"].lower()
         mname = m["name"].lower()
-        
+
         # Keyword match
         for kw in keywords:
             if kw.lower() in mid or kw.lower() in mname:
                 score += 10
                 break
-        
+
         # Reasoning preference
         if want_reasoning and m["reasoning"]:
             score += 5
         elif not want_reasoning and not m["reasoning"]:
             score += 2
-        
+
         # Context window preference
         if want_large_ctx and m["context"] >= 128000:
             score += 3
         elif not want_large_ctx and m["context"] < 128000:
             score += 1
-        
+
         # Input type requirement
         if want_input and want_input in m.get("input", []):
             score += 10
         elif want_input and want_input not in m.get("input", []):
             score -= 100  # Disqualify
-        
+
         # Cost tiebreaker: prefer cheaper for fast, don't care for deep
         if tier == "fast" and m["cost_in"] > 0:
             score -= m["cost_in"] / 10  # Slight penalty for expensive
-        
+
         scored.append((score, m["id"]))
-    
+
     scored.sort(key=lambda x: -x[0])
     return scored[0][1] if scored else None
 
@@ -183,7 +183,7 @@ CATEGORIES = {
         "tier": "fast",
         "actions": ["git_status", "recent_errors", "ci_status", "recall_debugging"],
     },
-    
+
     # ─── Research & Learning ──────────────────────────────────────────────
     "research": {
         "patterns": [r"research|study|deep dive|paper|academic|explore|investigate|analysis|neuroscience|consciousness"],
@@ -195,7 +195,7 @@ CATEGORIES = {
         "tier": "deep",
         "actions": ["recall_learning", "check_topics"],
     },
-    
+
     # ─── Marketing & Creative ─────────────────────────────────────────────
     "marketing": {
         "patterns": [r"marketing|campaign|SEO|ads|funnel|conversion|growth|acquisition|retention|analytics"],
@@ -212,7 +212,7 @@ CATEGORIES = {
         "tier": "vision",
         "actions": ["recall_creative", "load_assets", "load_design_system"],
     },
-    
+
     # ─── Business & Strategy ──────────────────────────────────────────────
     "business": {
         "patterns": [r"business|strategy|revenue|pricing|competitor|market|product|roadmap|planning|OKR|KPI"],
@@ -229,7 +229,7 @@ CATEGORIES = {
         "tier": "balanced",
         "actions": ["recall_sales", "check_calendar"],
     },
-    
+
     # ─── Operations & Infrastructure ──────────────────────────────────────
     "ops": {
         "patterns": [r"deploy|devops|server|infra|docker|CI.?CD|monitor|scale|kubernetes|terraform"],
@@ -241,21 +241,21 @@ CATEGORIES = {
         "tier": "deep",
         "actions": ["recall_security", "check_services", "recent_errors"],
     },
-    
+
     # ─── Data & Analytics ─────────────────────────────────────────────────
     "data": {
         "patterns": [r"data|analytics|dashboard|metric|report|SQL|query|database|ETL|pipeline|warehouse"],
         "tier": "balanced",
         "actions": ["recall_data", "check_services", "load_spreadsheets"],
     },
-    
+
     # ─── Communication & Collaboration ────────────────────────────────────
     "communication": {
         "patterns": [r"email|meeting|call|present|slide|deck|standup|retro|sync|agenda"],
         "tier": "fast",
         "actions": ["check_calendar", "check_email", "recall_communication"],
     },
-    
+
     # ─── Personal & Wellbeing ─────────────────────────────────────────────
     "personal": {
         "patterns": [r"family|church|personal|life|feeling|emotion|faith|prayer|health|exercise|sleep"],
@@ -382,7 +382,7 @@ def mood_check() -> str:
     now = datetime.now()
     day = now.strftime("%A")
     hour = now.hour
-    
+
     if hour < 8:
         return f"{day} early morning — be gentle, grounding"
     elif hour < 12:
@@ -566,13 +566,13 @@ ACTION_MAP = {
     "recall_coding": recall_coding,
     "recall_architecture": recall_architecture,
     "recall_debugging": recall_debugging,
-    
+
     # Research & Learning
     "recall_research": recall_research,
     "recall_learning": recall_learning,
     "check_topics": check_topics,
     "recent_papers": recent_papers,
-    
+
     # Marketing & Creative
     "recall_marketing": recall_marketing,
     "recall_content": recall_content,
@@ -580,27 +580,27 @@ ACTION_MAP = {
     "load_assets": load_assets,
     "load_design_system": load_design_system,
     "check_analytics": check_analytics,
-    
+
     # Business
     "recall_business": recall_business,
     "recall_finance": recall_finance,
     "recall_sales": recall_sales,
     "load_spreadsheets": load_spreadsheets,
     "load_docs": check_docs,
-    
+
     # Ops & Security
     "check_services": check_services,
     "recall_ops": recall_ops,
     "recall_security": recall_security,
-    
+
     # Data
     "recall_data": recall_data,
-    
+
     # Communication
     "check_calendar": check_calendar,
     "check_email": check_email,
     "recall_communication": recall_communication,
-    
+
     # Personal
     "recall_personal": recall_personal,
     "recall_philosophy": recall_philosophy,
@@ -667,7 +667,7 @@ def get_active_precognitions() -> List[Dict]:
     """Read active precognitions from SQLite."""
     if not PRECOG_DB.exists():
         return []
-    
+
     try:
         import sqlite3
         conn = sqlite3.connect(str(PRECOG_DB))
@@ -689,7 +689,7 @@ def get_active_precognitions() -> List[Dict]:
 def prepare() -> Dict:
     """Run all preparation actions based on active precognitions."""
     PREP_DIR.mkdir(parents=True, exist_ok=True)
-    
+
     readiness = assess_prepare_readiness()
     if not readiness.get("ready"):
         return {
@@ -702,7 +702,7 @@ def prepare() -> Dict:
         }
 
     precogs = readiness.get("precogs", [])
-    
+
     # Classify all predictions
     all_categories = set()
     tier_votes = {}
@@ -712,7 +712,7 @@ def prepare() -> Dict:
         for cat in cats:
             tier = CATEGORIES.get(cat, {}).get("tier", "balanced")
             tier_votes[tier] = tier_votes.get(tier, 0) + 1
-    
+
     # Determine winning tier (most votes, "deep" wins ties)
     if not tier_votes:
         winning_tier = "balanced"
@@ -720,17 +720,17 @@ def prepare() -> Dict:
         max_votes = max(tier_votes.values())
         tied = [t for t, v in tier_votes.items() if v == max_votes]
         winning_tier = "deep" if "deep" in tied else tied[0]
-    
+
     # Resolve tier to actual available model
     recommended_model = resolve_tier(winning_tier) or "default"
-    
+
     # Collect unique actions
     actions_to_run = set()
     for cat in all_categories:
         cfg = CATEGORIES.get(cat, {})
         for action in cfg.get("actions", []):
             actions_to_run.add(action)
-    
+
     # Execute actions
     results = {}
     for action_name in actions_to_run:
@@ -740,7 +740,7 @@ def prepare() -> Dict:
                 results[action_name] = fn()
             except Exception as e:
                 results[action_name] = f"error: {e}"
-    
+
     # Save prep cache
     # Resolve all tiers for reference
     all_resolved = {}
@@ -748,7 +748,7 @@ def prepare() -> Dict:
         resolved = resolve_tier(tier_name)
         if resolved:
             all_resolved[tier_name] = resolved
-    
+
     prep = {
         "timestamp": int(time.time()),
         "categories": list(all_categories),
@@ -759,7 +759,7 @@ def prepare() -> Dict:
         "actions": results,
         "precog_count": len(precogs),
     }
-    
+
     if not results:
         return {
             "status": "no_signal",
@@ -772,7 +772,7 @@ def prepare() -> Dict:
 
     cache_path = PREP_DIR / "latest.json"
     cache_path.write_text(json.dumps(prep, indent=2))
-    
+
     return prep
 
 
@@ -781,30 +781,30 @@ def get_prep_context() -> Optional[str]:
     cache_path = PREP_DIR / "latest.json"
     if not cache_path.exists():
         return None
-    
+
     try:
         prep = json.loads(cache_path.read_text())
     except (ValueError, KeyError, RuntimeError) as e:
         logger.warning("Operation failed: %s", e)
         return None
-    
+
     # Check TTL
     age = int(time.time()) - prep.get("timestamp", 0)
     if age > PREP_TTL:
         return None  # Stale
-    
+
     # Build compact context
     tier = prep.get('winning_tier', '?')
     model = prep.get('recommended_model', 'default')
     # Show short model name (strip provider prefix)
     short_model = model.split("/")[-1] if "/" in model else model
     parts = [f"🔮 Prep: {','.join(prep['categories'])} | {tier}→{short_model} | {prep['mood']}"]
-    
+
     for action, result in prep.get("actions", {}).items():
         if result and result != "clean" and result != "error":
             short = result[:100].replace("\n", " ")
             parts.append(f"  {action}: {short}")
-    
+
     return "\n".join(parts)
 
 
@@ -818,10 +818,10 @@ def status() -> str:
             f"Current readiness: {readiness.get('reason')} "
             f"(active={readiness.get('active_count', 0)}, useful={readiness.get('useful_count', 0)})."
         )
-    
+
     prep = json.loads(cache_path.read_text())
     age_min = (int(time.time()) - prep.get("timestamp", 0)) / 60
-    
+
     lines = [
         f"📋 Precognitive Prep (cached {age_min:.0f}m ago)",
         f"   Categories: {', '.join(prep.get('categories', []))}",
@@ -829,15 +829,15 @@ def status() -> str:
         f"   Mood: {prep.get('mood', '?')}",
         f"   Actions: {len(prep.get('actions', {}))} completed",
     ]
-    
+
     # Show all available tier mappings
     for tier, model in prep.get("available_tiers", {}).items():
         lines.append(f"   🎯 {tier}: {model}")
-    
+
     for action, result in prep.get("actions", {}).items():
         short = (result or "")[:80].replace("\n", " ")
         lines.append(f"   → {action}: {short}")
-    
+
     return "\n".join(lines)
 
 
@@ -855,7 +855,7 @@ def clear():
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     cmd = sys.argv[1] if len(sys.argv) > 1 else "prepare"
-    
+
     if cmd == "prepare":
         result = prepare()
         if result.get("status") != "no_signal":

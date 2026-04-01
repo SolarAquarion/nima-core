@@ -22,10 +22,7 @@ Author: Lilu / nima-core
 
 from __future__ import annotations
 
-import os
-import json
 import logging
-import urllib.request
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional

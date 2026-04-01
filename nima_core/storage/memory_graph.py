@@ -26,7 +26,6 @@ from nima_core.llm_adapter import NIMALLMAdapter
 try:
     from nima_core.storage.graph_repository import GraphRepository
     from nima_core.storage.batch_rebuild import BatchGraphRebuilder
-    from nima_core.storage.incremental_enrichment import IncrementalEnricher
     from nima_core.storage.graph_constants import (
         KNOWN_PEOPLE,
         KNOWN_TOPICS,
@@ -35,7 +34,6 @@ try:
 except ImportError:
     from .graph_repository import GraphRepository
     from .batch_rebuild import BatchGraphRebuilder
-    from .incremental_enrichment import IncrementalEnricher
     from .graph_constants import KNOWN_PEOPLE, KNOWN_TOPICS, EMOTION_WORDS
 
 try:

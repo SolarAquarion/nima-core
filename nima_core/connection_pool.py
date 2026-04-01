@@ -8,7 +8,7 @@ from typing import Dict
 
 class SQLiteConnectionPool:
     """Thread-safe SQLite connection pool with WAL mode support."""
-    
+
     def __init__(self, db_path: str, max_connections: int = 5, timeout: float = 30.0):
         """
         Initialize the connection pool.
@@ -21,15 +21,15 @@ class SQLiteConnectionPool:
         self._db_path = db_path
         self._max_connections = max_connections
         self._timeout = timeout
-        
+
         self._pool = []  # Available connections
         self._active = set()  # Currently in use connections
         self._lock = threading.Lock()
         self._waiters = 0
-        
+
         # Initialize database with WAL mode
         self._init_database()
-    
+
     def _init_database(self):
         """Initialize the database with WAL mode."""
         conn = sqlite3.connect(self._db_path, timeout=self._timeout)
@@ -39,14 +39,14 @@ class SQLiteConnectionPool:
             conn.commit()
         finally:
             conn.close()
-    
+
     def _create_connection(self) -> sqlite3.Connection:
         """Create a new SQLite connection with WAL mode."""
         conn = sqlite3.connect(self._db_path, timeout=self._timeout, check_same_thread=False)
         conn.execute('PRAGMA journal_mode=WAL')
         conn.execute('PRAGMA synchronous=NORMAL')
         return conn
-    
+
     @contextmanager
     def get_connection(self):
         """
@@ -59,10 +59,10 @@ class SQLiteConnectionPool:
             RuntimeError: If pool is exhausted and waiters exceed max_connections
         """
         conn = None
-        
+
         with self._lock:
             self._waiters += 1
-            
+
             # Try to get from pool
             if self._pool:
                 conn = self._pool.pop()
@@ -79,7 +79,7 @@ class SQLiteConnectionPool:
                         f"Connection pool exhausted: {active_count}/{self._max_connections} "
                         f"connections in use. Consider increasing max_connections."
                     )
-        
+
         try:
             yield conn
         finally:
@@ -95,7 +95,7 @@ class SQLiteConnectionPool:
                         conn.close()
                     except Exception:
                         pass
-    
+
     def close_all(self):
         """Close all connections in the pool."""
         with self._lock:
@@ -106,12 +106,12 @@ class SQLiteConnectionPool:
                 except Exception:
                     pass
             self._pool = []
-            
+
             # Close active connections
             # Note: This won't forcibly close connections that are currently in use
             # but will prevent new ones from being returned to the pool
             self._active.clear()
-    
+
     def stats(self) -> Dict[str, int]:
         """
         Get pool statistics.

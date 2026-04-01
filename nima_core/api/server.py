@@ -18,25 +18,12 @@ Author: Stella <stella@nova.ai>
 Co-Authored-By: Nova <nova@nova.ai>
 """
 
+# ruff: noqa: E402
 from __future__ import annotations
 
-import asyncio
-import json
-import logging
-import os
-import sqlite3
 import sys
-import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
 
-import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-
-# ── Path bootstrap ─────────────────────────────────────────────────────────────
-# Allow importing nima_core modules without install
 _repo_root = Path(__file__).parent.parent.parent
 if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
@@ -52,7 +39,20 @@ _recall_hook_dir = (
 if str(_recall_hook_dir) not in sys.path:
     sys.path.insert(0, str(_recall_hook_dir))
 
-from nima_core.config import (  # noqa: E402
+import asyncio
+import json
+import logging
+import os
+import sqlite3
+import time
+from typing import Any, Dict, List, Optional
+
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from nima_core.config import (
     NIMA_DB_PATH,
     NIMA_HOME,
     NIMA_LOG_LEVEL,

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """
 phi_estimator.py
 Integrated Information (Φ) Estimator for NIMA's Global Workspace.
@@ -20,12 +18,15 @@ capabilities for consciousness research. The estimation methods are based on
 theoretical frameworks and are subject to ongoing validation and refinement.
 """
 
-import numpy as np
+from __future__ import annotations
+
+import time
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Optional
 from dataclasses import dataclass
-import time
 
-from .sparse_block_vsa import SparseBlockHDVector as HDVector  # type: ignore[import-not-found]
+import numpy as np
+
+from .sparse_block_vsa import SparseBlockHDVector as HDVector  # noqa: E402
 
 if TYPE_CHECKING:
     from nima_core.retrieval.resonator import ResonatorNetwork  # type: ignore[import-not-found]

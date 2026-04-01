@@ -95,6 +95,46 @@ from .knowledge_miner import (
 )
 
 __all__ = [
+    # Sparse Block VSA
+    "SparseBlockHDVector",
+    # Sparse Block Memory
+    "SparseBlockMemory",
+    "SparseBlockConfig",
+    "BlockSelectionLearner",
+    # Schema Extractor
+    "SchemaExtractor",
+    "Schema",
+    "Entity",
+    "Relationship",
+    "EventPattern",
+    # Cross-affect interactions
+    "apply_cross_affect_interactions",
+    "get_interaction_effects",
+    "explain_interactions",
+    "INTERACTION_MATRIX",
+    "INTERACTION_THRESHOLD",
+    # Emotion history
+    "AffectSnapshot",
+    "AffectHistory",
+    # Correlation analysis
+    "AffectCorrelation",
+    "StateTransition",
+    "detect_emotional_patterns",
+    # Exceptions
+    "NimaError",
+    "AffectVectorError",
+    "InvalidAffectNameError",
+    "AffectValueError",
+    "BaselineValidationError",
+    "StatePersistenceError",
+    "ProfileNotFoundError",
+    "EmotionDetectionError",
+    "ArchetypeError",
+    "UnknownArchetypeError",
+    # Dynamic Affect System
+    "DynamicAffectSystem",
+    "AffectVector",
+    "get_affect_system",
     "get_current_affect",
     "process_emotional_input",
     "AFFECTS",

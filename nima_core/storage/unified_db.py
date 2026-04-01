@@ -2529,7 +2529,6 @@ def update_entity_affective_profile(
 ) -> None:
     """Update entity affective profile based on interaction (Hebbian learning)."""
     import json
-    import numpy as np
 
     now = int(datetime.now().timestamp())
 
@@ -2605,7 +2604,6 @@ def retrieve_affectively_resonant_memories(
 ) -> List[Dict[str, Any]]:
     """Retrieve memories that resonate with target affect (emotional similarity)."""
     import json
-    import numpy as np
 
     # Get candidate memories
     query = """SELECT m.id, m.text, m.timestamp, m.who, mat.affect_vector

@@ -11,8 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from contextlib import asynccontextmanager
-from typing import AsyncIterator, Dict, List, Optional, Any, cast
+from typing import Dict, List, Optional, Any, cast
 
 import httpx
 from pydantic.networks import AnyUrl
@@ -28,7 +27,6 @@ from mcp.types import (
     PromptArgument,
 )  # type: ignore[import-not-found]
 
-from nima_core.config import NIMA_DB_PATH
 
 logger = logging.getLogger(__name__)
 

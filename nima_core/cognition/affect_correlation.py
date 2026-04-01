@@ -34,7 +34,7 @@ class StateTransition:
     from_values: np.ndarray           # State before
     to_values: np.ndarray             # State after
     timestamp: float                  # When it happened
-    
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "input_affects": self.input_affects,
@@ -54,7 +54,7 @@ class AffectCorrelation:
     - Learning which affects are most sensitive
     - Detecting patterns over time
     """
-    
+
     def __init__(self, window_size: int = 100):
         """
         Initialize correlation tracker.
@@ -66,7 +66,7 @@ class AffectCorrelation:
         self._lock = threading.RLock()
         # Use deque for O(1) append/popleft instead of O(n) list operations
         self._transitions: deque = deque(maxlen=window_size)
-    
+
     def record_transition(
         self,
         input_affects: Dict[str, float],
@@ -87,11 +87,11 @@ class AffectCorrelation:
             to_values=to_state.copy(),
             timestamp=get_time()
         )
-        
+
         # deque with maxlen auto-prunes when full (O(1))
         with self._lock:
             self._transitions.append(transition)
-    
+
     def _collect_trigger_correlations(
         self,
         transitions: list,
@@ -154,7 +154,7 @@ class AffectCorrelation:
 
         correlations = self._collect_trigger_correlations(transitions, target_idx)
         return self._rank_correlations(correlations, min_samples, min_correlation)
-    
+
     def analyze_sensitivity(self) -> Dict[str, float]:
         """
         Analyze which affects are most sensitive to inputs.
@@ -163,15 +163,15 @@ class AffectCorrelation:
             Dict mapping affect name to sensitivity score (higher = more reactive)
         """
         sensitivities: Dict[str, List[float]] = {a: [] for a in AFFECTS}
-        
+
         with self._lock:
             transitions = list(self._transitions)
-        
+
         for trans in transitions:
             for i, affect in enumerate(AFFECTS):
                 delta = abs(trans.to_values[i] - trans.from_values[i])
                 sensitivities[affect].append(delta)
-        
+
         # Calculate average change per affect
         result = {}
         for affect, changes in sensitivities.items():
@@ -179,9 +179,9 @@ class AffectCorrelation:
                 result[affect] = round(sum(changes) / len(changes), 4)
             else:
                 result[affect] = 0.0
-        
+
         return result
-    
+
     def get_input_distribution(self) -> Dict[str, int]:
         """
         Get distribution of input affects.
@@ -190,16 +190,16 @@ class AffectCorrelation:
             Dict mapping input affect to count
         """
         distribution: Dict[str, int] = {}
-        
+
         with self._lock:
             transitions = list(self._transitions)
-        
+
         for trans in transitions:
             for affect in trans.input_affects.keys():
                 distribution[affect] = distribution.get(affect, 0) + 1
-        
+
         return dict(sorted(distribution.items(), key=lambda x: x[1], reverse=True))
-    
+
     def get_recent_transitions(self, count: int = 10) -> List[Dict[str, Any]]:
         """
         Get recent transitions for debugging/display.
@@ -212,31 +212,31 @@ class AffectCorrelation:
         """
         with self._lock:
             recent = list(self._transitions)[-count:] if self._transitions else []
-        
+
         result = []
         for trans in recent:
             # Find dominant change
             deltas = trans.to_values - trans.from_values
             max_idx = int(np.argmax(np.abs(deltas)))
             dominant_change = (AFFECTS[max_idx], float(deltas[max_idx]))
-            
+
             result.append({
                 "inputs": trans.input_affects,
                 "dominant_change": dominant_change,
                 "timestamp": trans.timestamp,
             })
-        
+
         return result
-    
+
     def clear(self) -> None:
         """Clear all transition history."""
         with self._lock:
             self._transitions.clear()
-    
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._transitions)
-    
+
     def __repr__(self) -> str:
         with self._lock:
             return f"AffectCorrelation({len(self._transitions)} transitions)"
@@ -258,16 +258,16 @@ def detect_emotional_patterns(
     """
     patterns = []
     timeline = history.get_timeline(duration_hours=168)  # 1 week
-    
+
     if len(timeline) < min_occurrences:
         return patterns
-    
+
     # Pattern 1: Dominant affect streaks
     streaks: Dict[str, int] = {}
     for snapshot in timeline:
         affect = snapshot.dominant[0]
         streaks[affect] = streaks.get(affect, 0) + 1
-    
+
     for affect, count in streaks.items():
         if count >= min_occurrences:
             patterns.append({
@@ -276,7 +276,7 @@ def detect_emotional_patterns(
                 "count": count,
                 "description": f"'{affect}' dominant {count} times in past week"
             })
-    
+
     # Pattern 2: High deviation events
     high_deviation = [s for s in timeline if s.deviation > 0.3]
     if len(high_deviation) >= min_occurrences:
@@ -287,7 +287,7 @@ def detect_emotional_patterns(
             "avg_deviation": round(avg_deviation, 3),
             "description": f"{len(high_deviation)} high-emotion events (avg deviation: {avg_deviation:.2f})"
         })
-    
+
     # Pattern 3: Source patterns
     source_counts = history.count_sources(168)
     dominant_source = max(source_counts.items(), key=lambda x: x[1], default=(None, 0))
@@ -298,5 +298,5 @@ def detect_emotional_patterns(
             "count": dominant_source[1],
             "description": f"'{dominant_source[0]}' triggered {dominant_source[1]} emotional events"
         })
-    
+
     return patterns

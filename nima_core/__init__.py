@@ -81,7 +81,7 @@ __all__ = [
 ]
 # Memory pruner (optional - may fail if ladybug not available)
 try:
-    from .memory_pruner import run_pruner, status as pruner_status
+    from .memory_pruner import run_pruner, status as pruner_status  # noqa: F401
 
     __all__.extend(["run_pruner", "pruner_status"])
 except ImportError:
@@ -90,7 +90,7 @@ except ImportError:
 
 def main():
     """CLI entry point — runs setup wizard."""
-    import subprocess, sys
+    import subprocess
 
     # Find and run install.sh from package directory
     import os

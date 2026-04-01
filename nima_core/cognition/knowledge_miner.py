@@ -14,9 +14,9 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger("mirofish.ner_extractor")
 
 __all__ = [
-    "NEREntity",
-    "NERRelation",
-    "NERExtractionResult",
+    "KnowledgeEntity",
+    "KnowledgeRelation",
+    "KnowledgeExtractionResult",
     "KnowledgeMiner",
 ]
 

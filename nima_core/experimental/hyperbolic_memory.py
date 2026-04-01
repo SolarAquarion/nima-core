@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-from __future__ import annotations
-
-from __future__ import annotations
-
 """
 Hyperbolic Semantic Memory
 ==========================
@@ -20,6 +16,8 @@ Author: Lilu
 Date: Feb 3, 2026
 """
 
+from __future__ import annotations
+
 import os
 import json
 import importlib
@@ -34,8 +32,12 @@ if TYPE_CHECKING:
     import torch.nn.functional as F  # type: ignore[import-not-found]
 
 HAS_TORCH = importlib.util.find_spec("torch") is not None
-torch: Any = importlib.import_module("torch") if HAS_TORCH else None
-F: Any = None
+if HAS_TORCH:
+    torch: Any = importlib.import_module("torch")
+    F: Any = importlib.import_module("torch.nn.functional")
+else:
+    torch = None
+    F = None  # noqa: E402
 
 
 def _require_torch():

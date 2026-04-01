@@ -29,7 +29,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, TypeVar, Union
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -253,7 +253,6 @@ class LLMClient:
     ) -> tuple[Optional[str], int, float]:
         """Execute function with retry logic."""
         start_time = time.time()
-        last_error = None
 
         for attempt in range(self.retry_config.max_attempts):
             try:
@@ -262,7 +261,6 @@ class LLMClient:
                     latency = (time.time() - start_time) * 1000
                     return result, attempt + 1, latency
             except Exception as e:
-                last_error = e
                 logger.warning(f"{description} failed (attempt {attempt + 1}): {e}")
                 if attempt < self.retry_config.max_attempts - 1:
                     time.sleep(self._calculate_delay(attempt))

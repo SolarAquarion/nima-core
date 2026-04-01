@@ -51,7 +51,7 @@ class ExampleEmbedder(NIMAPlugin):
         if max_val == 0:
             return [0.0] * self.dimension
         return [v / max_val for v in vec]
-    
+
     def get_dimension(self) -> int:
         return self.dimension
 

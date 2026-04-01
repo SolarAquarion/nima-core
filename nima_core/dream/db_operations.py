@@ -21,7 +21,7 @@ import sqlite3
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 __all__ = [
     "ensure_tables",
@@ -114,7 +114,7 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     """
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (hours * 3600 * 1000)
-    
+
     # Try ISO format first (traditional nima schema)
     try:
         rows = conn.execute("""
@@ -131,7 +131,7 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
             return [dict(r) for r in rows]
     except sqlite3.OperationalError:
         pass
-    
+
     # Try integer milliseconds format (LadybugDB schema)
     try:
         rows = conn.execute("""
@@ -185,7 +185,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     """
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (hours * 3600 * 1000)
-    
+
     # Try episodes table (ISO format)
     try:
         rows = conn.execute("""
@@ -199,7 +199,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
             return _normalize_turns(rows)
     except sqlite3.OperationalError:
         pass
-    
+
     # Try memory_turns table (LadybugDB format with integer milliseconds)
     try:
         rows = conn.execute("""
@@ -214,7 +214,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
             return _normalize_ladybug_turns(conn, rows)
     except sqlite3.OperationalError:
         pass
-    
+
     return []
 
 
@@ -256,30 +256,30 @@ def _normalize_ladybug_turns(conn: sqlite3.Connection, rows) -> List[Dict]:
         node_id = r["contemplation_node_id"] or r["output_node_id"] or r["input_node_id"]
         if not node_id:
             continue
-            
+
         try:
             node_row = conn.execute(
                 "SELECT text, who, affect_json, fe_score FROM memory_nodes WHERE id = ?",
                 (node_id,)
             ).fetchone()
-            
+
             if not node_row or not node_row["text"]:
                 continue
-                
+
             content = node_row["text"]
             if len(content) < 10:
                 continue
-                
+
             affect = {}
             try:
                 affect = json.loads(node_row["affect_json"] or "{}")
             except (json.JSONDecodeError, TypeError):
                 pass
-                
+
             dominant_emotion = None
             if affect:
                 dominant_emotion = max(affect.items(), key=lambda x: x[1])[0]
-                
+
             result.append({
                 "id": r["id"],
                 "text": content,
@@ -293,5 +293,5 @@ def _normalize_ladybug_turns(conn: sqlite3.Connection, rows) -> List[Dict]:
             })
         except Exception:
             continue
-            
+
     return result

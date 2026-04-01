@@ -23,11 +23,10 @@ Author: Extracted from nima_core/cli/unified_recall.py
 Ported: 2026-03-10
 """
 
-import os
 import time
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 from collections import defaultdict
 
 
@@ -365,7 +364,6 @@ class HybridSearcher:
 
             try:
                 content = fpath.read_text(encoding="utf-8", errors="ignore")
-                lines = content.split("\n")
 
                 # Search paragraphs (split by blank lines)
                 paragraphs = content.split("\n\n")

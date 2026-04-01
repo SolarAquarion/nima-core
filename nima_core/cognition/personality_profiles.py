@@ -356,7 +356,7 @@ class PersonalityManager:
     """
     Manages personality profiles and persistence.
     """
-    
+
     def __init__(self, storage_dir: Optional[Path] = None):
         """
         Initialize manager.
@@ -368,15 +368,15 @@ class PersonalityManager:
             self.storage_dir = Path(storage_dir)
         else:
             self.storage_dir = Path.home() / ".nima" / "personality"
-            
+
         self.state_file = self.storage_dir / "current_personality.json"
         self.profiles = deepcopy(DEFAULT_PROFILES)
         self.current_profile_name = "baseline"
         self._lock = threading.RLock()
-        
+
         if fcntl is None:
             logger.warning("fcntl module not found (Windows detected). File locking disabled.")
-        
+
         self._ensure_storage()
         self._load_state()
 
@@ -484,12 +484,12 @@ class PersonalityManager:
         # Start with baseline template to ensure all fields exist
         new_profile = deepcopy(self.profiles["baseline"])
         new_profile["description"] = description
-        
+
         # Update emotions
         for k, v in emotions.items():
             if k in new_profile["emotions"]:
                 new_profile["emotions"][k] = float(v)
-                
+
         self.profiles[name] = new_profile
         self._save_state()
 
@@ -515,18 +515,18 @@ def list_profiles() -> List[str]:
 if __name__ == "__main__":
     print("Testing PersonalityManager...")
     mgr = PersonalityManager()
-    
+
     print(f"Current profile: {mgr.current_profile_name}")
     print("Available:", list(mgr.list_profiles().keys()))
-    
+
     # Test switching
     mgr.set_profile("chaos")
     print(f"Switched to: {mgr.current_profile_name}")
-    
+
     # Verify persistence check (requires re-instantiation)
     mgr2 = PersonalityManager()
     print(f"Reloaded state, current is: {mgr2.current_profile_name}")
-    
+
     # Reset to baseline
     mgr.set_profile("baseline")
     print("Reset to baseline.")
