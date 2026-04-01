@@ -581,23 +581,38 @@ class DreamConsolidator:
         return stats
 
     def _detect_entity_cross_memory_patterns(self, conn, hours: int) -> List[Pattern]:
-        since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (
-            hours * 3600 * 1000
-        )
-        rows = conn.execute(
-            """
-            SELECT e.name, e.type, COUNT(DISTINCT me.memory_id) AS mention_count
-            FROM entities e
-            JOIN memory_entities me ON me.entity_id = e.id
-            JOIN memory_nodes mn ON mn.id = me.memory_id
-            WHERE mn.is_ghost = 0 AND mn.timestamp >= ?
-            GROUP BY e.id, e.name, e.type
-            HAVING mention_count >= 2
-            ORDER BY mention_count DESC
-            LIMIT 20
-            """,
-            (since_ms,),
-        ).fetchall()
+        """Detect patterns from entity occurrences across memories.
+
+        Note: This queries the memory graph (if available), not the dream DB.
+        """
+        if not self.memory_graph_path or not self.memory_graph_path.exists():
+            return []
+
+        try:
+            from nima_core.storage.graph_repository import GraphRepository
+
+            repo = GraphRepository(db_path=str(self.memory_graph_path))
+            with repo._connect() as mg_conn:
+                since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (
+                    hours * 3600 * 1000
+                )
+                rows = mg_conn.execute(
+                    """
+                    SELECT e.name, e.type, COUNT(DISTINCT me.memory_id) AS mention_count
+                    FROM entities e
+                    JOIN memory_entities me ON me.entity_id = e.id
+                    WHERE me.memory_id IN (
+                        SELECT id FROM memory_nodes WHERE is_ghost = 0 AND timestamp >= ?
+                    )
+                    GROUP BY e.id, e.name, e.type
+                    HAVING mention_count >= 2
+                    ORDER BY mention_count DESC
+                    LIMIT 20
+                    """,
+                    (since_ms,),
+                ).fetchall()
+        except Exception:
+            return []
 
         patterns: List[Pattern] = []
         now_iso = _now_str()

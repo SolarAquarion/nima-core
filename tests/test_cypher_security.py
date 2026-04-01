@@ -1,14 +1,14 @@
 """
-Security tests for Cypher injection defense in HiveMind and Dream DB Sync.
+Security tests for Cypher injection defense.
 
 This test suite validates that all user-controlled inputs are properly
 escaped and validated before being embedded in Cypher queries.
 
 Test coverage:
-- _escape() function (hive_mind.py) - all injection vectors
-- _escape_cypher() function (dream_db_sync.py) - consistency with _escape()
-- _validate_and_escape_layers() function - layer name validation
-- get_swarm_status() function - numeric parameter validation
+- escape_cypher() function (cypher_security.py) - all injection vectors
+- _escape_cypher() function (dream_db_sync.py) - consistency
+- validate_layer_names() function - layer name validation
+- sanitize_numeric() function - numeric parameter validation
 """
 
 import pytest
@@ -19,11 +19,12 @@ from pathlib import Path
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from nima_core.hive_mind import (
+from nima_core.cypher_security import (
+    escape_cypher,
     _escape,
+    validate_layer_names,
     _validate_and_escape_layers,
-    HiveMind,
-    get_swarm_status,
+    sanitize_numeric,
 )
 from nima_core.dream_db_sync import _escape_cypher
 
@@ -146,8 +147,9 @@ class TestEscapeCypherFunction:
         ]
 
         for test_input in test_cases:
-            assert _escape_cypher(test_input) == _escape(test_input), \
+            assert _escape_cypher(test_input) == _escape(test_input), (
                 f"Inconsistency for input: {repr(test_input)}"
+            )
 
     def test_all_injection_vectors(self):
         """Verify _escape_cypher() handles all injection vectors."""
@@ -268,89 +270,45 @@ class TestValidateAndEscapeLayers:
             _validate_and_escape_layers(["episodic", "'; DROP--", "semantic"])
 
 
-class TestHiveMindInitialization:
-    """Test HiveMind initialization with layer validation."""
+class TestSanitizeNumeric:
+    """Test sanitize_numeric() function for numeric parameter validation."""
 
-    def test_default_layers(self):
-        """Default layers should be valid."""
-        hive = HiveMind()
-        assert hive.memory_types_to_query == [
-            "contemplation", "episodic", "semantic", "legacy_vsa"
-        ]
+    def test_valid_numeric(self):
+        """Valid numbers within range should work."""
+        result = sanitize_numeric(24, min_val=0, max_val=8760)
+        assert result == 24
 
-    def test_custom_valid_layers(self):
-        """Custom valid layers should work."""
-        hive = HiveMind(memory_types_to_query=["episodic", "semantic"])
-        assert hive.memory_types_to_query == ["episodic", "semantic"]
+        result = sanitize_numeric(0, min_val=0, max_val=8760)
+        assert result == 0
 
-    def test_malicious_layer_in_init(self):
-        """Malicious layer names in __init__ should raise ValueError."""
-        with pytest.raises(ValueError, match="Invalid layer name"):
-            HiveMind(memory_types_to_query=["episodic", "'; DROP TABLE--"])
+        result = sanitize_numeric(8760, min_val=0, max_val=8760)
+        assert result == 8760
 
+    def test_below_minimum(self):
+        """Numbers below minimum should raise ValueError."""
+        with pytest.raises(ValueError, match="out of range"):
+            sanitize_numeric(-1, min_val=0, max_val=8760)
 
-class TestGetSwarmStatus:
-    """Test get_swarm_status() function for numeric parameter validation."""
+    def test_above_maximum(self):
+        """Numbers above maximum should raise ValueError."""
+        with pytest.raises(ValueError, match="out of range"):
+            sanitize_numeric(9000, min_val=0, max_val=8760)
 
-    def test_valid_hours_parameter(self):
-        """Valid hours parameter should work."""
-        # Mock environment
-        os.environ["NIMA_HOME"] = "/tmp/test-nima"
+    def test_non_numeric(self):
+        """Non-numeric values should raise ValueError."""
+        with pytest.raises(ValueError, match="must be numeric"):
+            sanitize_numeric("invalid", min_val=0, max_val=8760)
 
-        # Test valid hours (will fail on DB but should validate params)
-        result = get_swarm_status(hours=24)
-        # Should get error about DB not existing, not parameter validation
-        assert "error" in result or "count" in result
+        with pytest.raises(ValueError, match="must be numeric"):
+            sanitize_numeric(None, min_val=0, max_val=8760)
 
-    def test_hours_range_validation(self):
-        """Hours parameter should be validated to be within 0-8760 range."""
-        os.environ["NIMA_HOME"] = "/tmp/test-nima"
+    def test_float_converted(self):
+        """Float values should be converted to int."""
+        result = sanitize_numeric(24.5, min_val=0, max_val=8760)
+        assert result == 24
 
-        # Note: If real_ladybug is not available, function returns early
-        # We're testing that IF it runs, validation happens
-        # The actual validation happens before DB access
-
-        # Negative hours
-        result = get_swarm_status(hours=-1)
-        assert "error" in result
-        # Will be either "Invalid hours" or "real_ladybug not available"
-        assert "Invalid hours parameter" in result["error"] or "real_ladybug" in result["error"]
-
-        # Hours too large (> 1 year)
-        result = get_swarm_status(hours=9000)
-        assert "error" in result
-        assert "Invalid hours parameter" in result["error"] or "real_ladybug" in result["error"]
-
-    def test_hours_zero_valid(self):
-        """Zero hours should be valid (edge case)."""
-        os.environ["NIMA_HOME"] = "/tmp/test-nima"
-        result = get_swarm_status(hours=0)
-        # Should not fail on parameter validation
-        assert result.get("count", 0) == 0 or "error" in result
-
-    def test_hours_max_valid(self):
-        """Maximum hours (8760 = 1 year) should be valid."""
-        os.environ["NIMA_HOME"] = "/tmp/test-nima"
-        result = get_swarm_status(hours=8760)
-        # Should not fail on parameter validation
-        assert result.get("count", 0) == 0 or "error" in result
-
-    def test_non_numeric_hours(self):
-        """Non-numeric hours should be rejected."""
-        os.environ["NIMA_HOME"] = "/tmp/test-nima"
-
-        # String that's not a number
-        result = get_swarm_status(hours="invalid")
-        assert "error" in result
-        # Will be either validation error or import error
-        assert "Invalid hours parameter" in result["error"] or "real_ladybug" in result["error"]
-
-    def test_float_hours_converted(self):
-        """Float hours should be converted to int."""
-        os.environ["NIMA_HOME"] = "/tmp/test-nima"
-        result = get_swarm_status(hours=24.5)
-        # Should convert to int 24 and not fail on validation
-        assert result.get("count", 0) == 0 or "error" in result
+        result = sanitize_numeric(24.9, min_val=0, max_val=8760)
+        assert result == 24
 
 
 class TestEndToEndSecurity:
@@ -369,8 +327,9 @@ class TestEndToEndSecurity:
         for keyword, expected_pattern in test_cases:
             escaped = _escape(keyword)
             # Verify expected pattern is in result
-            assert expected_pattern in escaped, \
+            assert expected_pattern in escaped, (
                 f"Expected {repr(expected_pattern)} in {repr(escaped)} for input {repr(keyword)}"
+            )
             # Verify null bytes are always removed
             assert "\x00" not in escaped
 

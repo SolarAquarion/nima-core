@@ -41,6 +41,7 @@ class KnowledgeExtractionResult:
     entities: list[KnowledgeEntity] = field(default_factory=list)
     relations: list[KnowledgeRelation] = field(default_factory=list)
 
+
 # System prompt template for NER/RE extraction
 _SYSTEM_PROMPT = """You are a Named Entity Recognition and Relation Extraction system.
 Given a text and an ontology (entity types + relation types), extract all entities and relations.
@@ -299,3 +300,9 @@ class KnowledgeMiner:
             "entities": cleaned_entities,
             "relations": cleaned_relations,
         }
+
+
+# Backwards compatibility aliases
+NEREntity = KnowledgeEntity
+NERRelation = KnowledgeRelation
+NERExtractionResult = KnowledgeExtractionResult

@@ -1,113 +1,452 @@
+#!/usr/bin/env python3
+"""LLM Adapter — Robust LLM client with retry, fallback, and validation.
+
+This module provides a production-ready LLM adapter with:
+- Retry with exponential backoff
+- Circuit breaker pattern for fault tolerance
+- Fallback chain (primary → fallback → empty)
+- Schema validation with Pydantic models
+- Partial completion handling
+- Provider-specific configurations
+
+Usage:
+    from nima_core.llm_adapter import NIMALLMAdapter
+
+    adapter = NIMALLMAdapter()
+    result = adapter.chat_json(messages)
+
+    # Or use the new extract_entities method:
+    from nima_core.llm_adapter import LLMClient
+    client = LLMClient()
+    extraction = client.extract_entities(text, ontology)
+"""
+
 from __future__ import annotations
 
 import json
+import logging
 import re
-from typing import Any, Dict, List
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, TypeVar, Union
 
-from nima_core.llm_client import llm_complete
+from pydantic import BaseModel, Field, ValidationError
 
-__all__ = ["NIMALLMAdapter"]
+from nima_core.llm_client import (
+    llm_complete,
+    llm_complete_with_fallback,
+    get_llm_config,
+)
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+__all__ = [
+    "NIMALLMAdapter",
+    "LLMClient",
+    "Entity",
+    "Relation",
+    "ExtractionResult",
+    "ResultStatus",
+]
 
 
-_SYSTEM_PROMPT = """You are a Named Entity Recognition and Relation Extraction system.
-Given a text and an ontology (entity types + relation types), extract all entities and relations.
+class ResultStatus(Enum):
+    """Extraction result status."""
+
+    SUCCESS = "success"
+    PARTIAL = "partial"
+    FAILURE = "failure"
+    TIMEOUT = "timeout"
+    CIRCUIT_OPEN = "circuit_open"
+
+
+class LLMError(Exception):
+    """Base exception for LLM adapter errors."""
+
+    pass
+
+
+class Entity(BaseModel):
+    """Entity extraction result."""
+
+    name: str = Field(..., min_length=1)
+    type: str = Field(..., min_length=1)
+    attributes: Dict[str, Any] = Field(default_factory=dict)
+
+
+class Relation(BaseModel):
+    """Relation extraction result."""
+
+    source: str = Field(..., min_length=1)
+    target: str = Field(..., min_length=1)
+    type: str = Field(..., min_length=1)
+    fact: str = Field(default="")
+
+
+@dataclass
+class ExtractionResult:
+    """Result of entity/relation extraction."""
+
+    status: ResultStatus
+    entities: Optional[List[Entity]] = None
+    relations: Optional[List[Relation]] = None
+    error: Optional[str] = None
+    raw_response: Optional[str] = None
+    attempts: int = 0
+    latency_ms: float = 0.0
+
+    def __post_init__(self):
+        if self.entities is None:
+            self.entities = []
+        if self.relations is None:
+            self.relations = []
+
+    @property
+    def is_success(self) -> bool:
+        return self.status == ResultStatus.SUCCESS
+
+    @property
+    def is_partial(self) -> bool:
+        return self.status == ResultStatus.PARTIAL
+
+    @property
+    def is_failure(self) -> bool:
+        return self.status in (
+            ResultStatus.FAILURE,
+            ResultStatus.TIMEOUT,
+            ResultStatus.CIRCUIT_OPEN,
+        )
+
+    @property
+    def has_data(self) -> bool:
+        return bool(self.entities or self.relations)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "entities": [e.model_dump() for e in self.entities]
+            if self.entities
+            else [],
+            "relations": [r.model_dump() for r in self.relations]
+            if self.relations
+            else [],
+            "error": self.error,
+            "attempts": self.attempts,
+            "latency_ms": self.latency_ms,
+        }
+
+
+@dataclass
+class RetryConfig:
+    """Retry configuration."""
+
+    max_attempts: int = 3
+    base_delay: float = 1.0
+    max_delay: float = 10.0
+    exponential_base: float = 2.0
+    jitter: bool = True
+
+
+@dataclass
+class CircuitBreakerConfig:
+    """Circuit breaker configuration."""
+
+    failure_threshold: int = 5
+    recovery_timeout: float = 60.0
+    half_open_max_calls: int = 3
+
+
+@dataclass
+class ProviderConfig:
+    """Provider-specific configuration."""
+
+    name: str
+    model: str
+    temperature: float = 0.1
+    max_tokens: int = 4096
+    timeout: int = 30
+    system_prompt_template: str = field(default_factory=lambda: _DEFAULT_SYSTEM_PROMPT)
+
+
+_DEFAULT_SYSTEM_PROMPT = """You are a helpful AI assistant. Extract entities and relations from the text according to the ontology."""
+
+
+class _CircuitBreaker:
+    """Simple circuit breaker for LLM calls."""
+
+    def __init__(self, config: CircuitBreakerConfig):
+        self.config = config
+        self.failures = 0
+        self.last_failure_time: Optional[float] = None
+        self.state = "closed"
+        self.half_open_calls = 0
+
+    def can_execute(self) -> bool:
+        if self.state == "closed":
+            return True
+        if self.state == "open":
+            if (
+                time.time() - (self.last_failure_time or 0)
+                >= self.config.recovery_timeout
+            ):
+                self.state = "half_open"
+                self.half_open_calls = 0
+                return True
+            return False
+        if self.state == "half_open":
+            return self.half_open_calls < self.config.half_open_max_calls
+        return True
+
+    def record_success(self):
+        if self.state == "half_open":
+            self.half_open_calls += 1
+            if self.half_open_calls >= self.config.half_open_max_calls:
+                self.state = "closed"
+                self.failures = 0
+        else:
+            self.failures = max(0, self.failures - 1)
+
+    def record_failure(self):
+        self.failures += 1
+        self.last_failure_time = time.time()
+        if self.failures >= self.config.failure_threshold:
+            self.state = "open"
+
+
+class LLMClient:
+    """Robust LLM client with retry, fallback, and validation."""
+
+    def __init__(
+        self,
+        primary_config: Optional[ProviderConfig] = None,
+        fallback_config: Optional[ProviderConfig] = None,
+        retry_config: Optional[RetryConfig] = None,
+        circuit_config: Optional[CircuitBreakerConfig] = None,
+    ):
+        self.primary_config = primary_config or self._default_config()
+        self.fallback_config = fallback_config
+        self.retry_config = retry_config or RetryConfig()
+        self.circuit = _CircuitBreaker(circuit_config or CircuitBreakerConfig())
+
+    def _default_config(self) -> ProviderConfig:
+        """Get default provider configuration from environment."""
+        config = get_llm_config()
+        if config:
+            return ProviderConfig(
+                name=config.get("provider", "openai"),
+                model=config.get("model", "gpt-4"),
+            )
+        return ProviderConfig(name="openai", model="gpt-4")
+
+    def _calculate_delay(self, attempt: int) -> float:
+        """Calculate retry delay with exponential backoff."""
+        return min(
+            self.retry_config.base_delay
+            * (self.retry_config.exponential_base**attempt),
+            self.retry_config.max_delay,
+        )
+
+    def _execute_with_retry(
+        self, func: Callable[[], Optional[str]], description: str = "LLM call"
+    ) -> tuple[Optional[str], int, float]:
+        """Execute function with retry logic."""
+        start_time = time.time()
+        last_error = None
+
+        for attempt in range(self.retry_config.max_attempts):
+            try:
+                result = func()
+                if result:
+                    latency = (time.time() - start_time) * 1000
+                    return result, attempt + 1, latency
+            except Exception as e:
+                last_error = e
+                logger.warning(f"{description} failed (attempt {attempt + 1}): {e}")
+                if attempt < self.retry_config.max_attempts - 1:
+                    time.sleep(self._calculate_delay(attempt))
+
+        latency = (time.time() - start_time) * 1000
+        return None, self.retry_config.max_attempts, latency
+
+    def _call_llm(
+        self, prompt: str, system: str, config: ProviderConfig
+    ) -> Optional[str]:
+        """Make LLM call with specific config."""
+        return llm_complete(
+            prompt=prompt,
+            model=config.model,
+            max_tokens=config.max_tokens,
+            timeout=config.timeout,
+            system=system,
+        )
+
+    def _clean_response(self, response: str) -> str:
+        """Clean JSON response by removing markdown fences."""
+        cleaned = response.strip()
+        cleaned = re.sub(r"^```(?:json)?\s*\n?", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\n?```\s*$", "", cleaned)
+        return cleaned.strip()
+
+    def _parse_and_validate(self, response: str) -> ExtractionResult:
+        """Parse and validate LLM response."""
+        cleaned = self._clean_response(response)
+
+        try:
+            data = json.loads(cleaned)
+        except json.JSONDecodeError:
+            return ExtractionResult(
+                status=ResultStatus.FAILURE,
+                error=f"Invalid JSON: {cleaned[:200]}",
+                raw_response=response,
+            )
+
+        if not isinstance(data, dict):
+            return ExtractionResult(
+                status=ResultStatus.FAILURE,
+                error=f"Expected dict, got {type(data).__name__}",
+                raw_response=response,
+            )
+
+        entities = []
+        relations = []
+        errors = []
+
+        for entity_data in data.get("entities", []):
+            try:
+                entities.append(Entity(**entity_data))
+            except ValidationError as e:
+                errors.append(f"Invalid entity: {e}")
+
+        for relation_data in data.get("relations", []):
+            try:
+                relations.append(Relation(**relation_data))
+            except ValidationError as e:
+                errors.append(f"Invalid relation: {e}")
+
+        if errors and not (entities or relations):
+            return ExtractionResult(
+                status=ResultStatus.FAILURE,
+                error="; ".join(errors),
+                raw_response=response,
+            )
+
+        status = ResultStatus.PARTIAL if errors else ResultStatus.SUCCESS
+
+        return ExtractionResult(
+            status=status,
+            entities=entities,
+            relations=relations,
+            error="; ".join(errors) if errors else None,
+            raw_response=response,
+        )
+
+    def extract_entities(
+        self, text: str, ontology: Optional[Dict] = None
+    ) -> ExtractionResult:
+        """Extract entities and relations from text."""
+        if not self.circuit.can_execute():
+            return ExtractionResult(
+                status=ResultStatus.CIRCUIT_OPEN,
+                error="Circuit breaker is open - LLM temporarily unavailable",
+            )
+
+        system = self._build_system_prompt(ontology)
+
+        response, attempts, latency = self._execute_with_retry(
+            lambda: self._call_llm(text, system, self.primary_config),
+            "Primary LLM extraction",
+        )
+
+        if response is None and self.fallback_config:
+            fallback_config = self.fallback_config
+            response, fallback_attempts, fallback_latency = self._execute_with_retry(
+                lambda: self._call_llm(text, system, fallback_config),
+                "Fallback LLM extraction",
+            )
+            attempts += fallback_attempts
+            latency += fallback_latency
+
+        if response is None:
+            response = llm_complete_with_fallback(text, system=system)
+            if response:
+                attempts += 1
+
+        if response is None:
+            self.circuit.record_failure()
+            return ExtractionResult(
+                status=ResultStatus.FAILURE,
+                error="All LLM attempts failed",
+                attempts=attempts,
+                latency_ms=latency,
+            )
+
+        result = self._parse_and_validate(response)
+        result.attempts = attempts
+        result.latency_ms = latency
+
+        if result.is_success or result.is_partial:
+            self.circuit.record_success()
+        else:
+            self.circuit.record_failure()
+
+        return result
+
+    def _build_system_prompt(self, ontology: Optional[Dict] = None) -> str:
+        """Build system prompt with ontology."""
+        if ontology:
+            ontology_desc = json.dumps(ontology, indent=2)
+        else:
+            ontology_desc = "Extract all entities and relations you find."
+
+        return f"""You are a Named Entity Recognition and Relation Extraction system.
 
 ONTOLOGY:
-{ontology_description}
+{ontology_desc}
 
 RULES:
 1. Only extract entity types and relation types defined in the ontology.
-2. Normalize entity names: strip whitespace, use canonical form (e.g., "Jack Ma" not "ma jack").
-3. Each entity must have: name, type (from ontology), and optional attributes.
-4. Each relation must have: source entity name, target entity name, type (from ontology), and a fact sentence describing the relationship.
-5. If no entities or relations are found, return empty lists.
-6. Be precise — only extract what is explicitly stated or strongly implied in the text.
+2. Normalize entity names: strip whitespace, use canonical form.
+3. Each entity must have: name, type, and optional attributes.
+4. Each relation must have: source, target, type, and fact sentence.
+5. If no entities or relations found, return empty lists.
 
-Return ONLY valid JSON in this exact format:
+Return ONLY valid JSON:
 {{
-  "entities": [
-    {{"name": "...", "type": "...", "attributes": {{"key": "value"}}}}
-  ],
-  "relations": [
-    {{"source": "...", "target": "...", "type": "...", "fact": "..."}}
-  ]
+  "entities": [{{"name": "...", "type": "...", "attributes": {{}}}}],
+  "relations": [{{"source": "...", "target": "...", "type": "...", "fact": "..."}}]
 }}"""
 
-_FALLBACK_ONTOLOGY_DESCRIPTION = (
-    "No specific ontology defined. Extract all entities and relations you find."
-)
-
-
-class NIMALLMAdapter:
     def chat_json(
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.1,
         max_tokens: int = 4096,
     ) -> Dict[str, Any]:
-        _ = temperature
-
-        prompt = self._serialize_messages(messages)
-        if not prompt:
-            raise ValueError("No prompt content provided")
-
-        response = llm_complete(
-            prompt=prompt,
-            max_tokens=max_tokens,
-            system=self._build_system_prompt(messages),
-        )
-        if not response:
-            raise ValueError("Empty response from LLM")
-
-        cleaned_response = response.strip()
-        cleaned_response = re.sub(
-            r"^```(?:json)?\s*\n?", "", cleaned_response, flags=re.IGNORECASE
-        )
-        cleaned_response = re.sub(r"\n?```\s*$", "", cleaned_response)
-        cleaned_response = cleaned_response.strip()
-
-        try:
-            parsed = json.loads(cleaned_response)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"Invalid JSON format from LLM: {cleaned_response}"
-            ) from exc
-
-        if not isinstance(parsed, dict):
-            raise ValueError(
-                f"Expected JSON object from LLM, got {type(parsed).__name__}"
-            )
-
-        return parsed
-
-    def _build_system_prompt(self, messages: List[Dict[str, str]]) -> str:
-        system_parts = []
-        for message in messages:
-            if str(message.get("role", "")).strip().lower() != "system":
-                continue
-            content = str(message.get("content", "")).strip()
-            if content:
-                system_parts.append(content)
-
-        base_prompt = (
-            "\n\n".join(system_parts)
-            if system_parts
-            else _SYSTEM_PROMPT.format(
-                ontology_description=_FALLBACK_ONTOLOGY_DESCRIPTION
-            )
-        )
-
-        return (
-            base_prompt
-            + "\n\nReturn ONLY valid JSON. Do not include markdown fences, commentary, or extra text."
-        )
-
-    def _serialize_messages(self, messages: List[Dict[str, str]]) -> str:
+        """Backwards-compatible chat_json interface."""
         parts = []
         for message in messages:
-            role = str(message.get("role", "user")).strip().lower() or "user"
+            role = str(message.get("role", "user")).strip().lower()
             content = str(message.get("content", "")).strip()
-            if not content:
-                continue
-            parts.append(f"{role.upper()}:\n{content}")
-        return "\n\n".join(parts).strip()
+            if content:
+                parts.append(f"{role.upper()}: {content}")
+
+        prompt = "\n\n".join(parts)
+        result = self.extract_entities(prompt, None)
+
+        if result.is_success or result.is_partial:
+            return {
+                "entities": [e.model_dump() for e in result.entities]
+                if result.entities
+                else [],
+                "relations": [r.model_dump() for r in result.relations]
+                if result.relations
+                else [],
+            }
+
+        raise ValueError(f"LLM extraction failed: {result.error}")
+
+
+# Backwards compatibility - NIMALLMAdapter is the main entry point
+NIMALLMAdapter = LLMClient

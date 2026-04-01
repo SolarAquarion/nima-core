@@ -35,6 +35,15 @@ memory_graph
     SQLite-backed knowledge graph connecting memories through entities
     and relationships (people, topics, events, emotions).
 
+graph_repository
+    Atomic graph persistence layer with UPSERT operations and idempotency.
+
+batch_rebuild
+    Full graph rebuild workflow for initial construction or resets.
+
+incremental_enrichment
+    Online NER enrichment worker for incremental memory processing.
+
 memory_manager
     Auto-prune old data, enforce memory limits, archive old memories
     and manage storage quotas.
@@ -47,6 +56,9 @@ migration_manager
     Database schema migration manager with version tracking and
     transaction-safe migrations.
 
+graph_constants
+    Shared constants for entity extraction and graph operations.
+
 Typical import::
 
     from nima_core.storage.unified_db import get_unified_conn, unified_retrieve
@@ -54,8 +66,12 @@ Typical import::
     from nima_core.storage.protocol_store  import ProtocolStore, seed_protocols
     from nima_core.storage.hyperbolic_memory import HyperbolicSemanticMemory
     from nima_core.storage.memory_graph import MemoryGraph
+    from nima_core.storage.graph_repository import GraphRepository
+    from nima_core.storage.batch_rebuild import BatchGraphRebuilder
+    from nima_core.storage.incremental_enrichment import IncrementalEnricher
     from nima_core.storage.memory_manager import MemoryManager
     from nima_core.storage.persistent_memory import PersistentMemory
+    from nima_core.storage.migration_manager import MigrationManager
 """
 
 from .unified_db import (
@@ -71,6 +87,10 @@ from .hebbian_updater import HebbianGraphUpdater
 from .protocol_store import ProtocolStore, seed_protocols
 from .memory_graph import MemoryGraph
 from .memory_manager import MemoryManager, MemoryLimits
+
+from .graph_repository import GraphRepository
+from .batch_rebuild import BatchGraphRebuilder
+from .incremental_enrichment import IncrementalEnricher
 
 # Optional: requires torch
 try:
@@ -116,4 +136,10 @@ __all__ = [
     "MemoryLimits",
     "PersistentMemory",
     "PersistenceConfig",
+    # Refactored knowledge graph modules
+    "GraphRepository",
+    "BatchGraphRebuilder",
+    "IncrementalEnricher",
+    # Migration manager
+    "MigrationManager",
 ]
