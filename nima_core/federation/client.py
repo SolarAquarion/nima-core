@@ -302,3 +302,103 @@ class FederationClient:
         scored.sort(key=lambda x: x[0], reverse=True)
 
         return [r for _, r in scored[:limit]]
+
+
+class FederationAffectiveState:
+    """
+    Share and receive affective states across gateways (Step 5).
+
+    Enables emotional awareness at scale:
+    - "Gateway A is experiencing high load stress"
+    - "Gateway B is in a playful mood"
+    - Adjust queries/responses based on collective emotional climate
+    """
+
+    def __init__(self, gateway_id: str, registry: Optional[GatewayRegistry] = None):
+        self.gateway_id = gateway_id
+        self.registry = registry or GatewayRegistry()
+        self.neighbor_states: Dict[str, List[float]] = {}
+        self.collective_affect: List[float] = [0.0] * 7
+        self.last_broadcast = 0
+        self._broadcast_interval = 30  # seconds
+
+    def broadcast_affect(self, affect_vector: List[float]) -> None:
+        """Broadcast current affective state to all enabled gateways."""
+        now = time.time()
+        if now - self.last_broadcast < self._broadcast_interval:
+            return  # Rate limit
+
+        if not self.registry.is_federated():
+            return
+
+        import json
+        import requests
+
+        payload = {
+            "gateway_id": self.gateway_id,
+            "affect_vector": affect_vector,
+            "timestamp": int(now * 1000),
+        }
+
+        gateways = self.registry.get_enabled_gateways()
+        for gw in gateways:
+            if gw.gateway_id == self.gateway_id:
+                continue
+            try:
+                url = f"{gw.memory_url.rstrip('/')}/affect/broadcast"
+                response = requests.post(
+                    url,
+                    json=payload,
+                    timeout=2,
+                )
+                if response.status_code == 200:
+                    self.last_broadcast = now
+            except Exception as e:
+                logger.debug("Affect broadcast to %s failed: %s", gw.gateway_id, e)
+
+    def receive_affect_broadcast(
+        self, gateway_id: str, affect_vector: List[float]
+    ) -> None:
+        """Receive affective state from another gateway."""
+        self.neighbor_states[gateway_id] = affect_vector
+        self._recalculate_collective()
+
+    def _recalculate_collective(self) -> None:
+        """Calculate collective emotional state of the network."""
+        if not self.neighbor_states:
+            self.collective_affect = [0.0] * 7
+            return
+
+        # Average across all neighbor states
+        import numpy as np
+
+        all_affects = list(self.neighbor_states.values())
+        self.collective_affect = np.mean(all_affects, axis=0).tolist()
+
+    def get_collective_dominant(self) -> Tuple[str, float]:
+        """Get dominant affect across the entire network."""
+        affects = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+        if not self.collective_affect:
+            return ("SEEKING", 0.0)
+        idx = int(self.collective_affect.index(max(self.collective_affect)))
+        return (affects[idx], float(self.collective_affect[idx]))
+
+    def should_be_cautious(self) -> bool:
+        """Check if network is in a stressed state."""
+        fear_idx = 2
+        rage_idx = 1
+        return (
+            self.collective_affect[fear_idx] > 0.5
+            or self.collective_affect[rage_idx] > 0.4
+        )
+
+    def get_network_emotional_summary(self) -> Dict[str, Any]:
+        """Get summary of network emotional state."""
+        dominant, intensity = self.get_collective_dominant()
+        return {
+            "collective_dominant": dominant,
+            "collective_intensity": intensity,
+            "neighbor_count": len(self.neighbor_states),
+            "should_be_cautious": self.should_be_cautious(),
+            "states": {k: v[:3] for k, v in self.neighbor_states.items()},  # Truncated
+        }

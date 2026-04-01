@@ -5,7 +5,7 @@
 <h1 align="center">NIMA Core</h1>
 
 <p align="center">
-  <strong>Neural Integrated Memory Architecture</strong><br/>
+  <strong>Noosphere Integrated Memory Architecture</strong><br/>
   Persistent memory, emotional intelligence, and semantic recall for AI agents.
 </p>
 

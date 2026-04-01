@@ -357,6 +357,245 @@ async def health() -> Dict[str, Any]:
     }
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# AFFECTIVE CORE: Next-Generation API Endpoints
+# ═══════════════════════════════════════════════════════════════════════════════
+
+from pydantic import BaseModel
+from typing import List
+
+
+class AffectiveRetrieveRequest(BaseModel):
+    target_affect: List[float]
+    top_k: int = 10
+    valence_filter: Optional[str] = None
+
+
+class AffectiveRetrieveResponse(BaseModel):
+    memories: List[Dict[str, Any]]
+    count: int
+    target_affect: str
+
+
+@app.post("/retrieve/affective", response_model=AffectiveRetrieveResponse)
+async def retrieve_affective(
+    req: AffectiveRetrieveRequest,
+) -> AffectiveRetrieveResponse:
+    try:
+        from nima_core.storage.unified_db import (
+            retrieve_affectively_resonant_memories,
+            get_unified_conn,
+        )
+
+        conn = get_unified_conn()
+        memories = retrieve_affectively_resonant_memories(
+            conn=conn,
+            target_affect=req.target_affect,
+            top_k=req.top_k,
+            valence_filter=req.valence_filter,
+        )
+
+        affects_order = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+        dominant_idx = int(max(range(7), key=lambda i: req.target_affect[i]))
+        dominant = (
+            f"{affects_order[dominant_idx]}({req.target_affect[dominant_idx]:.2f})"
+        )
+
+        return AffectiveRetrieveResponse(
+            memories=memories,
+            count=len(memories),
+            target_affect=dominant,
+        )
+    except Exception as exc:
+        logger.error("retrieve_affective: %s", exc, exc_info=True)
+        return AffectiveRetrieveResponse(memories=[], count=0, target_affect="error")
+
+
+class EntityAffectRequest(BaseModel):
+    entity_id: int
+
+
+class EntityAffectResponse(BaseModel):
+    entity_id: int
+    affect_signature: Optional[List[float]]
+    total_interactions: int
+    positive_ratio: float
+
+
+@app.get("/entity/{entity_id}/affect", response_model=EntityAffectResponse)
+async def get_entity_affect(entity_id: int) -> EntityAffectResponse:
+    try:
+        from nima_core.storage.unified_db import (
+            get_entity_affective_profile,
+            get_unified_conn,
+        )
+
+        conn = get_unified_conn()
+        profile = get_entity_affective_profile(conn, entity_id)
+
+        if not profile:
+            return EntityAffectResponse(
+                entity_id=entity_id,
+                affect_signature=None,
+                total_interactions=0,
+                positive_ratio=0.5,
+            )
+
+        return EntityAffectResponse(
+            entity_id=entity_id,
+            affect_signature=profile["affect_signature"],
+            total_interactions=profile["total_interactions"],
+            positive_ratio=profile["positive_ratio"],
+        )
+    except Exception as exc:
+        logger.error("get_entity_affect: %s", exc)
+        return EntityAffectResponse(
+            entity_id=entity_id,
+            affect_signature=None,
+            total_interactions=0,
+            positive_ratio=0.5,
+        )
+
+
+class RecordPatternRequest(BaseModel):
+    user_affect_sig: str  # e.g., "SEEKING-0.8"
+    response_affect_sig: str  # e.g., "CARE-0.6"
+    context_topic: str
+    outcome: str  # "positive", "negative", "neutral"
+    engagement_score: float = 0.5
+
+
+class RecordPatternResponse(BaseModel):
+    ok: bool
+    pattern_key: str
+
+
+@app.post("/affect/pattern", response_model=RecordPatternResponse)
+async def record_response_pattern(req: RecordPatternRequest) -> RecordPatternResponse:
+    try:
+        from nima_core.storage.unified_db import (
+            record_response_pattern,
+            get_unified_conn,
+        )
+
+        conn = get_unified_conn()
+        record_response_pattern(
+            conn=conn,
+            user_affect_sig=req.user_affect_sig,
+            response_affect_sig=req.response_affect_sig,
+            context_topic=req.context_topic,
+            outcome=req.outcome,
+            engagement_score=req.engagement_score,
+        )
+
+        pattern_key = (
+            f"{req.user_affect_sig}-to-{req.response_affect_sig}-{req.context_topic}"
+        )
+
+        return RecordPatternResponse(ok=True, pattern_key=pattern_key)
+    except Exception as exc:
+        logger.error("record_response_pattern: %s", exc)
+        return RecordPatternResponse(ok=False, pattern_key="error")
+
+
+class OptimalResponseRequest(BaseModel):
+    user_affect_sig: str
+    context_topic: str
+
+
+class OptimalResponseResponse(BaseModel):
+    suggested_affect_sig: Optional[str]
+    success_rate: float
+    occurrence_count: int
+
+
+@app.post("/affect/optimal", response_model=OptimalResponseResponse)
+async def get_optimal_response(req: OptimalResponseRequest) -> OptimalResponseResponse:
+    try:
+        from nima_core.storage.unified_db import (
+            get_optimal_response_pattern,
+            get_unified_conn,
+        )
+
+        conn = get_unified_conn()
+        pattern = get_optimal_response_pattern(
+            conn=conn,
+            user_affect_sig=req.user_affect_sig,
+            context_topic=req.context_topic,
+        )
+
+        if not pattern:
+            return OptimalResponseResponse(
+                suggested_affect_sig=None,
+                success_rate=0.0,
+                occurrence_count=0,
+            )
+
+        return OptimalResponseResponse(
+            suggested_affect_sig=pattern["response_affect_sig"],
+            success_rate=pattern["success_rate"],
+            occurrence_count=pattern["occurrence_count"],
+        )
+    except Exception as exc:
+        logger.error("get_optimal_response: %s", exc)
+        return OptimalResponseResponse(
+            suggested_affect_sig=None,
+            success_rate=0.0,
+            occurrence_count=0,
+        )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# FEDERATION: Affective State Broadcasting (Step 5)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+class AffectBroadcastRequest(BaseModel):
+    gateway_id: str
+    affect_vector: List[float]
+    timestamp: int
+
+
+class AffectBroadcastResponse(BaseModel):
+    ok: bool
+
+
+@app.post("/affect/broadcast", response_model=AffectBroadcastResponse)
+async def receive_affect_broadcast(
+    req: AffectBroadcastRequest,
+) -> AffectBroadcastResponse:
+    try:
+        from nima_core.federation.client import FederationAffectiveState
+
+        if not hasattr(app.state, "federation_affect"):
+            from nima_core.federation.registry import get_gateway_id_from_env
+
+            app.state.federation_affect = FederationAffectiveState(
+                gateway_id=get_gateway_id_from_env()
+            )
+
+        app.state.federation_affect.receive_affect_broadcast(
+            req.gateway_id, req.affect_vector
+        )
+
+        return AffectBroadcastResponse(ok=True)
+    except Exception as exc:
+        logger.error("receive_affect_broadcast: %s", exc)
+        return AffectBroadcastResponse(ok=False)
+
+
+@app.get("/affect/network")
+async def get_network_emotional_state() -> Dict[str, Any]:
+    """Get collective emotional state of the federation network."""
+    try:
+        if hasattr(app.state, "federation_affect"):
+            return app.state.federation_affect.get_network_emotional_summary()
+        return {"error": "Federation affect not initialized"}
+    except Exception as exc:
+        logger.error("get_network_emotional_state: %s", exc)
+        return {"error": str(exc)}
+
+
 # ── Internal helpers ───────────────────────────────────────────────────────────
 
 
@@ -558,6 +797,12 @@ async def _store_turn(req: MemorizeRequest) -> bool:
             _update_profile(req.messages, req.userId, [input_id, output_id])
         )
 
+        # Affective Core: Tag memories with detected emotion
+        try:
+            _tag_memories_with_affect(input_id, output_id, input_text, output_text)
+        except Exception as exc:
+            logger.debug("_store_turn: affect tagging failed (non-fatal): %s", exc)
+
         return True
 
     except sqlite3.OperationalError as exc:
@@ -752,6 +997,39 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
         )
     except Exception as exc:
         logger.debug("_extract_and_persist: non-fatal error: %s", exc)
+
+
+def _tag_memories_with_affect(
+    input_id: int, output_id: int, input_text: str, output_text: str
+) -> None:
+    from nima_core.cognition.emotion_detection import detect_affect_from_text
+    from nima_core.storage.unified_db import (
+        get_unified_conn,
+        store_memory_affective_tag,
+    )
+
+    try:
+        conn = get_unified_conn()
+
+        user_affects = detect_affect_from_text(input_text)
+        agent_affects = detect_affect_from_text(output_text)
+
+        user_vec = _affects_to_vector(user_affects)
+        agent_vec = _affects_to_vector(agent_affects)
+
+        store_memory_affective_tag(conn, input_id, user_vec)
+        store_memory_affective_tag(conn, output_id, agent_vec)
+
+        logger.debug(
+            "_tag_memories_with_affect: input=%d output=%d", input_id, output_id
+        )
+    except Exception as exc:
+        logger.debug("_tag_memories_with_affect: non-fatal error: %s", exc)
+
+
+def _affects_to_vector(affects: dict) -> list:
+    affects_order = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+    return [float(affects.get(affect, 0.0)) for affect in affects_order]
 
 
 def _load_profile_from_db(db_path: str, user_id: str) -> Optional[Dict[str, Any]]:
