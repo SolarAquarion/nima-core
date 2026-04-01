@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for llm_adapter_v2 — Robust LLM client with retry, fallback, and validation."""
+"""Tests for llm_adapter — Robust LLM client with retry, fallback, and validation."""
 
 from __future__ import annotations
 
@@ -8,20 +8,18 @@ import pytest
 from unittest.mock import Mock, patch, MagicMock
 from typing import Dict, Any
 
-from nima_core.llm_adapter_v2 import (
+from nima_core.llm_adapter import (
     LLMClient,
     LLMError,
-    SchemaValidationError,
-    CircuitOpenError,
     ResultStatus,
     Entity,
     Relation,
     ExtractionResult,
     RetryConfig,
-    CircuitBreaker,
     CircuitBreakerConfig,
     ProviderConfig,
     NIMALLMAdapter,
+    _CircuitBreaker,
 )
 
 
@@ -108,12 +106,12 @@ class TestCircuitBreaker:
     """Test CircuitBreaker logic."""
 
     def test_initially_closed(self):
-        cb = CircuitBreaker(CircuitBreakerConfig())
+        cb = _CircuitBreaker(CircuitBreakerConfig())
         assert cb.can_execute()
         assert cb.state == "closed"
 
     def test_opens_after_failures(self):
-        cb = CircuitBreaker(CircuitBreakerConfig(failure_threshold=3))
+        cb = _CircuitBreaker(CircuitBreakerConfig(failure_threshold=3))
 
         cb.record_failure()
         cb.record_failure()
@@ -124,7 +122,7 @@ class TestCircuitBreaker:
         assert not cb.can_execute()
 
     def test_success_resets(self):
-        cb = CircuitBreaker(CircuitBreakerConfig())
+        cb = _CircuitBreaker(CircuitBreakerConfig())
         cb.failures = 2
 
         cb.record_success()
@@ -132,7 +130,7 @@ class TestCircuitBreaker:
 
     def test_half_open_recovery(self):
         config = CircuitBreakerConfig(recovery_timeout=0.0)
-        cb = CircuitBreaker(config)
+        cb = _CircuitBreaker(config)
         cb.state = "open"
         cb.last_failure_time = 0  # Past timeout
 
@@ -141,7 +139,7 @@ class TestCircuitBreaker:
 
     def test_half_open_success_closes(self):
         config = CircuitBreakerConfig(half_open_max_calls=3)
-        cb = CircuitBreaker(config)
+        cb = _CircuitBreaker(config)
         cb.state = "half_open"
         cb.half_open_calls = 2
 
