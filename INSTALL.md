@@ -132,6 +132,35 @@ GraphQLite is optional. When installed, NIMA enables native graph queries and al
 
 No extra database file or backend switch is required.
 
+### Schema Initialization
+
+The database schema **auto-creates** on first run. No manual migration needed for fresh installs.
+
+**First-run behavior:**
+1. NIMA checks `~/.nima/memory/nima.db` exists
+2. If not, creates database with full schema
+3. Enables WAL mode for concurrent access
+4. Registers SQLite extensions (sqlite-vec, sqlean)
+
+**Verify initialization:**
+```bash
+# After first run, check tables exist
+sqlite3 ~/.nima/memory/nima.db ".tables"
+
+# Expected output:
+# memory_nodes  memory_edges  memory_turns  memory_fts
+# memories_vec  entities      knowledge_relations  ...
+```
+
+**Force re-initialization** (if schema corrupted):
+```bash
+# Backup first
+cp ~/.nima/memory/nima.db ~/.nima/memory/nima.db.backup.$(date +%s)
+
+# Re-init (preserves data, adds missing tables/columns)
+python3 -c "from nima_core.storage.unified_db import init_db; init_db()"
+```
+
 ---
 
 ## Plugin Configuration
@@ -703,6 +732,166 @@ The winning tier is determined by vote across all active precognitions' detected
 3. **Test memory**: Have a conversation, then ask "what do you remember?"
 4. **Set up NIMA cron jobs** (see [Cron Jobs](#cron-jobs) above) for full cognitive lifecycle
 5. **Check the dashboard**: `python3 -m nima_core.dashboard` (optional)
+
+---
+
+## Migrating from NIMA 3.1.x to 3.2.0
+
+If you have existing data from NIMA 3.1.x (LadybugDB era), migrate to the unified database:
+
+### Automatic Migration (Recommended)
+
+```bash
+# Run the migration script
+python3 -m nima_core.storage.migrate_to_unified_db
+
+# Verify migration
+ls -lh ~/.nima/memory/nima.db
+```
+
+### What Gets Migrated
+
+| Data | Status | Notes |
+|------|--------|-------|
+| Memory nodes | ✅ Migrated | All text, embeddings, metadata |
+| Embeddings | ✅ Migrated | Re-indexed in sqlite-vec |
+| Graph edges | ✅ Migrated | Relationships preserved |
+| Affect history | ✅ Migrated | Emotional state timeline |
+| Raw transcripts | ⚠️ Optional | Large; migrate with `--include-raw` |
+
+### Post-Migration
+
+```bash
+# Old databases backed up to:
+~/.nima/memory/backup/
+├── graph.sqlite.bak          # Pre-migration graph
+├── embedding_cache.db.bak  # Old embeddings
+└── ladybug.lbug.bak        # LadybugDB (not migrated by design)
+
+# Remove backups after verifying:
+rm -rf ~/.nima/memory/backup/
+```
+
+---
+
+## Manual Installation (If install.sh Fails)
+
+### Step 1: Python Dependencies
+
+```bash
+# Create virtual environment
+python3 -m venv ~/.nima/venv
+source ~/.nima/venv/bin/activate  # Windows: .\venv\Scripts\activate
+
+# Install NIMA Core
+pip install nima-core
+
+# Or with all extensions
+pip install nima-core[vector,dev]
+```
+
+### Step 2: SQLite Extensions (Critical)
+
+```bash
+# Required extensions
+pip install sqlite-vec>=0.1.7
+pip install sqlean.py>=3.50.4.5
+
+# Optional but recommended
+pip install graphqlite  # For graph queries
+```
+
+### Step 3: Node.js Hooks
+
+```bash
+# Install hooks to OpenClaw extensions
+cp -r openclaw_hooks/nima-memory ~/.openclaw/extensions/
+cp -r openclaw_hooks/nima-recall-live ~/.openclaw/extensions/
+cp -r openclaw_hooks/nima-affect ~/.openclaw/extensions/
+
+# Install Node dependencies
+cd ~/.openclaw/extensions/nima-memory && npm install
+cd ~/.openclaw/extensions/nima-recall-live && npm install
+cd ~/.openclaw/extensions/nima-affect && npm install
+```
+
+### Step 4: Database Initialization
+
+```bash
+# Schema auto-creates on first run, or initialize manually:
+python3 -c "from nima_core.storage.unified_db import init_db; init_db()"
+
+# Verify
+ls -lh ~/.nima/memory/nima.db
+```
+
+---
+
+## Troubleshooting
+
+### Issue: "sqlite-vec extension not found"
+
+**Cause**: Extension not installed or not in Python path.
+
+**Fix**:
+```bash
+pip install sqlite-vec
+python3 -c "import sqlite_vec; print(sqlite_vec.loadable_path())"
+```
+
+### Issue: "Permission denied: ~/.nima/memory"
+
+**Fix**:
+```bash
+# Create directory with correct permissions
+mkdir -p ~/.nima/memory ~/.nima/affect ~/.nima/logs
+chmod 755 ~/.nima
+```
+
+### Issue: Schema version mismatch / "table not found"
+
+**Fix**: Force schema initialization:
+```bash
+# Backup first
+cp ~/.nima/memory/nima.db ~/.nima/memory/nima.db.backup
+
+# Re-initialize (preserves data, adds missing tables/columns)
+python3 -m nima_core.storage.unified_db --init
+```
+
+### Issue: Migration script fails
+
+**Common causes**:
+- Old LadybugDB not accessible
+- Corrupted source data
+
+**Fix**:
+```bash
+# Dry run first
+python3 -m nima_core.storage.migrate_to_unified_db --dry-run
+
+# Verbose output
+python3 -m nima_core.storage.migrate_to_unified_db --verbose
+
+# Force migration (skip validation)
+python3 -m nima_core.storage.migrate_to_unified_db --force
+```
+
+### Issue: "nima.db locked" / Database busy
+
+**Cause**: Another process holding the database.
+
+**Fix**:
+```bash
+# Check for zombie processes
+ps aux | grep nima
+
+# If gateway is stuck
+openclaw gateway stop
+
+# Force unlock (last resort)
+rm -f ~/.nima/memory/nima.db-journal ~/.nima/memory/nima.db-wal
+```
 
 ---
 
