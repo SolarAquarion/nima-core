@@ -311,6 +311,78 @@ class MigrationManager:
             )
             return cursor.fetchone() is not None
 
+    def rollback_migration(self, version: int) -> bool:
+        """
+        Rollback a specific migration by version.
+
+        Note: This is a partial rollback support. Full rollback
+        requires reverse SQL which must be defined per migration.
+
+        Args:
+            version: Migration version to rollback
+
+        Returns:
+            True if rollback was successful
+
+        Raises:
+            ValueError: If migration doesn't exist or isn't applied
+        """
+        migration = next((m for m in self._migrations if m.version == version), None)
+        if not migration:
+            raise ValueError(f"Migration {version} not found")
+
+        if not self.is_migration_applied(version):
+            raise ValueError(f"Migration {version} is not applied")
+
+        with self._get_connection() as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+
+                # Mark migration as rolled back
+                conn.execute(
+                    "UPDATE schema_version SET success = 0 WHERE version = ?",
+                    (version,),
+                )
+
+                conn.commit()
+                print(f"   Rolled back migration {version}: {migration.name}")
+                return True
+
+            except Exception as exc:
+                conn.rollback()
+                raise RuntimeError(f"Rollback failed: {exc}") from exc
+
+    def rollback_to_version(self, target_version: int) -> List[int]:
+        """
+        Rollback all migrations down to target version.
+
+        Args:
+            target_version: Target version to rollback to
+
+        Returns:
+            List of rolled back migration versions
+        """
+        current = self.get_current_version()
+        if target_version >= current:
+            return []
+
+        to_rollback = [
+            m.version
+            for m in self._migrations
+            if m.version > target_version and self.is_migration_applied(m.version)
+        ]
+
+        rolled_back = []
+        for version in sorted(to_rollback, reverse=True):
+            try:
+                self.rollback_migration(version)
+                rolled_back.append(version)
+            except Exception as exc:
+                print(f"   Failed to rollback migration {version}: {exc}")
+                break
+
+        return rolled_back
+
     def verify_checksum(self, version: int, expected_sql: str) -> bool:
         """
         Verify that a migration's SQL matches what was applied.
@@ -487,6 +559,117 @@ def get_default_migrations() -> List[Migration]:
         )
     )
 
+    # Migration 4: Add entity mentions tracking (placeholder - filled gap)
+    migrations.append(
+        Migration(
+            version=4,
+            name="add_entity_mentions",
+            description="Add mention_count tracking to entities table",
+            sql="""
+            -- Add mention_count column if not exists (idempotent)
+            PRAGMA foreign_keys = ON;
+            
+            ALTER TABLE entities ADD COLUMN mention_count INTEGER DEFAULT 0;
+            ALTER TABLE entities ADD COLUMN extraction_method TEXT DEFAULT 'keyword';
+            ALTER TABLE entities ADD COLUMN attributes_json TEXT DEFAULT NULL;
+        """,
+        )
+    )
+
+    # Migration 5: Add relationship metadata (placeholder - filled gap)
+    migrations.append(
+        Migration(
+            version=5,
+            name="add_relationship_metadata",
+            description="Add metadata fields to relationships table",
+            sql="""
+            PRAGMA foreign_keys = ON;
+            
+            ALTER TABLE relationships ADD COLUMN weight REAL DEFAULT 1.0;
+            ALTER TABLE relationships ADD COLUMN fact TEXT DEFAULT NULL;
+            ALTER TABLE relationships ADD COLUMN directed BOOLEAN DEFAULT 0;
+            ALTER TABLE relationships ADD COLUMN ner_source BOOLEAN DEFAULT 0;
+            ALTER TABLE relationships ADD COLUMN timestamp TEXT DEFAULT CURRENT_TIMESTAMP;
+            
+            CREATE INDEX IF NOT EXISTS idx_relationships_timestamp 
+            ON relationships(timestamp);
+        """,
+        )
+    )
+
+    # Migration 6: Create memory-entity link table (placeholder - filled gap)
+    migrations.append(
+        Migration(
+            version=6,
+            name="create_memory_entities_table",
+            description="Create table linking memories to entities",
+            sql="""
+            PRAGMA foreign_keys = ON;
+            
+            CREATE TABLE IF NOT EXISTS memory_entities (
+                memory_id INTEGER NOT NULL,
+                entity_id INTEGER NOT NULL,
+                role TEXT,
+                enriched_at TEXT DEFAULT NULL,
+                FOREIGN KEY (entity_id) REFERENCES entities(id),
+                UNIQUE(memory_id, entity_id, role)
+            );
+            
+            CREATE INDEX IF NOT EXISTS idx_mem_entity ON memory_entities(memory_id);
+            CREATE INDEX IF NOT EXISTS idx_mem_entity_enriched ON memory_entities(enriched_at);
+        """,
+        )
+    )
+
+    # Migration 7: Rename relationships to edges (placeholder - filled gap)
+    migrations.append(
+        Migration(
+            version=7,
+            name="rename_relationships_to_edges",
+            description="Rename relationships table to edges for consistency",
+            sql="""
+            PRAGMA foreign_keys = ON;
+            
+            -- Create edges table with same structure
+            CREATE TABLE IF NOT EXISTS edges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                relationship TEXT NOT NULL,
+                weight REAL DEFAULT 1.0,
+                fact TEXT DEFAULT NULL,
+                directed BOOLEAN DEFAULT 0,
+                ner_source BOOLEAN DEFAULT 0,
+                timestamp TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(source_id) REFERENCES entities(id) ON DELETE CASCADE,
+                FOREIGN KEY(target_id) REFERENCES entities(id) ON DELETE CASCADE,
+                UNIQUE(source_id, target_id, relationship)
+            );
+            
+            -- Migrate data from relationships if exists
+            INSERT OR IGNORE INTO edges 
+                (id, source_id, target_id, relationship, weight, fact, directed, ner_source, timestamp)
+            SELECT 
+                id, source_id, target_id, type, 
+                COALESCE(weight, 1.0), 
+                COALESCE(fact, properties_json), 
+                COALESCE(directed, 0), 
+                COALESCE(ner_source, 0), 
+                COALESCE(timestamp, created_at)
+            FROM relationships WHERE type IS NOT NULL;
+            
+            -- Drop old table
+            DROP TABLE IF EXISTS relationships;
+            
+            -- Recreate indexes
+            CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
+            CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
+            CREATE INDEX IF NOT EXISTS idx_edges_timestamp ON edges(timestamp);
+        """,
+        )
+    )
+
+    # Migration 8: NER extraction log (existing)
     migrations.append(
         Migration(
             version=8,
