@@ -24,7 +24,7 @@ import sqlite3
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Dict, List, Optional, Set, Union, cast
 
 # ── Configuration via Environment ───────────────────────────────────────────────
 
@@ -45,7 +45,7 @@ DEFAULT_GAP_HOURS = 4
 # ── Suppression Registry ───────────────────────────────────────────────────────
 
 
-def load_registry():
+def load_registry() -> Dict[str, Dict[str, Any]]:
     """Load suppression registry (IDs to filter from recall)."""
     if not REGISTRY_PATH.exists():
         return {}
@@ -55,13 +55,18 @@ def load_registry():
         return {}
 
 
-def save_registry(registry):
+def save_registry(registry: Dict[str, Dict[str, Any]]) -> None:
     """Save suppression registry to disk."""
     REGISTRY_PATH.parent.mkdir(exist_ok=True)
     REGISTRY_PATH.write_text(json.dumps(registry, indent=2))
 
 
-def add_to_registry(memory_ids, reason="low_value", distillate=None, limbo_days=None):
+def add_to_registry(
+    memory_ids: List[Union[int, str]],
+    reason: str = "low_value",
+    distillate: Optional[str] = None,
+    limbo_days: Optional[int] = None,
+) -> int:
     """Add IDs to suppression registry with metadata."""
     if limbo_days is None:
         limbo_days = DEFAULT_LIMBO_DAYS
@@ -81,13 +86,13 @@ def add_to_registry(memory_ids, reason="low_value", distillate=None, limbo_days=
     return len(registry)
 
 
-def get_suppressed_ids():
+def get_suppressed_ids() -> Set[int]:
     """Return set of currently suppressed memory IDs."""
     registry = load_registry()
     return set(int(k) for k in registry.keys())
 
 
-def restore_memory(memory_id):
+def restore_memory(memory_id: int) -> bool:
     """Restore a suppressed memory (remove from registry)."""
     registry = load_registry()
     if str(memory_id) in registry:
@@ -97,7 +102,7 @@ def restore_memory(memory_id):
     return False
 
 
-def list_suppressed(show_expired=False):
+def list_suppressed(show_expired: bool = False) -> List[Dict[str, Any]]:
     """List suppressed memories for review."""
     registry = load_registry()
     now = datetime.now()
@@ -128,7 +133,7 @@ def list_suppressed(show_expired=False):
 # ── DB Access ──────────────────────────────────────────────────────────────────
 
 
-def get_conn():
+def get_conn() -> sqlite3.Connection:
     """
     Get database connection to unified nima.db.
     NIMA 2.0: Uses standard SQLite with sqlite-vec extension.
@@ -138,7 +143,11 @@ def get_conn():
     return get_unified_conn()
 
 
-def get_candidates(min_age_days=7, layers=None, db_path=None):
+def get_candidates(
+    min_age_days: int = 7,
+    layers: Optional[List[str]] = None,
+    db_path: Optional[Union[str, Path]] = None,
+) -> List[Dict[str, Any]]:
     """Fetch old input/output memories as candidates for pruning."""
     if layers is None:
         layers = ["input", "output"]
@@ -245,7 +254,9 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
 # ── Session Grouping ───────────────────────────────────────────────────────────
 
 
-def group_by_session(memories, gap_hours=4):
+def group_by_session(
+    memories: List[Dict[str, Any]], gap_hours: int = 4
+) -> List[List[Dict[str, Any]]]:
     """Group memories into conversation sessions by timestamp proximity."""
     if not memories:
         return []
@@ -270,7 +281,9 @@ def group_by_session(memories, gap_hours=4):
 # ── Semantic Distillation ──────────────────────────────────────────────────────
 
 
-def distill_session_llm(session, dry_run=False):
+def distill_session_llm(
+    session: List[Dict[str, Any]], dry_run: bool = False
+) -> Optional[str]:
     """
     Distill a session to a semantic gist via Claude Haiku.
     Falls back to extractive distillation if no API key available.
@@ -324,7 +337,7 @@ Summary:""".format(date_str=date_str, full_text=full_text)
         return _extractive_distill(session, date_str)
 
 
-def _extractive_distill(session, date_str):
+def _extractive_distill(session: List[Dict[str, Any]], date_str: str) -> str:
     """Simple fallback: extract key phrases from session."""
     texts = [m["text"][:150] for m in session if len(m["text"]) > 30]
     combined = " ".join(texts[:5])
@@ -336,7 +349,12 @@ def _extractive_distill(session, date_str):
 # ── Capture Distillate ─────────────────────────────────────────────────────────
 
 
-def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
+def capture_distillate(
+    gist: str,
+    session: List[Dict[str, Any]],
+    dry_run: bool = False,
+    capture_cli_path: Optional[Union[str, Path]] = None,
+) -> bool:
     """
     Store distillate as a contemplation memory.
     Tries nima-core capture CLI first, then generic capture.
@@ -398,13 +416,13 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
 
 
 def run_pruner(
-    min_age_days=7,
-    dry_run=True,
-    max_sessions=None,
-    limbo_days=None,
-    db_path=None,
-    capture_cli_path=None,
-):
+    min_age_days: int = 7,
+    dry_run: bool = True,
+    max_sessions: Optional[int] = None,
+    limbo_days: Optional[int] = None,
+    db_path: Optional[Union[str, Path]] = None,
+    capture_cli_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
     """
     Full pruning run:
 
@@ -523,7 +541,7 @@ def run_pruner(
     return summary
 
 
-def status():
+def status() -> None:
     """Show current suppression registry status."""
     entries = list_suppressed()
     registry = load_registry()

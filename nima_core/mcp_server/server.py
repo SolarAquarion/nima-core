@@ -4,17 +4,20 @@ Implements Model Context Protocol server for NIMA memory access.
 Uses the official MCP Python SDK (mcp package).
 """
 
+# pyright: reportMissingImports=false
+
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Dict, List, Optional, Any
+from typing import AsyncIterator, Dict, List, Optional, Any, cast
 
 import httpx
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
+from pydantic.networks import AnyUrl
+from mcp.server import Server  # type: ignore[import-not-found]
+from mcp.server.stdio import stdio_server  # type: ignore[import-not-found]
 from mcp.types import (
     Resource,
     Tool,
@@ -22,7 +25,8 @@ from mcp.types import (
     Prompt,
     GetPromptResult,
     PromptMessage,
-)
+    PromptArgument,
+)  # type: ignore[import-not-found]
 
 from nima_core.config import NIMA_DB_PATH
 
@@ -114,19 +118,19 @@ class NimaMCPServer:
             """List available MCP resources."""
             return [
                 Resource(
-                    uri="memory://query",
+                    uri=cast(AnyUrl, "memory://query"),
                     name="Memory Query",
                     description="Query NIMA memories by text",
                     mimeType="application/json",
                 ),
                 Resource(
-                    uri="memory://entity/{name}",
+                    uri=cast(AnyUrl, "memory://entity/{name}"),
                     name="Entity Lookup",
                     description="Find memories by entity name",
                     mimeType="application/json",
                 ),
                 Resource(
-                    uri="profile://{user_id}",
+                    uri=cast(AnyUrl, "profile://{user_id}"),
                     name="User Profile",
                     description="Get user profile information",
                     mimeType="application/json",
@@ -134,9 +138,11 @@ class NimaMCPServer:
             ]
 
         @self.server.read_resource()
-        async def read_resource(uri: str) -> str:
+        async def read_resource(uri: AnyUrl) -> str:
             """Read an MCP resource."""
-            if uri == "memory://query":
+            uri_str = str(uri)
+
+            if uri_str == "memory://query":
                 return json.dumps(
                     {
                         "description": "Query NIMA memories",
@@ -144,8 +150,8 @@ class NimaMCPServer:
                     }
                 )
 
-            if uri.startswith("memory://entity/"):
-                entity_name = uri.split("/")[-1]
+            if uri_str.startswith("memory://entity/"):
+                entity_name = uri_str.split("/")[-1]
                 # Query memories by entity
                 from nima_core.storage.unified_db import (
                     get_unified_conn,
@@ -159,12 +165,12 @@ class NimaMCPServer:
                 finally:
                     conn.close()
 
-            if uri.startswith("profile://"):
-                user_id = uri.split("/")[-1]
+            if uri_str.startswith("profile://"):
+                user_id = uri_str.split("/")[-1]
                 profile = await self.nima_client.get_profile(user_id)
                 return json.dumps(profile or {}, indent=2)
 
-            raise ValueError(f"Unknown resource: {uri}")
+            raise ValueError(f"Unknown resource: {uri_str}")
 
         @self.server.list_tools()
         async def list_tools() -> List[Tool]:
@@ -297,20 +303,22 @@ class NimaMCPServer:
                     name="context_injection",
                     description="Inject relevant memories into context",
                     arguments=[
-                        {
-                            "name": "query",
-                            "description": "What to recall memories about",
-                            "required": True,
-                        }
+                        PromptArgument(
+                            name="query",
+                            description="What to recall memories about",
+                            required=True,
+                        )
                     ],
                 ),
             ]
 
         @self.server.get_prompt()
-        async def get_prompt(name: str, arguments: dict) -> GetPromptResult:
+        async def get_prompt(
+            name: str, arguments: dict[str, str] | None
+        ) -> GetPromptResult:
             """Get an MCP prompt."""
             if name == "context_injection":
-                query = arguments.get("query", "")
+                query = (arguments or {}).get("query", "")
                 results = await self.nima_client.query_memories(query, top_k=7)
 
                 memory_text = (
@@ -321,7 +329,7 @@ class NimaMCPServer:
                     description="Relevant context from NIMA memory",
                     messages=[
                         PromptMessage(
-                            role="system",
+                            role="user",
                             content=TextContent(
                                 type="text",
                                 text=f"Relevant memories for '{query}':\n\n{memory_text}",
@@ -345,7 +353,7 @@ class NimaMCPServer:
     async def run(self, transport: str = "stdio"):
         """Run the MCP server."""
         if transport == "stdio":
-            async with stdio_server(self.server) as (read_stream, write_stream):
+            async with stdio_server() as (read_stream, write_stream):
                 await self.server.run(
                     read_stream,
                     write_stream,

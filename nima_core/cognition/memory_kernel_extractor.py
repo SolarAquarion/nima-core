@@ -265,6 +265,7 @@ class MemoryKernelExtractor:
 
         Returns True on success.
         """
+        conn = None
         try:
             conn = get_unified_conn(self._db_path)
             conn.execute("PRAGMA journal_mode=WAL")
@@ -277,7 +278,7 @@ class MemoryKernelExtractor:
                    importance_hint = ?,
                    memory_type = ?,
                    relationships = ?,
-                   extraction_status = 'done'
+                   extraction_status = ?
                    WHERE id = ?""",
                 (
                     cell.core_fact,
@@ -287,17 +288,20 @@ class MemoryKernelExtractor:
                     cell.importance_hint,
                     cell.memory_type,
                     json.dumps(cell.relationships),
+                    "done",
                     memory_id,
                 ),
             )
             conn.commit()
-            conn.close()
             return True
         except Exception as exc:
             logger.warning(
                 "[memcell] persist_to_db failed for id=%d: %s", memory_id, exc
             )
             return False
+        finally:
+            if conn is not None:
+                conn.close()
 
     def create_graph_edges_from_cell(self, memory_id: int, cell: MemoryKernel) -> int:
         """
@@ -372,9 +376,9 @@ class MemoryKernelExtractor:
             conn = get_unified_conn(self._db_path)
             rows = conn.execute(
                 "SELECT id, text, fe_score FROM memory_nodes "
-                "WHERE extraction_status = 'pending' AND text IS NOT NULL AND text != '' "
+                "WHERE COALESCE(extraction_status, ?) = ? AND text IS NOT NULL AND text != '' "
                 "ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
+                ("pending", "pending", limit),
             ).fetchall()
             conn.close()
             results = [{"id": r[0], "text": r[1], "fe_score": r[2]} for r in rows]

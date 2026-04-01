@@ -459,21 +459,22 @@ def sync_insights_to_ladybug(conn, insights: List[Dict]) -> int:
     count = 0
     for ins in insights:
         try:
-            # SECURITY: Escape all external data before embedding in Cypher
-            insight_id = _escape_cypher(ins.get("id", ""))
+            insight_id = str(ins.get("id", "")).strip()
+            if not insight_id:
+                continue
 
             # Check if exists — use id (primary key in schema, not insight_id)
             r = conn.execute(
-                f"MATCH (n:InsightNode) WHERE n.id = '{insight_id}' RETURN count(n) AS cnt"
+                "MATCH (n:InsightNode {id: $insight_id}) RETURN count(n) AS cnt",
+                {"insight_id": insight_id},
             )
             if r.has_next() and r.get_next()[0] > 0:
                 continue
 
-            # SECURITY: Escape all fields properly
-            content = _escape_cypher(ins.get("content", ""))[:2000]
-            domains = _escape_cypher(json.dumps(ins.get("domains", [])))
-            sources = _escape_cypher(json.dumps(ins.get("sources", [])))
-            ins_type = _escape_cypher(ins.get("type", ""))
+            content = str(ins.get("content", ""))[:2000]
+            domains = json.dumps(ins.get("domains", []))
+            sources = json.dumps(ins.get("sources", []))
+            ins_type = str(ins.get("type", ""))
             timestamp = ins.get("timestamp", 0)
             # Coerce timestamp to int for INT64 column
             try:
@@ -483,19 +484,31 @@ def sync_insights_to_ladybug(conn, insights: List[Dict]) -> int:
             confidence = float(ins.get("confidence", 0.5))
             importance = float(ins.get("importance", 0.5))
 
-            conn.execute(f"""
-                CREATE (n:InsightNode {{
-                    id: '{insight_id}',
-                    content: '{content}',
-                    type: '{ins_type}',
-                    confidence: {confidence},
-                    sources: '{sources}',
-                    domains: '{domains}',
-                    timestamp: {timestamp},
-                    importance: {importance},
+            conn.execute(
+                """
+                CREATE (n:InsightNode {
+                    id: $insight_id,
+                    content: $content,
+                    type: $ins_type,
+                    confidence: $confidence,
+                    sources: $sources,
+                    domains: $domains,
+                    timestamp: $timestamp,
+                    importance: $importance,
                     validated: false
-                }})
-            """)
+                })
+                """,
+                {
+                    "insight_id": insight_id,
+                    "content": content,
+                    "ins_type": ins_type,
+                    "confidence": confidence,
+                    "sources": sources,
+                    "domains": domains,
+                    "timestamp": timestamp,
+                    "importance": importance,
+                },
+            )
             count += 1
         except Exception as e:
             logger.error(f"LadybugDB insight insert failed: {e}")
@@ -526,25 +539,34 @@ def sync_patterns_to_ladybug(conn, patterns: List[Dict]) -> int:
         logger.debug("Sync operation failed silently: %s", e)
     for pat in patterns:
         try:
-            # SECURITY: Escape all external data before embedding in Cypher
-            pat_id = _escape_cypher(pat.get("id", ""))
+            pat_id = str(pat.get("id", "")).strip()
+            if not pat_id:
+                continue
 
             try:
                 r = conn.execute(
-                    f"MATCH (n:PatternNode) WHERE n.id = '{pat_id}' RETURN count(n) AS cnt"
+                    "MATCH (n:PatternNode {id: $pat_id}) RETURN count(n) AS cnt",
+                    {"pat_id": pat_id},
                 )
                 if r.has_next() and r.get_next()[0] > 0:
-                    # SECURITY: Escape update fields
                     occurrences = int(pat.get("occurrences", 1))
-                    last_seen = _escape_cypher(pat.get("last_seen", ""))
+                    last_seen = str(pat.get("last_seen", ""))
                     strength = float(pat.get("strength", 0.5))
 
-                    conn.execute(f"""
-                        MATCH (n:PatternNode) WHERE n.id = '{pat_id}'
-                        SET n.occurrences = {occurrences},
-                            n.last_seen = '{last_seen}',
-                            n.strength = {strength}
-                    """)
+                    conn.execute(
+                        """
+                        MATCH (n:PatternNode {id: $pat_id})
+                        SET n.occurrences = $occurrences,
+                            n.last_seen = $last_seen,
+                            n.strength = $strength
+                        """,
+                        {
+                            "pat_id": pat_id,
+                            "occurrences": occurrences,
+                            "last_seen": last_seen,
+                            "strength": strength,
+                        },
+                    )
                     count += 1
                     continue
             except (OSError, RuntimeError) as e:
@@ -552,28 +574,41 @@ def sync_patterns_to_ladybug(conn, patterns: List[Dict]) -> int:
                     "DB operation skipped (SECURITY: Escape all fields for CREATE): %s",
                     e,
                 )
-            name = _escape_cypher(pat.get("name", ""))
-            desc = _escape_cypher(pat.get("description", ""))[:2000]
-            domains = _escape_cypher(json.dumps(pat.get("domains", [])))
-            examples = _escape_cypher(json.dumps(pat.get("examples", [])))
-            first_seen = _escape_cypher(pat.get("first_seen", ""))
-            last_seen = _escape_cypher(pat.get("last_seen", ""))
+            name = str(pat.get("name", ""))
+            desc = str(pat.get("description", ""))[:2000]
+            domains = json.dumps(pat.get("domains", []))
+            examples = json.dumps(pat.get("examples", []))
+            first_seen = str(pat.get("first_seen", ""))
+            last_seen = str(pat.get("last_seen", ""))
             occurrences = int(pat.get("occurrences", 1))
             strength = float(pat.get("strength", 0.5))
 
-            conn.execute(f"""
-                CREATE (n:PatternNode {{
-                    id: '{pat_id}',
-                    name: '{name}',
-                    description: '{desc}',
-                    occurrences: {occurrences},
-                    domains: '{domains}',
-                    examples: '{examples}',
-                    first_seen: '{first_seen}',
-                    last_seen: '{last_seen}',
-                    strength: {strength}
-                }})
-            """)
+            conn.execute(
+                """
+                CREATE (n:PatternNode {
+                    id: $pat_id,
+                    name: $name,
+                    description: $desc,
+                    occurrences: $occurrences,
+                    domains: $domains,
+                    examples: $examples,
+                    first_seen: $first_seen,
+                    last_seen: $last_seen,
+                    strength: $strength
+                })
+                """,
+                {
+                    "pat_id": pat_id,
+                    "name": name,
+                    "desc": desc,
+                    "occurrences": occurrences,
+                    "domains": domains,
+                    "examples": examples,
+                    "first_seen": first_seen,
+                    "last_seen": last_seen,
+                    "strength": strength,
+                },
+            )
             count += 1
         except Exception as e:
             logger.error(f"LadybugDB pattern insert failed: {e}")
@@ -599,13 +634,15 @@ def sync_dream_narratives_to_ladybug(conn, dream_files: List[Path]) -> int:
         logger.debug("Sync operation failed silently: %s", e)
     for dream_file in dream_files:
         try:
-            # SECURITY: Escape filename-derived IDs
-            date_str = _escape_cypher(dream_file.stem)
-            dream_id = _escape_cypher(f"dream_{date_str}")
+            date_str = str(dream_file.stem).strip()
+            if not date_str:
+                continue
+            dream_id = f"dream_{date_str}"
 
             try:
                 r = conn.execute(
-                    f"MATCH (n:DreamNode) WHERE n.id = '{dream_id}' RETURN count(n) AS cnt"
+                    "MATCH (n:DreamNode {id: $dream_id}) RETURN count(n) AS cnt",
+                    {"dream_id": dream_id},
                 )
                 if r.get_next()[0] > 0:
                     continue
@@ -616,19 +653,28 @@ def sync_dream_narratives_to_ladybug(conn, dream_files: List[Path]) -> int:
                 )
             content = dream_file.read_text()
             narrative = content.split("## Source Memories")[0].strip()
-            narrative = _escape_cypher(narrative)[:2000]
+            narrative = narrative[:2000]
             source_count = content.count("- [")
-            created_at = _escape_cypher(datetime.now().isoformat())
+            created_at = datetime.now().isoformat()
 
-            conn.execute(f"""
-                CREATE (n:DreamNode {{
-                    id: '{dream_id}',
-                    date: '{date_str}',
-                    narrative: '{narrative}',
-                    source_count: {source_count},
-                    created_at: '{created_at}'
-                }})
-            """)
+            conn.execute(
+                """
+                CREATE (n:DreamNode {
+                    id: $dream_id,
+                    date: $date_str,
+                    narrative: $narrative,
+                    source_count: $source_count,
+                    created_at: $created_at
+                })
+                """,
+                {
+                    "dream_id": dream_id,
+                    "date_str": date_str,
+                    "narrative": narrative,
+                    "source_count": source_count,
+                    "created_at": created_at,
+                },
+            )
             count += 1
         except Exception as e:
             logger.error(f"LadybugDB dream insert failed for {dream_file}: {e}")

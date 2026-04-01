@@ -300,9 +300,3 @@ class KnowledgeMiner:
             "entities": cleaned_entities,
             "relations": cleaned_relations,
         }
-
-
-# Backwards compatibility aliases
-NEREntity = KnowledgeEntity
-NERRelation = KnowledgeRelation
-NERExtractionResult = KnowledgeExtractionResult

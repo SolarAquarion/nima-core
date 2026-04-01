@@ -12,27 +12,31 @@ import logging
 import queue
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from nima_core.storage.graph_repository import GraphRepository
+from nima_core.storage.unified_db import (
+    get_graph_entity,
+    get_memory_text,
+    get_unenriched_memory_entities,
+    link_memory_to_entity,
+    log_extraction,
+    mark_enriched,
+    upsert_edge,
+    upsert_entity,
+)
 
 logger = logging.getLogger("nima.incremental_enrichment")
 
 
 class IncrementalEnricher:
-    """Background worker for online NER enrichment.
-
-    Processes memories incrementally without affecting batch rebuilds.
-    Uses idempotency keys to prevent double-processing.
-    """
-
     def __init__(
         self,
-        repository: Optional[GraphRepository] = None,
+        repository: Optional[Any] = None,
         ner_extractor: Optional[Any] = None,
         enabled: bool = True,
+        db_path: Optional[str] = None,
     ):
-        self.repo = repository or GraphRepository()
+        self.db_path = db_path or getattr(repository, "db_path", None)
         self.ner_extractor = ner_extractor
         self.enabled = enabled
 
@@ -83,9 +87,9 @@ class IncrementalEnricher:
             latency_ms = int((time.perf_counter() - started) * 1000)
 
             entities_added = self._apply_entities(memory_id, result)
-            relations_added = self._apply_relations(memory_id, result)
+            relations_added = self._apply_relations(result)
 
-            self.repo.log_extraction(
+            log_extraction(
                 memory_id=memory_id,
                 text_hash=text_hash,
                 entities_found=len(result.get("entities", [])),
@@ -95,6 +99,7 @@ class IncrementalEnricher:
                 status="success",
                 entities_added=entities_added,
                 relations_added=relations_added,
+                db_path=self.db_path,
             )
 
             logger.debug(
@@ -106,7 +111,7 @@ class IncrementalEnricher:
 
         except Exception as exc:
             logger.warning("NER enrichment failed for memory %s: %s", memory_id, exc)
-            self.repo.log_extraction(
+            log_extraction(
                 memory_id=memory_id,
                 text_hash=text_hash,
                 entities_found=0,
@@ -117,6 +122,7 @@ class IncrementalEnricher:
                 error=str(exc)[:200],
                 entities_added=0,
                 relations_added=0,
+                db_path=self.db_path,
             )
 
     def _apply_entities(self, memory_id: int, result: Dict[str, Any]) -> int:
@@ -129,30 +135,30 @@ class IncrementalEnricher:
                 continue
 
             entity_type = str(entity.get("type", "Entity")).strip()
-
-            # Idempotent key for incremental processing
             idempotent_key = f"incremental:{memory_id}:{name.lower()}:{entity_type}"
 
-            entity_id, _ = self.repo.upsert_entity(
+            entity_id, _ = upsert_entity(
                 name=name,
                 entity_type=entity_type,
                 extraction_method="ner",
                 attributes=entity.get("attributes"),
                 idempotent_key=idempotent_key,
+                db_path=self.db_path,
             )
 
             if entity_id > 0:
-                if self.repo.link_memory_to_entity(
+                if link_memory_to_entity(
                     memory_id=memory_id,
                     entity_id=entity_id,
                     role=entity_type.lower(),
+                    db_path=self.db_path,
                 ):
-                    self.repo.mark_enriched(memory_id, entity_id)
+                    mark_enriched(memory_id, entity_id, db_path=self.db_path)
                     count += 1
 
         return count
 
-    def _apply_relations(self, memory_id: int, result: Dict[str, Any]) -> int:
+    def _apply_relations(self, result: Dict[str, Any]) -> int:
         relations = result.get("relations", [])
         if not relations:
             return 0
@@ -160,10 +166,15 @@ class IncrementalEnricher:
         entity_ids: Dict[str, int] = {}
         for entity in result.get("entities", []):
             name = str(entity.get("name", "")).strip().lower()
-            if name:
-                existing = self.repo.get_entity(name, entity.get("type"))
-                if existing:
-                    entity_ids[name] = existing["id"]
+            if not name:
+                continue
+            existing = get_graph_entity(
+                name=name,
+                entity_type=entity.get("type"),
+                db_path=self.db_path,
+            )
+            if existing:
+                entity_ids[name] = int(existing["id"])
 
         count = 0
         for relation in relations:
@@ -174,45 +185,42 @@ class IncrementalEnricher:
             target_id = entity_ids.get(target_name)
 
             if source_id and target_id:
-                if self.repo.upsert_edge(
+                if upsert_edge(
                     source_id=source_id,
                     target_id=target_id,
                     relationship=str(relation.get("type", "RELATED_TO")),
                     fact=str(relation.get("fact", "")),
                     directed=True,
                     ner_source=True,
+                    db_path=self.db_path,
                 ):
                     count += 1
 
         return count
 
     def process_pending(self, limit: int = 50) -> int:
-        """Process pending unenriched memories synchronously.
-
-        Returns:
-            Number of memories processed
-        """
         if not self.ner_extractor:
             return 0
 
-        pending = self.repo.get_unenriched_memory_entities(limit)
+        pending_pairs = get_unenriched_memory_entities(
+            limit=limit, db_path=self.db_path
+        )
+        pending_memory_ids = []
+        seen_memory_ids = set()
+        for memory_id, _ in pending_pairs:
+            if memory_id in seen_memory_ids:
+                continue
+            seen_memory_ids.add(memory_id)
+            pending_memory_ids.append(memory_id)
+
         processed = 0
 
-        for memory_id, entity_id in pending:
+        for memory_id in pending_memory_ids:
             try:
-                row = (
-                    self.repo._connect()
-                    .execute(
-                        "SELECT m.text FROM memory_nodes m WHERE m.id = ?",
-                        (memory_id,),
-                    )
-                    .fetchone()
-                )
-
-                if row:
-                    self._process_memory(memory_id, row[0])
+                text = get_memory_text(memory_id, db_path=self.db_path)
+                if text:
+                    self._process_memory(memory_id, text)
                     processed += 1
-
             except Exception as exc:
                 logger.warning("Failed to process memory %s: %s", memory_id, exc)
 

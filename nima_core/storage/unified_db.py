@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import struct
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ import sqlean.extensions as _sqlean_ext
 
 # NIMA 2.0: GraphQLite for native graph queries (optional, graceful fallback)
 try:
-    from graphqlite import Graph
+    from graphqlite import Graph  # type: ignore[import-not-found]
 
     HAS_GRAPHQLITE = True
 except ImportError:
@@ -43,9 +44,13 @@ _ALLOWED_TABLES = frozenset(
         "tool_call_memories",
         "memories_vec",
         "entities",
+        "edges",
+        "entity_versions",
         "memory_entities",
         "knowledge_relations",
         "memory_kernels",
+        "ner_extraction_log",
+        "entity_processing_log",
         # Affective Core tables
         "memory_affective_tags",
         "entity_affective_profiles",
@@ -55,6 +60,44 @@ _ALLOWED_TABLES = frozenset(
 
 # GraphQLite graph labels for NIMA memory entities
 _GRAPH_LABELS = frozenset({"Memory", "Entity", "Topic", "Turn"})
+
+_MEMORY_NODE_COLUMN_MIGRATIONS = (
+    ("workspace_path", "TEXT"),
+    ("core_fact", "TEXT"),
+    ("extraction_status", "TEXT DEFAULT 'pending'"),
+    ("topic", "TEXT"),
+    ("affect_signal", "TEXT"),
+    ("importance_hint", "REAL"),
+    ("memory_type", "TEXT"),
+    ("relationships", "TEXT"),
+    ("entities", "TEXT"),
+)
+
+_ENTITY_COLUMN_MIGRATIONS = (
+    ("attributes", "TEXT"),
+    ("occurrence_count", "INTEGER DEFAULT 1"),
+    ("workspace_path", "TEXT"),
+    ("mention_count", "INTEGER DEFAULT 1"),
+    ("extraction_method", "TEXT DEFAULT 'keyword'"),
+    ("attributes_json", "TEXT"),
+)
+
+_EDGE_COLUMN_MIGRATIONS = (
+    ("fact", "TEXT"),
+    ("directed", "INTEGER DEFAULT 0"),
+    ("ner_source", "INTEGER DEFAULT 0"),
+    ("timestamp", "TEXT"),
+)
+
+_MEMORY_ENTITY_COLUMN_MIGRATIONS = (
+    ("extraction_confidence", "REAL DEFAULT 1.0"),
+    ("role", "TEXT"),
+    ("extracted_at", "INTEGER"),
+    ("enriched_at", "TEXT DEFAULT NULL"),
+)
+
+_ENTITY_VERSIONING_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
+_SQLITE_NOW_MS_EXPR = "CAST(strftime('%s', 'now') AS INTEGER) * 1000"
 
 
 def _validate_table_name(table: str) -> str:
@@ -74,6 +117,224 @@ def _db_path() -> Path:
     return Path(os.environ.get("NIMA_DB_PATH", str(_DB_PATH)))
 
 
+def _migrate_memory_node_columns(conn: Any) -> None:
+    if not _table_exists(conn, "memory_nodes"):
+        return
+
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_nodes)")}
+
+    for col_name, column_sql in _MEMORY_NODE_COLUMN_MIGRATIONS:
+        if col_name in existing_cols:
+            continue
+        conn.execute(f"ALTER TABLE memory_nodes ADD COLUMN {col_name} {column_sql}")
+
+
+def _migrate_table_columns(
+    conn: Any, table_name: str, column_migrations: Tuple[Tuple[str, str], ...]
+) -> None:
+    if not _table_exists(conn, table_name):
+        return
+
+    existing_cols = {  # noqa: S608
+        row[1] for row in conn.execute(f"PRAGMA table_info({table_name})")
+    }
+
+    for column_name, definition in column_migrations:
+        if column_name in existing_cols:
+            continue
+        conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}")  # noqa: S608
+
+
+def _ensure_column(
+    conn: Any, table_name: str, column_name: str, definition: str
+) -> None:
+    existing_cols = {  # noqa: S608
+        row[1] for row in conn.execute(f"PRAGMA table_info({table_name})")
+    }
+    if column_name not in existing_cols:
+        conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}")  # noqa: S608
+
+
+def _now_ms() -> int:
+    return int(datetime.now().timestamp() * 1000)
+
+
+def _entity_versioning_enabled() -> bool:
+    value = os.environ.get("NIMA_ENTITY_VERSIONING_ENABLED", "1")
+    return value.strip().lower() not in _ENTITY_VERSIONING_DISABLED_VALUES
+
+
+def _load_json_object(value: Optional[str]) -> Dict[str, Any]:
+    if not value:
+        return {}
+
+    try:
+        loaded = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+
+    if isinstance(loaded, dict):
+        return loaded
+    return {}
+
+
+def _load_json_array(value: Optional[str]) -> List[Any]:
+    if not value:
+        return []
+
+    try:
+        loaded = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return []
+
+    if isinstance(loaded, list):
+        return loaded
+    return []
+
+
+def _normalize_entity_attribute_map(attributes: Any) -> Dict[str, Any]:
+    if isinstance(attributes, dict):
+        return attributes
+    return {}
+
+
+def _json_changed_fields(
+    old_attributes: Optional[str], new_attributes: Optional[str]
+) -> str:
+    old_data = _load_json_object(old_attributes)
+    new_data = _load_json_object(new_attributes)
+
+    changed_fields = sorted(
+        key
+        for key in set(old_data) | set(new_data)
+        if old_data.get(key) != new_data.get(key)
+    )
+    return json.dumps(changed_fields)
+
+
+def _merge_entity_attributes(
+    existing_attributes: Optional[str], new_attributes: Optional[Dict[str, Any]]
+) -> Optional[str]:
+    normalized_attributes = _normalize_entity_attribute_map(new_attributes)
+    if not normalized_attributes:
+        return existing_attributes
+
+    existing_data = _load_json_object(existing_attributes)
+    merged_data = dict(existing_data)
+    merged_data.update(normalized_attributes)
+
+    if merged_data == existing_data:
+        return existing_attributes
+    return json.dumps(merged_data, sort_keys=True)
+
+
+def _register_sqlite_functions(conn: Any) -> bool:
+    try:
+        conn.create_function("json_changed_fields", 2, _json_changed_fields)
+    except (AttributeError, sqlite3.Error, TypeError):
+        return False
+    return True
+
+
+def _table_exists(conn: Any, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _bootstrap_entity_versions(conn: Any) -> None:
+    if not _table_exists(conn, "entity_versions"):
+        return
+
+    rows = conn.execute(
+        """SELECT e.id, COALESCE(e.attributes, e.attributes_json),
+                  COALESCE(e.first_seen, e.last_seen, ?) AS valid_from
+           FROM entities e
+           WHERE NOT EXISTS (
+               SELECT 1 FROM entity_versions ev WHERE ev.entity_id = e.id
+           )""",
+        (_now_ms(),),
+    ).fetchall()
+
+    for entity_id, attributes, valid_from in rows:
+        conn.execute(
+            """INSERT INTO entity_versions
+               (entity_id, version_number, attributes, changed_fields, valid_from)
+               VALUES (?,?,?,?,?)""",
+            (
+                entity_id,
+                1,
+                attributes,
+                _json_changed_fields(None, attributes),
+                valid_from,
+            ),
+        )
+
+
+def _configure_entity_versioning(conn: Any, has_json_changed_fields: bool) -> None:
+    conn.executescript(
+        """
+        DROP TRIGGER IF EXISTS trg_entity_version;
+        DROP TRIGGER IF EXISTS trg_entity_version_insert;
+        """
+    )
+
+    if not _entity_versioning_enabled():
+        return
+
+    insert_changed_fields_sql = "json_changed_fields(NULL, NEW.attributes)"
+    changed_fields_sql = "json_changed_fields(OLD.attributes, NEW.attributes)"
+    if not has_json_changed_fields:
+        insert_changed_fields_sql = "'[]'"
+        changed_fields_sql = "'[]'"
+
+    conn.executescript(
+        f"""
+        CREATE TRIGGER IF NOT EXISTS trg_entity_version_insert
+        AFTER INSERT ON entities
+        BEGIN
+            INSERT INTO entity_versions (
+                entity_id, version_number, attributes, changed_fields, valid_from
+            )
+            VALUES (
+                NEW.id,
+                1,
+                NEW.attributes,
+                {insert_changed_fields_sql},
+                COALESCE(NEW.first_seen, NEW.last_seen, {_SQLITE_NOW_MS_EXPR})
+            );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_entity_version
+        AFTER UPDATE OF attributes ON entities
+        WHEN COALESCE(OLD.attributes, '') <> COALESCE(NEW.attributes, '')
+        BEGIN
+            UPDATE entity_versions
+            SET valid_to = {_SQLITE_NOW_MS_EXPR}
+            WHERE entity_id = NEW.id AND valid_to IS NULL;
+
+            INSERT INTO entity_versions (
+                entity_id, version_number, attributes, changed_fields, valid_from
+            )
+            SELECT
+                NEW.id,
+                COALESCE((
+                    SELECT MAX(version_number)
+                    FROM entity_versions
+                    WHERE entity_id = NEW.id
+                ), 0) + 1,
+                NEW.attributes,
+                {changed_fields_sql},
+                {_SQLITE_NOW_MS_EXPR};
+        END;
+        """
+    )
+
+    _bootstrap_entity_versions(conn)
+
+
 def get_unified_conn(db_path: str | Path | None = None) -> Any:
     """Return a sqlean connection with all NIMA extensions loaded."""
     path = Path(db_path) if db_path else _db_path()
@@ -84,19 +345,19 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
-    _create_schema(conn)
+    has_json_changed_fields = _register_sqlite_functions(conn)
+    _create_schema(conn, has_json_changed_fields)
     return conn
 
 
-def _create_schema(conn: Any) -> None:
+def _create_schema(conn: Any, has_json_changed_fields: bool = True) -> None:
     """Create all tables if they don't exist."""
     conn.execute("PRAGMA foreign_keys = ON")
-
-    # Migration: Add workspace_path to existing memory_nodes table
-    try:
-        conn.execute("ALTER TABLE memory_nodes ADD COLUMN workspace_path TEXT")
-    except Exception:
-        pass  # Column already exists
+    conn.execute("PRAGMA journal_mode = WAL")
+    _migrate_memory_node_columns(conn)
+    _migrate_table_columns(conn, "entities", _ENTITY_COLUMN_MIGRATIONS)
+    _migrate_table_columns(conn, "edges", _EDGE_COLUMN_MIGRATIONS)
+    _migrate_table_columns(conn, "memory_entities", _MEMORY_ENTITY_COLUMN_MIGRATIONS)
 
     conn.executescript("""
         -- Core memory nodes
@@ -123,7 +384,15 @@ def _create_schema(conn: Any) -> None:
             recall_total INTEGER DEFAULT 0,
             recall_successes INTEGER DEFAULT 0,
             bayes_confidence REAL DEFAULT 0.5,
-            workspace_path TEXT  -- NIMA 2.0: Project/workspace location for "where is it?" queries
+            workspace_path TEXT,  -- NIMA 2.0: Project/workspace location for "where is it?" queries
+            core_fact TEXT,       -- Distilled one-sentence fact
+            extraction_status TEXT DEFAULT 'pending',
+            topic TEXT,
+            affect_signal TEXT,
+            importance_hint REAL,
+            memory_type TEXT,
+            relationships TEXT,   -- JSON cache of extracted relationships
+            entities TEXT         -- JSON cache of extracted entities
         );
 
         -- Semantic edges between memories
@@ -311,12 +580,41 @@ def _create_schema(conn: Any) -> None:
             workspace_path TEXT              -- "where is it?" context
         );
 
+        CREATE TABLE IF NOT EXISTS edges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            target_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            relationship TEXT NOT NULL,
+            weight REAL DEFAULT 1.0,
+            fact TEXT,
+            directed INTEGER DEFAULT 0,
+            ner_source INTEGER DEFAULT 0,
+            timestamp TEXT,
+            UNIQUE(source_id, target_id, relationship)
+        );
+
+        -- NIMA 2.0: Temporal attribute history for entities
+        CREATE TABLE IF NOT EXISTS entity_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            version_number INTEGER NOT NULL,
+            attributes TEXT,                 -- JSON snapshot of attributes at this version
+            changed_fields TEXT,             -- JSON array of field names that changed
+            changed_by TEXT,
+            change_reason TEXT,
+            valid_from INTEGER NOT NULL,     -- Unix epoch ms
+            valid_to INTEGER,                -- NULL = current version
+            UNIQUE(entity_id, version_number)
+        );
+
         -- NIMA 2.0: Junction table for memory-entity relationships
         CREATE TABLE IF NOT EXISTS memory_entities (
             memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
             entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
             extraction_confidence REAL DEFAULT 1.0,
+            role TEXT,
             extracted_at INTEGER,            -- timestamp
+            enriched_at TEXT DEFAULT NULL,
             PRIMARY KEY (memory_id, entity_id)
         );
 
@@ -346,6 +644,30 @@ def _create_schema(conn: Any) -> None:
             extraction_latency_ms INTEGER    -- performance tracking
         );
 
+        -- NIMA 2.0: NER extraction audit log
+        CREATE TABLE IF NOT EXISTS ner_extraction_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            memory_id INTEGER,
+            text_hash TEXT,
+            entities_found INTEGER DEFAULT 0,
+            relations_found INTEGER DEFAULT 0,
+            model_used TEXT,
+            latency_ms INTEGER,
+            timestamp INTEGER,
+            attempted_at INTEGER,
+            status TEXT,
+            error TEXT,
+            entities_added INTEGER,
+            relations_added INTEGER
+        );
+
+        CREATE TABLE IF NOT EXISTS entity_processing_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            idempotent_key TEXT UNIQUE NOT NULL,
+            entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            processed_at TEXT NOT NULL
+        );
+
         -- Indexes
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_layer ON memory_nodes(layer);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_timestamp ON memory_nodes(timestamp);
@@ -360,7 +682,15 @@ def _create_schema(conn: Any) -> None:
         -- NIMA 2.0: Knowledge graph indexes
         CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
         CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);
+        CREATE INDEX IF NOT EXISTS idx_entities_name_type ON entities(name, type);
         CREATE INDEX IF NOT EXISTS idx_entities_workspace ON entities(workspace_path);
+        CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
+        CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
+        CREATE INDEX IF NOT EXISTS idx_edges_relationship ON edges(relationship);
+        CREATE INDEX IF NOT EXISTS idx_edges_ner_source ON edges(ner_source);
+        CREATE INDEX IF NOT EXISTS idx_edges_timestamp ON edges(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_entity_versions_entity ON entity_versions(entity_id);
+        CREATE INDEX IF NOT EXISTS idx_entity_versions_valid ON entity_versions(valid_from, valid_to);
         CREATE INDEX IF NOT EXISTS idx_memory_entities_memory ON memory_entities(memory_id);
         CREATE INDEX IF NOT EXISTS idx_memory_entities_entity ON memory_entities(entity_id);
         CREATE INDEX IF NOT EXISTS idx_knowledge_relations_source ON knowledge_relations(source_entity_id);
@@ -370,6 +700,9 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_memory_kernels_type ON memory_kernels(memory_type);
         CREATE INDEX IF NOT EXISTS idx_memory_kernels_topic ON memory_kernels(topic);
         CREATE INDEX IF NOT EXISTS idx_memory_kernels_importance ON memory_kernels(importance_hint);
+        CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp ON ner_extraction_log(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_ner_log_memory_id ON ner_extraction_log(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_entity_processing_key ON entity_processing_log(idempotent_key);
 
         -- Affective Core: Memory affective tagging
         CREATE TABLE IF NOT EXISTS memory_affective_tags (
@@ -413,7 +746,69 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_entity_affect_updated ON entity_affective_profiles(updated_at);
         CREATE INDEX IF NOT EXISTS idx_response_patterns_key ON response_patterns(pattern_key);
         CREATE INDEX IF NOT EXISTS idx_response_patterns_topic ON response_patterns(context_topic);
+
+        -- Analytics views (SQLite does not support true materialized views)
+        CREATE VIEW IF NOT EXISTS vw_top_entities AS
+        SELECT
+            e.id,
+            e.name,
+            e.type,
+            COALESCE(e.occurrence_count, 0) AS occurrence_count,
+            e.first_seen,
+            e.last_seen
+        FROM entities e
+        ORDER BY COALESCE(e.occurrence_count, 0) DESC, COALESCE(e.last_seen, 0) DESC;
+
+        CREATE VIEW IF NOT EXISTS vw_pattern_stats AS
+        SELECT
+            p.id,
+            p.name,
+            COALESCE(p.occurrences, 0) AS occurrence_count,
+            COALESCE(p.strength, 0.0) AS strength,
+            COALESCE(p.domains, '') AS domains,
+            0.0 AS positive_ratio
+        FROM nima_patterns p
+        ORDER BY COALESCE(p.occurrences, 0) DESC, COALESCE(p.last_seen, 0) DESC;
+
+        CREATE VIEW IF NOT EXISTS vw_entity_affect_summary AS
+        SELECT
+            e.name,
+            e.type,
+            COALESCE(eap.positive_ratio, 0.0) AS positive_ratio,
+            COALESCE(eap.total_interactions, 0) AS total_interactions,
+            eap.last_interaction
+        FROM entities e
+        LEFT JOIN entity_affective_profiles eap ON e.id = eap.entity_id
+        ORDER BY COALESCE(eap.total_interactions, 0) DESC, COALESCE(eap.last_interaction, 0) DESC;
+
+        CREATE VIEW IF NOT EXISTS vw_memory_extraction_summary AS
+        SELECT
+            mn.id,
+            COALESCE(mn.text, '') AS text,
+            mk.core_fact,
+            mk.memory_type,
+            mk.topic,
+            mk.importance_hint,
+            (
+                SELECT COUNT(*)
+                FROM memory_entities me
+                WHERE me.memory_id = mn.id
+            ) AS entity_count
+        FROM memory_nodes mn
+        LEFT JOIN memory_kernels mk ON mn.id = mk.memory_id
+        ORDER BY
+            CASE WHEN mk.importance_hint IS NULL THEN 1 ELSE 0 END,
+            mk.importance_hint DESC,
+            COALESCE(mn.timestamp, 0) DESC;
     """)
+
+    _migrate_memory_node_columns(conn)
+    _migrate_table_columns(conn, "entities", _ENTITY_COLUMN_MIGRATIONS)
+    _migrate_table_columns(conn, "edges", _EDGE_COLUMN_MIGRATIONS)
+    _migrate_table_columns(conn, "memory_entities", _MEMORY_ENTITY_COLUMN_MIGRATIONS)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memory_entities_enriched ON memory_entities(enriched_at)"
+    )
 
     # Vector table — created separately (sqlite-vec syntax)
     # memory_id corresponds to memory_nodes(id), enforced by application
@@ -421,6 +816,7 @@ def _create_schema(conn: Any) -> None:
         CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
         USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768])
     """)
+    _configure_entity_versioning(conn, has_json_changed_fields)
     conn.commit()
 
 
@@ -480,7 +876,11 @@ def unified_retrieve(
     for rank, (mid, _) in enumerate(fts_ranked):
         rrf_scores[mid] = rrf_scores.get(mid, 0) + 1.0 / (60 + rank + 1)
 
-    top_ids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)[:limit]  # type: ignore[arg-type]
+    top_ids = sorted(
+        rrf_scores,
+        key=lambda mid: rrf_scores.get(mid, 0.0) or 0.0,
+        reverse=True,
+    )[:limit]
 
     if not top_ids:
         return []
@@ -508,6 +908,690 @@ def unified_retrieve(
     ]
 
 
+def _normalize_graph_entity_type(entity_type: str) -> str:
+    normalized = (entity_type or "").strip()
+    type_map = {
+        "person": "person",
+        "Person": "person",
+        "people": "person",
+        "agent": "person",
+        "Agent": "person",
+        "topic": "topic",
+        "Topic": "topic",
+        "concept": "topic",
+        "Concept": "topic",
+        "project": "topic",
+        "Project": "topic",
+        "emotion": "emotion",
+        "Emotion": "emotion",
+        "feeling": "emotion",
+        "event": "event",
+        "Event": "event",
+    }
+    return type_map.get(normalized, normalized.lower())
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat()
+
+
+def _get_graph_conn(
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> Tuple[Any, bool]:
+    if conn is not None:
+        return conn, False
+    return get_unified_conn(db_path), True
+
+
+def _begin_graph_transaction(conn: Any) -> bool:
+    if getattr(conn, "in_transaction", False):
+        return False
+    conn.execute("BEGIN IMMEDIATE")
+    return True
+
+
+def _close_graph_conn(conn: Any, should_close: bool) -> None:
+    if should_close:
+        conn.close()
+
+
+def upsert_entity(
+    name: str,
+    entity_type: str,
+    extraction_method: str = "keyword",
+    attributes: Optional[Dict[str, Any]] = None,
+    idempotent_key: Optional[str] = None,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> Tuple[int, bool]:
+    name_lower = name.lower().strip()
+    normalized_type = _normalize_graph_entity_type(entity_type)
+    if not name_lower:
+        return -1, False
+
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+    started_transaction = False
+    attributes_json = json.dumps(attributes) if attributes else None
+
+    try:
+        started_transaction = _begin_graph_transaction(db_conn)
+
+        if idempotent_key:
+            existing = db_conn.execute(
+                "SELECT entity_id FROM entity_processing_log WHERE idempotent_key = ?",
+                (idempotent_key,),
+            ).fetchone()
+            if existing:
+                if started_transaction:
+                    db_conn.commit()
+                return int(existing[0]), False
+
+        existing = db_conn.execute(
+            """
+            SELECT id
+            FROM entities
+            WHERE LOWER(name) = ? AND LOWER(type) = ?
+            ORDER BY id
+            LIMIT 1
+            """,
+            (name_lower, normalized_type.lower()),
+        ).fetchone()
+
+        if existing:
+            entity_id = int(existing[0])
+            is_new = False
+            db_conn.execute(
+                """
+                UPDATE entities
+                SET name = ?,
+                    type = ?,
+                    last_seen = ?,
+                    occurrence_count = COALESCE(occurrence_count, mention_count, 0) + 1,
+                    mention_count = COALESCE(mention_count, occurrence_count, 0) + 1,
+                    attributes = COALESCE(?, attributes),
+                    attributes_json = COALESCE(?, attributes_json),
+                    extraction_method = COALESCE(?, extraction_method)
+                WHERE id = ?
+                """,
+                (
+                    name_lower,
+                    normalized_type,
+                    _now_ms(),
+                    attributes_json,
+                    attributes_json,
+                    extraction_method,
+                    entity_id,
+                ),
+            )
+        else:
+            cursor = db_conn.execute(
+                """
+                INSERT INTO entities (
+                    name,
+                    type,
+                    attributes,
+                    attributes_json,
+                    first_seen,
+                    last_seen,
+                    occurrence_count,
+                    mention_count,
+                    extraction_method
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)
+                """,
+                (
+                    name_lower,
+                    normalized_type,
+                    attributes_json,
+                    attributes_json,
+                    _now_ms(),
+                    _now_ms(),
+                    extraction_method,
+                ),
+            )
+            entity_id = int(cursor.lastrowid)
+            is_new = True
+
+        if idempotent_key:
+            db_conn.execute(
+                """
+                INSERT OR IGNORE INTO entity_processing_log (idempotent_key, entity_id, processed_at)
+                VALUES (?, ?, ?)
+                """,
+                (idempotent_key, entity_id, _now_iso()),
+            )
+
+        if started_transaction:
+            db_conn.commit()
+        return entity_id, is_new
+    except Exception:
+        if started_transaction and getattr(db_conn, "in_transaction", False):
+            db_conn.rollback()
+        raise
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def upsert_edge(
+    source_id: int,
+    target_id: int,
+    relationship: str,
+    fact: Optional[str] = None,
+    directed: bool = False,
+    ner_source: Any = False,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> bool:
+    if source_id <= 0 or target_id <= 0:
+        return False
+
+    relation = relationship.strip()
+    if not relation:
+        return False
+
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+    started_transaction = False
+    ner_source_value = (
+        ner_source.strip() if isinstance(ner_source, str) else (1 if ner_source else 0)
+    )
+
+    try:
+        started_transaction = _begin_graph_transaction(db_conn)
+        existing = db_conn.execute(
+            """
+            SELECT id
+            FROM edges
+            WHERE source_id = ? AND target_id = ? AND relationship = ?
+            ORDER BY id
+            LIMIT 1
+            """,
+            (source_id, target_id, relation),
+        ).fetchone()
+
+        if existing:
+            if isinstance(ner_source_value, str):
+                db_conn.execute(
+                    """
+                    UPDATE edges
+                    SET weight = COALESCE(weight, 0.0) + 1.0,
+                        fact = COALESCE(?, fact),
+                        directed = MAX(COALESCE(directed, 0), ?),
+                        ner_source = ?,
+                        timestamp = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        fact or None,
+                        1 if directed else 0,
+                        ner_source_value,
+                        _now_iso(),
+                        int(existing[0]),
+                    ),
+                )
+            else:
+                db_conn.execute(
+                    """
+                    UPDATE edges
+                    SET weight = COALESCE(weight, 0.0) + 1.0,
+                        fact = COALESCE(?, fact),
+                        directed = MAX(COALESCE(directed, 0), ?),
+                        ner_source = MAX(COALESCE(ner_source, 0), ?),
+                        timestamp = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        fact or None,
+                        1 if directed else 0,
+                        ner_source_value,
+                        _now_iso(),
+                        int(existing[0]),
+                    ),
+                )
+        else:
+            db_conn.execute(
+                """
+                INSERT INTO edges (
+                    source_id,
+                    target_id,
+                    relationship,
+                    weight,
+                    fact,
+                    directed,
+                    ner_source,
+                    timestamp
+                )
+                VALUES (?, ?, ?, 1.0, ?, ?, ?, ?)
+                """,
+                (
+                    source_id,
+                    target_id,
+                    relation,
+                    fact or None,
+                    1 if directed else 0,
+                    ner_source_value,
+                    _now_iso(),
+                ),
+            )
+
+        if started_transaction:
+            db_conn.commit()
+        return True
+    except Exception:
+        if started_transaction and getattr(db_conn, "in_transaction", False):
+            db_conn.rollback()
+        raise
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def link_memory_to_entity(
+    memory_id: int,
+    entity_id: int,
+    role: str,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> bool:
+    if entity_id <= 0:
+        return False
+
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+    started_transaction = False
+
+    try:
+        started_transaction = _begin_graph_transaction(db_conn)
+        db_conn.execute(
+            """
+            INSERT INTO memory_nodes (id, timestamp, layer, text, who, created_at)
+            SELECT ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM memory_nodes WHERE id = ?
+            )
+            """,
+            (
+                memory_id,
+                _now_ms(),
+                "graph",
+                "",
+                "graph_repository",
+                _now_ms(),
+                memory_id,
+            ),
+        )
+        existing = db_conn.execute(
+            """
+            SELECT rowid, role, extracted_at
+            FROM memory_entities
+            WHERE memory_id = ? AND entity_id = ?
+            ORDER BY rowid
+            LIMIT 1
+            """,
+            (memory_id, entity_id),
+        ).fetchone()
+
+        if existing:
+            db_conn.execute(
+                """
+                UPDATE memory_entities
+                SET role = COALESCE(role, ?),
+                    extracted_at = COALESCE(extracted_at, ?)
+                WHERE rowid = ?
+                """,
+                (role.lower(), _now_ms(), int(existing[0])),
+            )
+        else:
+            db_conn.execute(
+                """
+                INSERT INTO memory_entities (
+                    memory_id,
+                    entity_id,
+                    role,
+                    enriched_at,
+                    extracted_at
+                )
+                VALUES (?, ?, ?, NULL, ?)
+                """,
+                (memory_id, entity_id, role.lower(), _now_ms()),
+            )
+        if started_transaction:
+            db_conn.commit()
+        return True
+    except Exception:
+        if started_transaction and getattr(db_conn, "in_transaction", False):
+            db_conn.rollback()
+        raise
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def mark_enriched(
+    memory_id: int,
+    entity_id: int,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> bool:
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+    started_transaction = False
+
+    try:
+        started_transaction = _begin_graph_transaction(db_conn)
+        cursor = db_conn.execute(
+            """
+            UPDATE memory_entities
+            SET enriched_at = ?
+            WHERE memory_id = ? AND entity_id = ? AND enriched_at IS NULL
+            """,
+            (_now_iso(), memory_id, entity_id),
+        )
+        if started_transaction:
+            db_conn.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        if started_transaction and getattr(db_conn, "in_transaction", False):
+            db_conn.rollback()
+        raise
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def log_extraction(
+    memory_id: int,
+    text_hash: str,
+    entities_found: int,
+    relations_found: int,
+    model_used: str,
+    latency_ms: int,
+    status: str = "success",
+    error: Optional[str] = None,
+    entities_added: int = 0,
+    relations_added: int = 0,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> None:
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+    started_transaction = False
+
+    try:
+        started_transaction = _begin_graph_transaction(db_conn)
+        now_ms = _now_ms()
+        db_conn.execute(
+            """
+            INSERT INTO ner_extraction_log (
+                memory_id,
+                text_hash,
+                entities_found,
+                relations_found,
+                model_used,
+                latency_ms,
+                timestamp,
+                attempted_at,
+                status,
+                error,
+                entities_added,
+                relations_added
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                memory_id,
+                text_hash,
+                entities_found,
+                relations_found,
+                model_used,
+                latency_ms,
+                now_ms,
+                now_ms,
+                status,
+                error,
+                entities_added,
+                relations_added,
+            ),
+        )
+        if started_transaction:
+            db_conn.commit()
+    except Exception:
+        if started_transaction and getattr(db_conn, "in_transaction", False):
+            db_conn.rollback()
+        raise
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def clear_graph(
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> None:
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+    started_transaction = False
+
+    try:
+        started_transaction = _begin_graph_transaction(db_conn)
+        db_conn.execute("DELETE FROM entity_processing_log")
+        db_conn.execute("DELETE FROM edges")
+        db_conn.execute("DELETE FROM memory_entities")
+        db_conn.execute("DELETE FROM ner_extraction_log")
+        db_conn.execute("DELETE FROM entities")
+        if started_transaction:
+            db_conn.commit()
+    except Exception:
+        if started_transaction and getattr(db_conn, "in_transaction", False):
+            db_conn.rollback()
+        raise
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def get_graph_entity(
+    name: str,
+    entity_type: Optional[str] = None,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> Optional[Dict[str, Any]]:
+    name_lower = name.lower().strip()
+    if not name_lower:
+        return None
+
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+
+    try:
+        if entity_type:
+            row = db_conn.execute(
+                """
+                SELECT
+                    id,
+                    name,
+                    type,
+                    COALESCE(mention_count, occurrence_count, 0) AS mention_count,
+                    first_seen,
+                    last_seen,
+                    COALESCE(attributes_json, attributes) AS attributes_json,
+                    extraction_method,
+                    attributes,
+                    occurrence_count,
+                    workspace_path
+                FROM entities
+                WHERE LOWER(name) = ? AND LOWER(type) = ?
+                ORDER BY id
+                LIMIT 1
+                """,
+                (name_lower, _normalize_graph_entity_type(entity_type).lower()),
+            ).fetchone()
+        else:
+            row = db_conn.execute(
+                """
+                SELECT
+                    id,
+                    name,
+                    type,
+                    COALESCE(mention_count, occurrence_count, 0) AS mention_count,
+                    first_seen,
+                    last_seen,
+                    COALESCE(attributes_json, attributes) AS attributes_json,
+                    extraction_method,
+                    attributes,
+                    occurrence_count,
+                    workspace_path
+                FROM entities
+                WHERE LOWER(name) = ?
+                ORDER BY id
+                LIMIT 1
+                """,
+                (name_lower,),
+            ).fetchone()
+
+        if not row:
+            return None
+
+        return {
+            "id": row[0],
+            "name": row[1],
+            "type": row[2],
+            "mention_count": row[3],
+            "first_seen": row[4],
+            "last_seen": row[5],
+            "attributes_json": row[6],
+            "extraction_method": row[7],
+            "attributes": row[8],
+            "occurrence_count": row[9],
+            "workspace_path": row[10],
+        }
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def get_connected_entities(
+    entity_name: str,
+    limit: int = 15,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> List[Dict[str, Any]]:
+    entity = get_graph_entity(entity_name, conn=conn, db_path=db_path)
+    if not entity:
+        return []
+
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+
+    try:
+        rows = db_conn.execute(
+            """
+            SELECT
+                e.id,
+                e.name,
+                e.type,
+                COALESCE(e.mention_count, e.occurrence_count, 0) AS mention_count,
+                e.first_seen,
+                e.last_seen,
+                COALESCE(e.attributes_json, e.attributes) AS attributes_json,
+                e.extraction_method,
+                e.attributes,
+                e.occurrence_count,
+                e.workspace_path,
+                ed.relationship,
+                ed.weight,
+                ed.fact,
+                ed.directed,
+                ed.ner_source,
+                ed.timestamp
+            FROM edges ed
+            JOIN entities e ON (
+                (ed.source_id = e.id AND ed.target_id = ?)
+                OR (ed.target_id = e.id AND ed.source_id = ?)
+            )
+            WHERE ed.source_id = ? OR ed.target_id = ?
+            ORDER BY ed.weight DESC, ed.timestamp DESC
+            LIMIT ?
+            """,
+            (entity["id"], entity["id"], entity["id"], entity["id"], limit),
+        ).fetchall()
+        return [
+            {
+                "id": row[0],
+                "name": row[1],
+                "type": row[2],
+                "mention_count": row[3],
+                "first_seen": row[4],
+                "last_seen": row[5],
+                "attributes_json": row[6],
+                "extraction_method": row[7],
+                "attributes": row[8],
+                "occurrence_count": row[9],
+                "workspace_path": row[10],
+                "relationship": row[11],
+                "weight": row[12],
+                "fact": row[13],
+                "directed": row[14],
+                "ner_source": row[15],
+                "timestamp": row[16],
+            }
+            for row in rows
+        ]
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def get_unenriched_memory_entities(
+    limit: int = 50,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> List[Tuple[int, int]]:
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+
+    try:
+        rows = db_conn.execute(
+            """
+            SELECT DISTINCT memory_id, entity_id
+            FROM memory_entities
+            WHERE enriched_at IS NULL
+            ORDER BY memory_id
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [(int(row[0]), int(row[1])) for row in rows]
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def get_graph_stats(
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> Dict[str, int]:
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+
+    try:
+        entities = db_conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+        edges = db_conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+        memories = db_conn.execute(
+            "SELECT COUNT(DISTINCT memory_id) FROM memory_entities"
+        ).fetchone()[0]
+        return {
+            "entities": int(entities),
+            "edges": int(edges),
+            "memories_linked": int(memories),
+        }
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
+def get_memory_text(
+    memory_id: int,
+    conn: Any | None = None,
+    db_path: str | Path | None = None,
+) -> Optional[str]:
+    db_conn, should_close = _get_graph_conn(conn, db_path)
+
+    try:
+        row = db_conn.execute(
+            "SELECT text FROM memory_nodes WHERE id = ?",
+            (memory_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return str(row[0]) if row[0] is not None else None
+    finally:
+        _close_graph_conn(db_conn, should_close)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # NIMA 2.0: GraphQLite Integration — Native Graph Queries
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -531,7 +1615,7 @@ class UnifiedGraph:
         if HAS_GRAPHQLITE and Graph is not None:
             try:
                 self._graph = Graph(str(self._db_path))
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 self._graph = None
 
         # Always maintain SQL fallback connection
@@ -549,7 +1633,7 @@ class UnifiedGraph:
         if self._graph is not None:
             try:
                 return self._graph.query(cypher, parameters or {})
-            except Exception:
+            except (TypeError, ValueError, RuntimeError):
                 pass  # Fall through to SQL-based traversal
         return self._cypher_to_sql(cypher, parameters)
 
@@ -567,7 +1651,7 @@ class UnifiedGraph:
             try:
                 self._graph.upsert_node(node_id, properties, label=label)
                 return True
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 return False
 
         # SQL fallback: ensure node exists in memory_nodes
@@ -601,7 +1685,7 @@ class UnifiedGraph:
                     source_id, target_id, properties, rel_type=rel_type
                 )
                 return True
-            except Exception:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 return False
 
         # SQL fallback: insert into memory_edges
@@ -623,7 +1707,7 @@ class UnifiedGraph:
         if self._graph is not None:
             try:
                 return self._graph.pagerank(iterations=iterations, damping=damping)
-            except Exception:
+            except (RuntimeError, TypeError, ValueError):
                 pass
         return self._sql_pagerank(iterations, damping)
 
@@ -636,7 +1720,7 @@ class UnifiedGraph:
         if self._graph is not None:
             try:
                 return self._graph.louvain()
-            except Exception:
+            except (RuntimeError, TypeError, ValueError):
                 pass
         return self._sql_louvain()
 
@@ -649,7 +1733,7 @@ class UnifiedGraph:
         if self._graph is not None:
             try:
                 return self._graph.dijkstra(source, target)
-            except Exception:
+            except (RuntimeError, TypeError, ValueError):
                 pass
         return self._sql_dijkstra(source, target)
 
@@ -658,7 +1742,7 @@ class UnifiedGraph:
         if self._graph is not None:
             try:
                 self._graph.close()
-            except Exception:
+            except (OSError, RuntimeError, TypeError, ValueError):
                 pass
         if self._conn is not None:
             try:
@@ -1030,6 +2114,142 @@ def get_entity_relationships(
     ]
 
 
+def _serialize_entity_version_row(row: Any) -> Dict[str, Any]:
+    return {
+        "entity_id": row[0],
+        "name": row[1],
+        "type": row[2],
+        "workspace_path": row[3],
+        "version_number": row[4],
+        "attributes": _load_json_object(row[5]),
+        "changed_fields": _load_json_array(row[6]),
+        "changed_by": row[7],
+        "change_reason": row[8],
+        "valid_from": row[9],
+        "valid_to": row[10],
+        "is_current": row[10] is None,
+    }
+
+
+def _get_entity_version_row(
+    conn: Any, entity_id: int, version_number: int
+) -> Optional[Dict[str, Any]]:
+    if not _table_exists(conn, "entity_versions"):
+        return None
+
+    row = conn.execute(
+        """SELECT e.id, e.name, e.type, e.workspace_path,
+                  ev.version_number, ev.attributes, ev.changed_fields,
+                  ev.changed_by, ev.change_reason, ev.valid_from, ev.valid_to
+           FROM entity_versions ev
+           JOIN entities e ON e.id = ev.entity_id
+           WHERE ev.entity_id = ? AND ev.version_number = ?""",
+        (entity_id, version_number),
+    ).fetchone()
+    if not row:
+        return None
+    return _serialize_entity_version_row(row)
+
+
+def _diff_entity_attributes(
+    attributes_a: Dict[str, Any], attributes_b: Dict[str, Any]
+) -> Dict[str, Any]:
+    added_fields = sorted(key for key in attributes_b if key not in attributes_a)
+    removed_fields = sorted(key for key in attributes_a if key not in attributes_b)
+    modified_fields = sorted(
+        key
+        for key in set(attributes_a) & set(attributes_b)
+        if attributes_a[key] != attributes_b[key]
+    )
+    changed_fields = sorted(added_fields + removed_fields + modified_fields)
+
+    return {
+        "added_fields": added_fields,
+        "removed_fields": removed_fields,
+        "modified_fields": modified_fields,
+        "changed_fields": changed_fields,
+        "differences": {
+            key: {"from": attributes_a.get(key), "to": attributes_b.get(key)}
+            for key in changed_fields
+        },
+    }
+
+
+def get_entity_version_history(
+    conn: Any,
+    entity_id: int,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    if limit <= 0 or not _table_exists(conn, "entity_versions"):
+        return []
+
+    rows = conn.execute(
+        """SELECT e.id, e.name, e.type, e.workspace_path,
+                  ev.version_number, ev.attributes, ev.changed_fields,
+                  ev.changed_by, ev.change_reason, ev.valid_from, ev.valid_to
+           FROM entity_versions ev
+           JOIN entities e ON e.id = ev.entity_id
+           WHERE ev.entity_id = ?
+           ORDER BY ev.version_number DESC
+           LIMIT ?""",
+        (entity_id, limit),
+    ).fetchall()
+
+    return [_serialize_entity_version_row(row) for row in rows]
+
+
+def get_entity_at_point_in_time(
+    conn: Any,
+    entity_id: int,
+    timestamp: int,
+) -> Optional[Dict[str, Any]]:
+    if timestamp < 0 or not _table_exists(conn, "entity_versions"):
+        return None
+
+    row = conn.execute(
+        """SELECT e.id, e.name, e.type, e.workspace_path,
+                  ev.version_number, ev.attributes, ev.changed_fields,
+                  ev.changed_by, ev.change_reason, ev.valid_from, ev.valid_to
+           FROM entity_versions ev
+           JOIN entities e ON e.id = ev.entity_id
+           WHERE ev.entity_id = ?
+             AND ev.valid_from <= ?
+             AND (ev.valid_to IS NULL OR ev.valid_to > ?)
+           ORDER BY ev.version_number DESC
+           LIMIT 1""",
+        (entity_id, timestamp, timestamp),
+    ).fetchone()
+
+    if not row:
+        return None
+    return _serialize_entity_version_row(row)
+
+
+def compare_entity_versions(
+    conn: Any,
+    entity_id: int,
+    version_a: int,
+    version_b: int,
+) -> Dict[str, Any]:
+    record_a = _get_entity_version_row(conn, entity_id, version_a)
+    record_b = _get_entity_version_row(conn, entity_id, version_b)
+
+    if not record_a or not record_b:
+        raise ValueError(
+            f"Unable to compare entity {entity_id} versions {version_a} and {version_b}"
+        )
+
+    diff = _diff_entity_attributes(record_a["attributes"], record_b["attributes"])
+    return {
+        "entity_id": entity_id,
+        "name": record_a["name"],
+        "type": record_a["type"],
+        "version_a": record_a,
+        "version_b": record_b,
+        **diff,
+    }
+
+
 def store_knowledge_extraction(
     conn: Any,
     memory_id: int,
@@ -1070,66 +2290,75 @@ def store_knowledge_extraction(
         ),
     )
 
+    entity_ids: Dict[str, int] = {}
+
     # Store entities and create junctions
     for entity in entities:
-        # Check if entity exists
-        cursor = conn.execute(
-            "SELECT id FROM entities WHERE name = ? AND type = ?",
-            (entity["name"], entity["type"]),
-        )
-        existing = cursor.fetchone()
+        entity_name = str(entity.get("name", "")).strip()
+        if not entity_name:
+            continue
 
+        entity_type = str(entity.get("type", "Entity")).strip() or "Entity"
+        entity_attributes = _normalize_entity_attribute_map(entity.get("attributes"))
+
+        existing = get_graph_entity(
+            entity_name,
+            entity_type,
+            conn=conn,
+        )
+
+        merged_attributes = entity_attributes
         if existing:
-            entity_id = existing[0]
-            # Update occurrence count and last_seen
+            merged_attributes = _load_json_object(
+                _merge_entity_attributes(
+                    existing.get("attributes") or existing.get("attributes_json"),
+                    entity_attributes,
+                )
+            )
+
+        entity_id, _ = upsert_entity(
+            name=entity_name,
+            entity_type=entity_type,
+            extraction_method=str(kernel.get("extraction_method") or "llm"),
+            attributes=merged_attributes,
+            conn=conn,
+        )
+
+        if entity.get("workspace_path"):
             conn.execute(
                 """UPDATE entities
-                   SET occurrence_count = occurrence_count + 1,
-                       last_seen = ?,
-                       workspace_path = COALESCE(?, workspace_path)
+                   SET workspace_path = COALESCE(?, workspace_path)
                    WHERE id = ?""",
-                (now, entity.get("workspace_path"), entity_id),
+                (entity.get("workspace_path"), entity_id),
             )
-        else:
-            # Insert new entity
-            cursor = conn.execute(
-                """INSERT INTO entities (name, type, attributes, first_seen, last_seen, workspace_path)
-                   VALUES (?,?,?,?,?,?)""",
-                (
-                    entity["name"],
-                    entity["type"],
-                    json.dumps(entity.get("attributes", {})),
-                    now,
-                    now,
-                    entity.get("workspace_path"),
-                ),
-            )
-            entity_id = cursor.lastrowid
 
-        # Create memory-entity junction
-        conn.execute(
-            """INSERT OR REPLACE INTO memory_entities
-               (memory_id, entity_id, extracted_at)
-               VALUES (?,?,?)""",
-            (memory_id, entity_id, now),
+        link_memory_to_entity(
+            memory_id=memory_id,
+            entity_id=entity_id,
+            role=entity_type.lower(),
+            conn=conn,
         )
+        entity_ids[entity_name.lower()] = int(entity_id)
 
     # Store relations
     for rel in relations:
-        # Resolve entity IDs
-        source_row = conn.execute(
-            "SELECT id FROM entities WHERE name = ?",
-            (rel["source"],),
-        ).fetchone()
-        target_row = conn.execute(
-            "SELECT id FROM entities WHERE name = ?",
-            (rel["target"],),
-        ).fetchone()
+        source_name = str(rel.get("source", "")).strip()
+        target_name = str(rel.get("target", "")).strip()
 
-        if source_row and target_row:
-            source_id = source_row[0]
-            target_id = target_row[0]
+        source_id = entity_ids.get(source_name.lower())
+        target_id = entity_ids.get(target_name.lower())
 
+        if source_id is None and source_name:
+            source_entity = get_graph_entity(source_name, conn=conn)
+            if source_entity:
+                source_id = int(source_entity["id"])
+
+        if target_id is None and target_name:
+            target_entity = get_graph_entity(target_name, conn=conn)
+            if target_entity:
+                target_id = int(target_entity["id"])
+
+        if source_id is not None and target_id is not None:
             # Check if relation exists
             existing = conn.execute(
                 """SELECT id, occurrence_count FROM knowledge_relations
@@ -1161,6 +2390,43 @@ def store_knowledge_extraction(
                         now,
                     ),
                 )
+
+
+def log_ner_extraction(
+    conn: Any,
+    memory_id: int,
+    text_hash: str,
+    entities_found: int,
+    relations_found: int,
+    model_used: str,
+    latency_ms: int,
+    status: str,
+    error: Optional[str] = None,
+    entities_added: int = 0,
+    relations_added: int = 0,
+) -> None:
+    now = int(datetime.now().timestamp() * 1000)
+
+    conn.execute(
+        """INSERT INTO ner_extraction_log
+           (memory_id, text_hash, entities_found, relations_found, model_used,
+            latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            memory_id,
+            text_hash,
+            entities_found,
+            relations_found,
+            model_used,
+            latency_ms,
+            now,
+            now,
+            status,
+            error,
+            entities_added,
+            relations_added,
+        ),
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1473,3 +2739,90 @@ def get_optimal_response_pattern(
                 }
 
     return best
+
+
+def get_memories_by_response_pattern(
+    conn: Any,
+    user_affect_sig: str,
+    limit: int = 10,
+) -> List[int]:
+    pattern_rows = conn.execute(
+        """SELECT response_affect_sig, context_topic, occurrence_count,
+                  positive_count, total_engagement
+           FROM response_patterns
+           WHERE user_affect_sig = ?
+           ORDER BY occurrence_count DESC, total_engagement DESC, last_seen DESC
+           LIMIT ?""",
+        (user_affect_sig, max(limit * 3, 10)),
+    ).fetchall()
+
+    if not pattern_rows:
+        return []
+
+    scored: Dict[int, Dict[str, float]] = {}
+    candidate_limit = max(limit, 5)
+
+    for response_sig, context_topic, count, positive, total_engagement in pattern_rows:
+        if not response_sig or count <= 0:
+            continue
+
+        dominant_affect, _, intensity_text = response_sig.partition("-")
+        if not dominant_affect:
+            continue
+
+        try:
+            target_intensity = float(intensity_text or 0.0)
+        except ValueError:
+            target_intensity = 0.0
+
+        success_rate = positive / count
+        avg_engagement = total_engagement / count
+        pattern_score = success_rate * 0.6 + avg_engagement * 0.4
+
+        memory_rows = conn.execute(
+            """SELECT mn.id,
+                      mn.timestamp,
+                      ABS(mat.intensity - ?) AS intensity_delta,
+                      CASE
+                          WHEN ? != '' AND LOWER(COALESCE(mk.topic, '')) = LOWER(?)
+                          THEN 1
+                          ELSE 0
+                      END AS topic_match
+               FROM memory_nodes mn
+               JOIN memory_affective_tags mat ON mat.memory_id = mn.id
+               LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
+               WHERE mn.is_ghost = 0
+                 AND (mn.layer = 'output' OR mn.who = 'self')
+                 AND mat.dominant_affect = ?
+               ORDER BY topic_match DESC, intensity_delta ASC, mn.timestamp DESC
+               LIMIT ?""",
+            (
+                target_intensity,
+                context_topic or "",
+                context_topic or "",
+                dominant_affect,
+                candidate_limit,
+            ),
+        ).fetchall()
+
+        for rank, (memory_id, timestamp, intensity_delta, topic_match) in enumerate(
+            memory_rows
+        ):
+            intensity_bonus = max(0.0, 1.0 - float(intensity_delta)) * 0.2
+            topic_bonus = 0.2 if topic_match else 0.0
+            rank_bonus = 0.05 / (rank + 1)
+            score = pattern_score + intensity_bonus + topic_bonus + rank_bonus
+
+            existing = scored.get(memory_id)
+            if existing is None or score > existing["score"]:
+                scored[memory_id] = {
+                    "score": score,
+                    "timestamp": float(timestamp or 0),
+                }
+
+    ranked = sorted(
+        scored.items(),
+        key=lambda item: (item[1]["score"], item[1]["timestamp"]),
+        reverse=True,
+    )
+    return [memory_id for memory_id, _ in ranked[:limit]]

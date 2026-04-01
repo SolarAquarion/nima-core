@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -219,7 +220,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
                 from nima_core.cognition.profile_manager import ProfileManager
 
                 profile_summary = ProfileManager().get_summary(req.userId, max_facts=5)
-            except Exception:
+            except (ImportError, LookupError, RuntimeError, ValueError):
                 pass
 
         return RetrieveResponse(
@@ -276,7 +277,7 @@ async def memorize(req: MemorizeRequest) -> MemorizeResponse:
             elapsed_ms=round(elapsed, 2),
         )
 
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
         logger.error("memorize: error: %s", exc, exc_info=True)
         elapsed = (time.monotonic() - t0) * 1000
         return MemorizeResponse(
@@ -313,7 +314,7 @@ async def get_profile(user_id: str) -> ProfileResponse:
             version=profile.version,
             updated_at=profile.updated_at,
         )
-    except Exception as exc:
+    except (ImportError, AttributeError, KeyError, RuntimeError, ValueError) as exc:
         logger.warning("profile: ProfileManager failed: %s", exc)
 
     # Legacy fallback: raw profiles.sqlite query
@@ -323,7 +324,7 @@ async def get_profile(user_id: str) -> ProfileResponse:
             profile_data = _load_profile_from_db(str(profiles_db), user_id)
             if profile_data:
                 return ProfileResponse(**profile_data)
-        except Exception as exc:
+        except (OSError, sqlite3.Error, ValueError, json.JSONDecodeError) as exc:
             logger.warning("profile: DB read failed: %s", exc)
 
     return ProfileResponse(
@@ -404,14 +405,14 @@ async def retrieve_affective(
             count=len(memories),
             target_affect=dominant,
         )
-    except Exception as exc:
+    except (ImportError, RuntimeError, TypeError, ValueError) as exc:
         logger.error("retrieve_affective: %s", exc, exc_info=True)
         return AffectiveRetrieveResponse(memories=[], count=0, target_affect="error")
     finally:
         if conn:
             try:
                 conn.close()
-            except Exception:
+            except (AttributeError, OSError, sqlite3.Error):
                 pass
 
 
@@ -451,7 +452,7 @@ async def get_entity_affect(entity_id: int) -> EntityAffectResponse:
             total_interactions=profile["total_interactions"],
             positive_ratio=profile["positive_ratio"],
         )
-    except Exception as exc:
+    except (ImportError, KeyError, RuntimeError, TypeError, ValueError) as exc:
         logger.error("get_entity_affect: %s", exc)
         return EntityAffectResponse(
             entity_id=entity_id,
@@ -497,7 +498,7 @@ async def record_response_pattern(req: RecordPatternRequest) -> RecordPatternRes
         )
 
         return RecordPatternResponse(ok=True, pattern_key=pattern_key)
-    except Exception as exc:
+    except (ImportError, KeyError, RuntimeError, TypeError, ValueError) as exc:
         logger.error("record_response_pattern: %s", exc)
         return RecordPatternResponse(ok=False, pattern_key="error")
 
@@ -540,7 +541,7 @@ async def get_optimal_response(req: OptimalResponseRequest) -> OptimalResponseRe
             success_rate=pattern["success_rate"],
             occurrence_count=pattern["occurrence_count"],
         )
-    except Exception as exc:
+    except (ImportError, KeyError, RuntimeError, TypeError, ValueError) as exc:
         logger.error("get_optimal_response: %s", exc)
         return OptimalResponseResponse(
             suggested_affect_sig=None,
@@ -583,7 +584,7 @@ async def receive_affect_broadcast(
         )
 
         return AffectBroadcastResponse(ok=True)
-    except Exception as exc:
+    except (ImportError, RuntimeError, TypeError, ValueError) as exc:
         logger.error("receive_affect_broadcast: %s", exc)
         return AffectBroadcastResponse(ok=False)
 
@@ -595,7 +596,7 @@ async def get_network_emotional_state() -> Dict[str, Any]:
         if hasattr(app.state, "federation_affect"):
             return app.state.federation_affect.get_network_emotional_summary()
         return {"error": "Federation affect not initialized"}
-    except Exception as exc:
+    except (KeyError, RuntimeError, ValueError) as exc:
         logger.error("get_network_emotional_state: %s", exc)
         return {"error": str(exc)}
 
@@ -674,7 +675,7 @@ def _filter_by_tool_name(
             if rid is not None and int(rid) in matched_ids:
                 filtered.append(r)
         return filtered
-    except Exception as exc:
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
         logger.debug("_filter_by_tool_name: %s", exc)
         return results  # Degrade gracefully
 
@@ -804,7 +805,7 @@ async def _store_turn(req: MemorizeRequest) -> bool:
         # Affective Core: Tag memories with detected emotion
         try:
             _tag_memories_with_affect(input_id, output_id, input_text, output_text)
-        except Exception as exc:
+        except (RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
             logger.debug("_store_turn: affect tagging failed (non-fatal): %s", exc)
 
         return True
@@ -848,7 +849,7 @@ def _maybe_store_tool_calls(
                     tc.timestamp or ts,
                 ),
             )
-        except Exception as exc:
+        except (sqlite3.Error, TypeError, ValueError) as exc:
             logger.debug("_maybe_store_tool_calls: %s", exc)
 
 
@@ -897,7 +898,7 @@ async def _store_with_boundary(req: "MemorizeRequest") -> bool:
                 return await _store_turn(flushed_req)
         return False  # Not yet time to store; buffered
 
-    except Exception as exc:
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
         logger.warning(
             "_store_with_boundary: error, falling back to direct store: %s", exc
         )
@@ -956,7 +957,7 @@ def _rerank_results(
 
         return ordered
 
-    except Exception as exc:
+    except (ImportError, LookupError, RuntimeError, TypeError, ValueError) as exc:
         logger.warning("[retrieve] reranking failed, falling back to RRF: %s", exc)
         return results[:top_k]
 
@@ -975,7 +976,7 @@ async def _update_profile(
         updated = await pm.maybe_update(msgs, user_id=user_id, memory_ids=memory_ids)
         if updated:
             logger.debug("_update_profile: profile updated for user=%s", user_id)
-    except Exception as exc:
+    except (ImportError, KeyError, RuntimeError, TypeError, ValueError) as exc:
         logger.debug("_update_profile: non-fatal error: %s", exc)
 
 
@@ -999,7 +1000,7 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
             edges,
             cell.extraction_method,
         )
-    except Exception as exc:
+    except (ImportError, RuntimeError, TypeError, ValueError) as exc:
         logger.debug("_extract_and_persist: non-fatal error: %s", exc)
 
 
@@ -1029,13 +1030,13 @@ def _tag_memories_with_affect(
         logger.debug(
             "_tag_memories_with_affect: input=%d output=%d", input_id, output_id
         )
-    except Exception as exc:
+    except (ImportError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
         logger.debug("_tag_memories_with_affect: non-fatal error: %s", exc)
     finally:
         if conn:
             try:
                 conn.close()
-            except Exception:
+            except (OSError, sqlite3.Error, AttributeError):
                 pass
 
 

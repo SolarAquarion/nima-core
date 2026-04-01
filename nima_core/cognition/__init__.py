@@ -86,9 +86,7 @@ from .archetypes import (
     baseline_from_description,
 )
 
-# Knowledge Miner (NER Extractor) - maintains backwards compatibility
-# Old import: from nima_core.cognition.ner_extractor import KnowledgeMiner
-# New location: nima_core.cognition.knowledge_miner
+# Knowledge Miner (NER Extractor)
 from .knowledge_miner import (
     KnowledgeMiner,
     KnowledgeEntity,

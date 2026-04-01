@@ -10,7 +10,7 @@ Separates batch rebuild workflow from online enrichment to prevent:
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from nima_core.storage.graph_repository import GraphRepository
 
@@ -26,7 +26,9 @@ class BatchGraphRebuilder:
     def rebuild_from_memories(
         self,
         memories: List[Dict[str, Any]],
-        extraction_callback: Optional[callable] = None,
+        extraction_callback: Optional[
+            Callable[[str, str], Optional[Dict[str, Any]]]
+        ] = None,
     ) -> Dict[str, int]:
         """Full rebuild: clear graph and reconstruct from scratch.
 
@@ -48,87 +50,98 @@ class BatchGraphRebuilder:
             "links_created": 0,
         }
 
-        # Clear existing graph (destructive operation)
-        self.repo.clear_graph()
-        logger.info("Cleared existing graph for rebuild")
+        with self.repo.get_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.repo.clear_graph(conn=conn)
+                logger.info("Cleared existing graph for rebuild")
 
-        # Track which entities we've seen per memory for deduplication
-        seen_in_memory: set = set()
+                seen_in_memory: set = set()
 
-        for memory_id, mem in enumerate(memories):
-            content = (
-                mem.get("what", "") or mem.get("raw_text", "") or mem.get("context", "")
-            )
-            source = str(mem.get("who", "unknown"))
-            emotions = mem.get("emotions", [])
-
-            if not content:
-                continue
-
-            stats["memories_processed"] += 1
-            seen_in_memory.clear()
-
-            # Extract entities using heuristics
-            extracted = self._extract_entities_heuristic(content, source)
-
-            # Add emotions from memory metadata
-            for emotion in emotions:
-                if isinstance(emotion, str):
-                    extracted["emotion"].add(emotion.lower())
-
-            # Create entities and links
-            memory_entity_ids: List[int] = []
-
-            for entity_type, names in extracted.items():
-                for name in names:
-                    # Create idempotent key: (memory_id, entity_name, type, source)
-                    idempotent_key = f"rebuild:{memory_id}:{name.lower()}:{entity_type}"
-
-                    entity_id, _ = self.repo.upsert_entity(
-                        name=name,
-                        entity_type=entity_type,
-                        extraction_method="keyword",
-                        idempotent_key=idempotent_key,
+                for fallback_memory_id, mem in enumerate(memories):
+                    memory_id = self._resolve_memory_id(mem, fallback_memory_id)
+                    content = (
+                        mem.get("what", "")
+                        or mem.get("raw_text", "")
+                        or mem.get("context", "")
                     )
+                    source = str(mem.get("who", "unknown"))
+                    emotions = mem.get("emotions", [])
 
-                    if entity_id > 0 and entity_id not in seen_in_memory:
-                        seen_in_memory.add(entity_id)
-                        memory_entity_ids.append(entity_id)
-                        stats["entities_created"] += 1
+                    if not content:
+                        continue
 
-                        # Link memory to entity
-                        if self.repo.link_memory_to_entity(
-                            memory_id=memory_id,
-                            entity_id=entity_id,
-                            role=entity_type,
-                        ):
-                            stats["links_created"] += 1
+                    stats["memories_processed"] += 1
+                    seen_in_memory.clear()
 
-            # Create co-occurrence edges
-            for i, first_id in enumerate(memory_entity_ids):
-                for second_id in memory_entity_ids[i + 1 :]:
-                    if self.repo.upsert_edge(
-                        source_id=first_id,
-                        target_id=second_id,
-                        relationship="co_occurrence",
-                    ):
-                        stats["edges_created"] += 1
+                    extracted = self._extract_entities_heuristic(content, source)
 
-            # Optional NER extraction with logging AFTER success
-            if extraction_callback and memory_entity_ids:
-                try:
-                    ner_result = extraction_callback(content, source)
-                    if ner_result:
-                        self._apply_ner_to_rebuild(
-                            memory_id=memory_id,
-                            ner_result=ner_result,
-                            stats=stats,
-                            seen_in_memory=seen_in_memory,
-                        )
-                except Exception as exc:
-                    logger.warning(
-                        "NER extraction failed for memory %s: %s", memory_id, exc
-                    )
+                    for emotion in emotions:
+                        if isinstance(emotion, str):
+                            extracted["emotion"].add(emotion.lower())
+
+                    memory_entity_ids: List[int] = []
+
+                    for entity_type, names in extracted.items():
+                        for name in names:
+                            idempotent_key = (
+                                f"rebuild:{memory_id}:{name.lower()}:{entity_type}"
+                            )
+
+                            entity_id, _ = self.repo.upsert_entity(
+                                name=name,
+                                entity_type=entity_type,
+                                extraction_method="keyword",
+                                idempotent_key=idempotent_key,
+                                conn=conn,
+                            )
+
+                            if entity_id > 0 and entity_id not in seen_in_memory:
+                                seen_in_memory.add(entity_id)
+                                memory_entity_ids.append(entity_id)
+                                stats["entities_created"] += 1
+
+                                if self.repo.link_memory_to_entity(
+                                    memory_id=memory_id,
+                                    entity_id=entity_id,
+                                    role=entity_type,
+                                    conn=conn,
+                                ):
+                                    stats["links_created"] += 1
+
+                    for i, first_id in enumerate(memory_entity_ids):
+                        for second_id in memory_entity_ids[i + 1 :]:
+                            if self.repo.upsert_edge(
+                                source_id=first_id,
+                                target_id=second_id,
+                                relationship="co_occurrence",
+                                conn=conn,
+                            ):
+                                stats["edges_created"] += 1
+
+                    if extraction_callback and memory_entity_ids:
+                        try:
+                            ner_result = extraction_callback(content, source)
+                            if ner_result:
+                                self._apply_ner_to_rebuild(
+                                    memory_id=memory_id,
+                                    ner_result=ner_result,
+                                    stats=stats,
+                                    seen_in_memory=seen_in_memory,
+                                    conn=conn,
+                                )
+                        except Exception as exc:
+                            logger.warning(
+                                "NER extraction failed for memory %s: %s",
+                                memory_id,
+                                exc,
+                            )
+
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
 
         logger.info(
             "Rebuild complete: %d memories, %d entities, %d edges",
@@ -138,6 +151,14 @@ class BatchGraphRebuilder:
         )
 
         return stats
+
+    def _resolve_memory_id(self, memory: Dict[str, Any], fallback_index: int) -> int:
+        memory_id = memory.get("id")
+        if isinstance(memory_id, int):
+            return memory_id
+        if isinstance(memory_id, str) and memory_id.isdigit():
+            return int(memory_id)
+        return fallback_index
 
     def _extract_entities_heuristic(self, content: str, source: str) -> Dict[str, set]:
         """Simple keyword-based entity extraction."""
@@ -175,6 +196,7 @@ class BatchGraphRebuilder:
         ner_result: Dict[str, Any],
         stats: Dict[str, int],
         seen_in_memory: set,
+        conn: Any,
     ) -> None:
         """Apply NER results to rebuild with deduplication."""
         import hashlib
@@ -201,9 +223,10 @@ class BatchGraphRebuilder:
             entity_id, is_new = self.repo.upsert_entity(
                 name=name,
                 entity_type=entity_type,
-                extraction_method="ner",
+                extraction_method="llm",
                 attributes=entity.get("attributes"),
                 idempotent_key=idempotent_key,
+                conn=conn,
             )
 
             if entity_id > 0:
@@ -217,6 +240,7 @@ class BatchGraphRebuilder:
                     memory_id=memory_id,
                     entity_id=entity_id,
                     role=entity_type.lower(),
+                    conn=conn,
                 ):
                     stats["links_created"] += 1
 
@@ -235,7 +259,8 @@ class BatchGraphRebuilder:
                     relationship=str(relation.get("type", "RELATED_TO")),
                     fact=str(relation.get("fact", "")),
                     directed=True,
-                    ner_source=True,
+                    ner_source="llm",
+                    conn=conn,
                 ):
                     stats["edges_created"] += 1
 
@@ -250,4 +275,5 @@ class BatchGraphRebuilder:
             status="success",
             entities_added=len(entity_ids),
             relations_added=len(relations),
+            conn=conn,
         )

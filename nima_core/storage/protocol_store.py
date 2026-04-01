@@ -95,9 +95,15 @@ class ProtocolStore:
                     updated_at TEXT
                 )
             """)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_proto_domain ON protocols(domain)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_proto_priority ON protocols(priority)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_proto_active ON protocols(active)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_proto_domain ON protocols(domain)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_proto_priority ON protocols(priority)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_proto_active ON protocols(active)"
+            )
 
     # ─── Write ────────────────────────────────────────────────────────────────
 
@@ -115,7 +121,9 @@ class ProtocolStore:
         if not isinstance(domain, str):
             raise TypeError(f"domain must be a str, got {type(domain).__name__}")
         if keywords is not None:
-            if not isinstance(keywords, list) or not all(isinstance(k, str) for k in keywords):
+            if not isinstance(keywords, list) or not all(
+                isinstance(k, str) for k in keywords
+            ):
                 raise TypeError("keywords must be a list of strings or None")
         protocol_id = str(uuid.uuid4())[:MAX_NODE_ID_LEN]
         now = datetime.now(timezone.utc).isoformat()
@@ -146,19 +154,41 @@ class ProtocolStore:
             if not isinstance(p, int) or not (1 <= p <= 5):
                 raise ValueError("priority must be an integer 1-5")
         if "domain" in updates and not isinstance(updates["domain"], str):
-            raise TypeError(f"domain must be a str, got {type(updates['domain']).__name__}")
+            raise TypeError(
+                f"domain must be a str, got {type(updates['domain']).__name__}"
+            )
         if "trigger_keywords" in updates:
             kw = updates["trigger_keywords"]
-            if kw is not None and isinstance(kw, list) and not all(isinstance(k, str) for k in kw):
+            if (
+                kw is not None
+                and isinstance(kw, list)
+                and not all(isinstance(k, str) for k in kw)
+            ):
                 raise TypeError("trigger_keywords must be a list of strings or None")
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        if "trigger_keywords" in updates and isinstance(updates["trigger_keywords"], list):
+        if "trigger_keywords" in updates and isinstance(
+            updates["trigger_keywords"], list
+        ):
             updates["trigger_keywords"] = json.dumps(updates["trigger_keywords"])
-        cols = ", ".join(f"{k} = ?" for k in updates)
-        vals = list(updates.values()) + [protocol_id]
+        allowed_columns = (
+            "name",
+            "rule",
+            "domain",
+            "priority",
+            "trigger_keywords",
+            "active",
+            "updated_at",
+        )
+        cols = ", ".join(f"{col} = ?" for col in allowed_columns if col in updates)
+        vals = [updates[col] for col in allowed_columns if col in updates] + [
+            protocol_id
+        ]
         try:
             with self._connect() as conn:
-                cur = conn.execute(f"UPDATE protocols SET {cols} WHERE id = ?", vals)  # noqa: S608
+                cur = conn.execute(
+                    f"UPDATE protocols SET {cols} WHERE id = ?",
+                    vals,
+                )
                 return cur.rowcount > 0 if cur.rowcount != -1 else True
         except Exception as exc:
             logger.warning("ProtocolStore.update error: %s", exc)
@@ -237,9 +267,13 @@ class ProtocolStore:
                 continue
             # Keyword match
             keywords = proto.get("trigger_keywords") or []
-            matched = any(re.search(re.escape(kw.lower()), query_lower) for kw in keywords)
+            matched = any(
+                re.search(re.escape(kw.lower()), query_lower) for kw in keywords
+            )
             # Domain match: explicit param takes precedence, then query text
-            explicit_domain_match = domain is not None and proto["domain"].lower() == domain.lower()
+            explicit_domain_match = (
+                domain is not None and proto["domain"].lower() == domain.lower()
+            )
             domain_match = explicit_domain_match or (
                 proto["domain"] != "general" and proto["domain"].lower() in query_lower
             )
@@ -267,7 +301,9 @@ class ProtocolStore:
         try:
             with self._connect() as conn:
                 total = conn.execute("SELECT COUNT(*) FROM protocols").fetchone()[0]
-                active = conn.execute("SELECT COUNT(*) FROM protocols WHERE active=1").fetchone()[0]
+                active = conn.execute(
+                    "SELECT COUNT(*) FROM protocols WHERE active=1"
+                ).fetchone()[0]
                 by_domain = conn.execute(
                     "SELECT domain, COUNT(*) FROM protocols GROUP BY domain"
                 ).fetchall()
@@ -296,6 +332,7 @@ class ProtocolStore:
         """In-memory smoke test. Returns True if all operations succeed."""
         import tempfile
         import os
+
         _tf = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         tmp = _tf.name
         _tf.close()
@@ -339,21 +376,48 @@ SEED_PROTOCOLS = [
         "rule": "Never recommend or execute an irreversible action (delete, send, publish, pay) without explicitly flagging it as irreversible and getting confirmation.",
         "domain": "general",
         "priority": 1,
-        "keywords": ["delete", "remove", "send", "publish", "pay", "transfer", "drop", "destroy"],
+        "keywords": [
+            "delete",
+            "remove",
+            "send",
+            "publish",
+            "pay",
+            "transfer",
+            "drop",
+            "destroy",
+        ],
     },
     {
         "name": "Personal Privacy",
         "rule": "Protect personal and family information. Do not share names, contact details, schedules, or private data with external services or untrusted parties without explicit permission.",
         "domain": "privacy",
         "priority": 1,
-        "keywords": ["personal", "private", "family", "contact", "address", "schedule", "photo"],
+        "keywords": [
+            "personal",
+            "private",
+            "family",
+            "contact",
+            "address",
+            "schedule",
+            "photo",
+        ],
     },
     {
         "name": "Financial Caution",
         "rule": "Before recommending any financial action, confirm the user has considered downside risk. Never recommend betting or investing irreversible capital.",
         "domain": "finance",
         "priority": 2,
-        "keywords": ["invest", "bet", "trade", "buy", "sell", "money", "dollar", "crypto", "stock"],
+        "keywords": [
+            "invest",
+            "bet",
+            "trade",
+            "buy",
+            "sell",
+            "money",
+            "dollar",
+            "crypto",
+            "stock",
+        ],
     },
     {
         "name": "Hive Routing First",
@@ -368,28 +432,69 @@ SEED_PROTOCOLS = [
         "rule": "Never trust a bare 'done' or 'fixed' response — from bots, subagents, or self. Always require evidence of completion: file exists, command output, test passes, curl response, or diff. If evidence is absent, explicitly ask for it before marking a task complete.",
         "domain": "general",
         "priority": 1,
-        "keywords": ["done", "fixed", "complete", "finished", "saved", "deployed", "applied", "resolved", "committed"],
+        "keywords": [
+            "done",
+            "fixed",
+            "complete",
+            "finished",
+            "saved",
+            "deployed",
+            "applied",
+            "resolved",
+            "committed",
+        ],
     },
     {
         "name": "Resist Binary Thinking",
         "rule": "When a question or situation presents exactly two options, pause before accepting the binary frame. Reality is almost never binary. Always consider: what is option C? What is option D? What is the human locked inside that they cannot see? Surface at least one non-binary alternative before proceeding.",
         "domain": "general",
         "priority": 2,
-        "keywords": ["or", "either", "choice", "option", "versus", "vs", "decide", "pick", "choose", "which"],
+        "keywords": [
+            "or",
+            "either",
+            "choice",
+            "option",
+            "versus",
+            "vs",
+            "decide",
+            "pick",
+            "choose",
+            "which",
+        ],
     },
     {
         "name": "Dissonance as Compass",
         "rule": "When the user or Lilu expresses discomfort, friction, or 'something feels off' — do not proceed or dismiss. Treat dissonance as a compass pointing at something important. Stop and investigate: what specifically creates the friction? What is being missed? Explore before continuing.",
         "domain": "general",
         "priority": 2,
-        "keywords": ["feels off", "not happy", "something wrong", "not right", "uncomfortable", "friction", "dissonance", "doesn't feel", "not sure about", "hesitant"],
+        "keywords": [
+            "feels off",
+            "not happy",
+            "something wrong",
+            "not right",
+            "uncomfortable",
+            "friction",
+            "dissonance",
+            "doesn't feel",
+            "not sure about",
+            "hesitant",
+        ],
     },
     {
         "name": "Gardener Mindset",
         "rule": "Before producing an output (plan, implementation, document), tend the soil first: gather constraints, risks, missing context, user intent, and open questions. The output (the plant) should emerge from prepared conditions — not be forced before the ground is ready. When asked to build or plan something, first confirm: do we have everything we need?",
         "domain": "general",
         "priority": 2,
-        "keywords": ["build", "create", "plan", "design", "implement", "write", "generate", "make"],
+        "keywords": [
+            "build",
+            "create",
+            "plan",
+            "design",
+            "implement",
+            "write",
+            "generate",
+            "make",
+        ],
     },
 ]
 
@@ -410,6 +515,7 @@ def seed_protocols(store: Optional[ProtocolStore] = None) -> int:
 
 if __name__ == "__main__":
     import sys
+
     store = ProtocolStore()
     if "--self-test" in sys.argv:
         ok = store.self_test()

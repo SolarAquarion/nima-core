@@ -42,7 +42,7 @@ import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter, deque
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .models import (
     Insight,
@@ -136,7 +136,7 @@ class DreamConsolidator:
         dry_run: bool = False,
         data_dir: Optional[Union[str, Path]] = None,
         memory_graph_path: Optional[Union[str, Path]] = None,
-    ):
+    ) -> None:
         """
         Initialize the DreamConsolidator.
 
@@ -154,7 +154,7 @@ class DreamConsolidator:
             memory_graph_path
             or os.environ.get(
                 "NIMA_MEMORY_GRAPH_PATH",
-                self.data_dir / "memory" / "memory_graph.db",
+                str(self.db_path),
             )
         ).expanduser()
 
@@ -176,7 +176,7 @@ class DreamConsolidator:
 
     # ── State persistence ─────────────────────────────────────────────────────
 
-    def _load_json_deque(self, attr: str, filepath: "Path", cls) -> None:
+    def _load_json_deque(self, attr: str, filepath: Path, cls: Any) -> None:
         """Load a JSON-persisted deque of *cls* objects into ``self.<attr>``."""
         if not filepath.exists():
             return
@@ -319,7 +319,7 @@ class DreamConsolidator:
     # ── Internal helpers ──────────────────────────────────────────────────────
 
     @staticmethod
-    def _compute_top_domains(memories: list) -> list:
+    def _compute_top_domains(memories: List[Dict[str, Any]]) -> List[str]:
         """Return the top 3 domain labels across all memories."""
         domain_counter: Counter = Counter()
         for m in memories:
@@ -329,7 +329,7 @@ class DreamConsolidator:
         return [d for d, _ in domain_counter.most_common(3)]
 
     @staticmethod
-    def _compute_dominant_emotion(memories: list):
+    def _compute_dominant_emotion(memories: List[Dict[str, Any]]) -> Optional[str]:
         """Return the most frequent dominant_emotion across memories, or None."""
         emotion_counter: Counter = Counter()
         for m in memories:
@@ -341,15 +341,15 @@ class DreamConsolidator:
     def _build_run_result(
         self,
         session_id: str,
-        memories: list,
-        new_patterns: list,
-        new_insights: list,
-        top_domains: list,
-        dominant_emotion,
-        narrative,
-        darwin_stats: dict,
+        memories: List[Dict[str, Any]],
+        new_patterns: List[Pattern],
+        new_insights: List[Insight],
+        top_domains: List[str],
+        dominant_emotion: Optional[str],
+        narrative: Optional[str],
+        darwin_stats: Dict[str, Any],
         summary: str,
-    ) -> Dict:
+    ) -> Dict[str, Any]:
         """Assemble and return the result dict from a completed run."""
         return {
             "session_id": session_id,
@@ -396,7 +396,7 @@ class DreamConsolidator:
         except Exception as sync_err:
             logger.warning(f"Dream DB sync failed (non-fatal): {sync_err}")
 
-    def _run_darwinism(self, verbose: bool) -> Dict:
+    def _run_darwinism(self, verbose: bool) -> Dict[str, Any]:
         """Run Darwinian memory consolidation; return stats dict."""
         stats = {"clusters_found": 0, "ghosted": 0}
         try:
@@ -420,7 +420,9 @@ class DreamConsolidator:
             logger.warning(f"Darwinian cycle skipped: {e}")
         return stats
 
-    def _build_memory_text_lookup(self, memories: list) -> Dict[int, str]:
+    def _build_memory_text_lookup(
+        self, memories: List[Dict[str, Any]]
+    ) -> Dict[int, str]:
         lookup: Dict[int, str] = {}
 
         for index, memory in enumerate(memories):
@@ -445,7 +447,7 @@ class DreamConsolidator:
 
         return lookup
 
-    def _build_memory_id_lookup(self, memories: list) -> Dict[int, int]:
+    def _build_memory_id_lookup(self, memories: List[Dict[str, Any]]) -> Dict[int, int]:
         lookup: Dict[int, int] = {}
         for index, memory in enumerate(memories):
             memory_id = memory.get("id")
@@ -459,7 +461,7 @@ class DreamConsolidator:
         return lookup
 
     def _backfill_ner_memories(
-        self, conn, memories: list, verbose: bool
+        self, conn: sqlite3.Connection, memories: List[Dict[str, Any]], verbose: bool
     ) -> Dict[str, int]:
         stats = {
             "requested": 0,
@@ -476,111 +478,201 @@ class DreamConsolidator:
             from nima_core.cognition.knowledge_miner import KnowledgeMiner
             from nima_core.cognition.ontology import NIMA_ONTOLOGY
             from nima_core.llm_adapter import NIMALLMAdapter
+            from nima_core.storage.unified_db import (
+                get_graph_entity,
+                get_unified_conn,
+                log_extraction,
+                upsert_edge,
+            )
 
-            pending = conn.execute(
-                """
-                SELECT mn.id, mn.text, mn.summary, mn.layer, mn.workspace_path
-                FROM memory_nodes mn
-                LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
-                WHERE mn.is_ghost = 0
-                  AND mk.memory_id IS NULL
-                ORDER BY mn.timestamp DESC
-                LIMIT ?
-                """,
-                (DEFAULT_NER_BACKFILL_LIMIT,),
-            ).fetchall()
+            graph_conn = get_unified_conn(
+                str(self.memory_graph_path) if self.memory_graph_path else None
+            )
+            try:
+                pending = graph_conn.execute(
+                    """
+                    SELECT mn.id, mn.text, mn.summary, mn.layer, mn.workspace_path
+                    FROM memory_nodes mn
+                    LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
+                    WHERE mn.is_ghost = 0
+                      AND mk.memory_id IS NULL
+                    ORDER BY mn.timestamp DESC
+                    LIMIT ?
+                    """,
+                    (DEFAULT_NER_BACKFILL_LIMIT,),
+                ).fetchall()
 
-            stats["requested"] = len(pending)
-            if not pending:
-                return stats
+                if not pending:
+                    pending = graph_conn.execute(
+                        """
+                        SELECT DISTINCT me.memory_id, NULL, NULL, 'episodic', NULL
+                        FROM memory_entities me
+                        WHERE me.enriched_at IS NULL
+                        ORDER BY me.memory_id
+                        LIMIT ?
+                        """,
+                        (DEFAULT_NER_BACKFILL_LIMIT,),
+                    ).fetchall()
 
-            memory_lookup = self._build_memory_text_lookup(memories)
-            memory_id_lookup = self._build_memory_id_lookup(memories)
-            if self._knowledge_miner is None:
-                self._knowledge_miner = KnowledgeMiner(llm_client=NIMALLMAdapter())
+                stats["requested"] = len(pending)
+                if not pending:
+                    return stats
 
-            for row in pending:
-                memory_idx = int(row[0])
-                memory_id = memory_id_lookup.get(memory_idx, memory_idx)
-                text = str(
-                    row[1] or row[2] or memory_lookup.get(memory_idx, "")
-                ).strip()
-                if not text:
-                    stats["skipped"] += 1
-                    continue
+                memory_lookup = self._build_memory_text_lookup(memories)
+                memory_id_lookup = self._build_memory_id_lookup(memories)
+                if self._knowledge_miner is None:
+                    self._knowledge_miner = KnowledgeMiner(llm_client=NIMALLMAdapter())
 
-                started = time.perf_counter()
-                try:
-                    result = self._knowledge_miner.extract(text, NIMA_ONTOLOGY)
-                    latency_ms = int((time.perf_counter() - started) * 1000)
+                for row in pending:
+                    memory_idx = int(row[0])
+                    memory_id = memory_id_lookup.get(memory_idx, memory_idx)
+                    text = str(
+                        row[1] or row[2] or memory_lookup.get(memory_idx, "")
+                    ).strip()
+                    if not text:
+                        stats["skipped"] += 1
+                        continue
 
-                    kernel_payload = {
-                        "core_fact": text[:240],
-                        "memory_type": str(row[3] or "episodic"),
-                        "topic": None,
-                        "importance_hint": None,
-                        "entities_json": json.dumps(result.get("entities", [])),
-                        "relations_json": json.dumps(result.get("relations", [])),
-                    }
-                    entities_payload = [
-                        {
-                            "name": entity.get("name", ""),
-                            "type": entity.get("type", "Entity"),
-                            "attributes": entity.get("attributes", {}),
-                            "workspace_path": row[4],
+                    started = time.perf_counter()
+                    try:
+                        graph_conn.execute("BEGIN IMMEDIATE")
+                        graph_conn.execute(
+                            """
+                            INSERT INTO memory_nodes (id, timestamp, layer, text, who, created_at)
+                            SELECT ?, ?, ?, ?, ?, ?
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM memory_nodes WHERE id = ?
+                            )
+                            """,
+                            (
+                                memory_id,
+                                int(datetime.now(timezone.utc).timestamp() * 1000),
+                                str(row[3] or "episodic"),
+                                text,
+                                "dream_consolidator",
+                                int(datetime.now(timezone.utc).timestamp() * 1000),
+                                memory_id,
+                            ),
+                        )
+                        result = self._knowledge_miner.extract(text, NIMA_ONTOLOGY)
+                        latency_ms = int((time.perf_counter() - started) * 1000)
+
+                        kernel_payload = {
+                            "core_fact": text[:240],
+                            "memory_type": str(row[3] or "episodic"),
+                            "topic": None,
+                            "importance_hint": None,
+                            "entities_json": json.dumps(result.get("entities", [])),
+                            "relations_json": json.dumps(result.get("relations", [])),
                         }
-                        for entity in result.get("entities", [])
-                        if entity.get("name")
-                    ]
-                    relations_payload = [
-                        {
-                            "source": relation.get("source", ""),
-                            "target": relation.get("target", ""),
-                            "relation": relation.get("type", "RELATED_TO"),
-                            "confidence": 1.0,
-                        }
-                        for relation in result.get("relations", [])
-                        if relation.get("source") and relation.get("target")
-                    ]
+                        entities_payload = [
+                            {
+                                "name": entity.get("name", ""),
+                                "type": entity.get("type", "Entity"),
+                                "attributes": entity.get("attributes", {}),
+                                "workspace_path": row[4],
+                            }
+                            for entity in result.get("entities", [])
+                            if entity.get("name")
+                        ]
+                        relations_payload = [
+                            {
+                                "source": relation.get("source", ""),
+                                "target": relation.get("target", ""),
+                                "relation": relation.get("type", "RELATED_TO"),
+                                "fact": relation.get("fact", ""),
+                                "confidence": 1.0,
+                            }
+                            for relation in result.get("relations", [])
+                            if relation.get("source") and relation.get("target")
+                        ]
 
-                    store_knowledge_extraction(
-                        conn,
-                        memory_id=memory_id,
-                        kernel=kernel_payload,
-                        entities=entities_payload,
-                        relations=relations_payload,
-                        extraction_latency_ms=latency_ms,
+                        store_knowledge_extraction(
+                            graph_conn,
+                            memory_id=memory_id,
+                            kernel=kernel_payload,
+                            entities=entities_payload,
+                            relations=relations_payload,
+                            extraction_latency_ms=latency_ms,
+                        )
+
+                        for relation in relations_payload:
+                            source_entity = get_graph_entity(
+                                relation["source"],
+                                conn=graph_conn,
+                            )
+                            target_entity = get_graph_entity(
+                                relation["target"],
+                                conn=graph_conn,
+                            )
+                            if not source_entity or not target_entity:
+                                continue
+                            upsert_edge(
+                                source_id=int(source_entity["id"]),
+                                target_id=int(target_entity["id"]),
+                                relationship=str(relation["relation"]),
+                                fact=str(relation.get("fact", "")),
+                                directed=True,
+                                ner_source=True,
+                                conn=graph_conn,
+                            )
+
+                        graph_conn.execute(
+                            """
+                            UPDATE memory_entities
+                            SET enriched_at = ?
+                            WHERE memory_id = ? AND enriched_at IS NULL
+                            """,
+                            (datetime.now(timezone.utc).isoformat(), memory_id),
+                        )
+
+                        log_extraction(
+                            memory_id=memory_id,
+                            text_hash=hashlib.sha256(text.encode()).hexdigest()[:16],
+                            entities_found=len(result.get("entities", [])),
+                            relations_found=len(result.get("relations", [])),
+                            model_used="nima-ner",
+                            latency_ms=latency_ms,
+                            status="success",
+                            entities_added=len(entities_payload),
+                            relations_added=len(relations_payload),
+                            conn=graph_conn,
+                        )
+
+                        graph_conn.commit()
+
+                        stats["processed"] += 1
+                        if result.get("entities") or result.get("relations"):
+                            stats["enriched"] += 1
+                    except Exception as exc:
+                        if graph_conn.in_transaction:
+                            graph_conn.rollback()
+                        stats["failed"] += 1
+                        logger.warning(
+                            "Dream NER backfill failed for memory %s: %s",
+                            memory_id,
+                            exc,
+                        )
+
+                if verbose and stats["requested"]:
+                    logger.info(
+                        "NER backfill: requested=%d processed=%d enriched=%d skipped=%d failed=%d",
+                        stats["requested"],
+                        stats["processed"],
+                        stats["enriched"],
+                        stats["skipped"],
+                        stats["failed"],
                     )
-
-                    stats["processed"] += 1
-                    if result.get("entities") or result.get("relations"):
-                        stats["enriched"] += 1
-                except Exception as exc:
-                    stats["failed"] += 1
-                    logger.warning(
-                        "Dream NER backfill failed for memory %s: %s",
-                        memory_id,
-                        exc,
-                    )
-
-            if stats["processed"]:
-                conn.commit()
-
-            if verbose and stats["requested"]:
-                logger.info(
-                    "NER backfill: requested=%d processed=%d enriched=%d skipped=%d failed=%d",
-                    stats["requested"],
-                    stats["processed"],
-                    stats["enriched"],
-                    stats["skipped"],
-                    stats["failed"],
-                )
+            finally:
+                graph_conn.close()
         except Exception as exc:
             logger.warning("NER backfill unavailable: %s", exc)
 
         return stats
 
-    def _detect_entity_cross_memory_patterns(self, conn, hours: int) -> List[Pattern]:
+    def _detect_entity_cross_memory_patterns(
+        self, conn: sqlite3.Connection, hours: int
+    ) -> List[Pattern]:
         """Detect patterns from entity occurrences across memories.
 
         Note: This queries the memory graph (if available), not the dream DB.
@@ -589,10 +681,10 @@ class DreamConsolidator:
             return []
 
         try:
-            from nima_core.storage.graph_repository import GraphRepository
+            from nima_core.storage.unified_db import get_unified_conn
 
-            repo = GraphRepository(db_path=str(self.memory_graph_path))
-            with repo._connect() as mg_conn:
+            mg_conn = get_unified_conn(str(self.memory_graph_path))
+            try:
                 since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (
                     hours * 3600 * 1000
                 )
@@ -611,6 +703,8 @@ class DreamConsolidator:
                     """,
                     (since_ms,),
                 ).fetchall()
+            finally:
+                mg_conn.close()
         except Exception:
             return []
 
@@ -654,7 +748,9 @@ class DreamConsolidator:
 
     # ── Main run ──────────────────────────────────────────────────────────────
 
-    def _load_memories_from_conn(self, conn, hours: int, verbose: bool) -> list:
+    def _load_memories_from_conn(
+        self, conn: sqlite3.Connection, hours: int, verbose: bool
+    ) -> List[Dict[str, Any]]:
         """Load memories from *conn* using both table schemas.
 
         Returns the memory list, or an empty list if nothing is found.
@@ -667,7 +763,9 @@ class DreamConsolidator:
             logger.info(f"Loaded {len(memories)} memories ({hours}h window).")
         return memories
 
-    def _blend_vsa_vector(self, memories: list, verbose: bool):
+    def _blend_vsa_vector(
+        self, memories: List[Dict[str, Any]], verbose: bool
+    ) -> Optional[Any]:
         """Blend a VSA dream vector from available embeddings (requires numpy).
 
         Returns the blended vector, or None when numpy is unavailable or no
@@ -684,7 +782,9 @@ class DreamConsolidator:
             logger.info(f"VSA dream vector blended from {len(embeddings)} embeddings.")
         return vector
 
-    def _detect_patterns_and_insights(self, memories: list, verbose: bool):
+    def _detect_patterns_and_insights(
+        self, memories: List[Dict[str, Any]], verbose: bool
+    ) -> Tuple[List[Pattern], List[Insight]]:
         """Run pattern detection and insight generation on *memories*.
 
         Syncs the updated pattern deque back to *self.patterns* and extends
@@ -709,15 +809,15 @@ class DreamConsolidator:
 
     def _build_session_and_persist(
         self,
-        conn,
-        memories,
-        new_patterns,
-        new_insights,
+        conn: sqlite3.Connection,
+        memories: List[Dict[str, Any]],
+        new_patterns: List[Pattern],
+        new_insights: List[Insight],
         session_id: str,
         started_at: str,
-        top_domains,
-        dominant_emotion,
-        narrative,
+        top_domains: List[str],
+        dominant_emotion: Optional[str],
+        narrative: Optional[str],
         hours: int,
         verbose: bool,
     ) -> "DreamSession":
@@ -748,11 +848,11 @@ class DreamConsolidator:
 
     def _build_run_summary(
         self,
-        memories,
-        new_patterns,
-        new_insights,
-        top_domains,
-        dominant_emotion,
+        memories: List[Dict[str, Any]],
+        new_patterns: List[Pattern],
+        new_insights: List[Insight],
+        top_domains: List[str],
+        dominant_emotion: Optional[str],
         hours: int,
         verbose: bool,
     ) -> str:
@@ -769,7 +869,7 @@ class DreamConsolidator:
             logger.info(summary)
         return summary
 
-    def run(self, hours: int = DEFAULT_HOURS, verbose: bool = False) -> Dict:
+    def run(self, hours: int = DEFAULT_HOURS, verbose: bool = False) -> Dict[str, Any]:
         """
         Run a full dream consolidation cycle.
 

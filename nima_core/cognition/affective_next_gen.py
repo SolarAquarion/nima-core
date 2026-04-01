@@ -78,7 +78,7 @@ class AffectiveKnowledgeGraph:
     - "Who should I avoid today?" (entity evokes high FEAR)
     """
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None) -> None:
         self.db_path = db_path
         self._entity_profiles: Dict[int, AffectiveEntityProfile] = {}
 
@@ -106,7 +106,7 @@ class AffectiveKnowledgeGraph:
         entity_id: int,
         interaction_affect: np.ndarray,
         outcome: str,  # "positive", "negative", "neutral"
-    ):
+    ) -> None:
         """
         Update entity's affective profile based on interaction.
 
@@ -172,7 +172,7 @@ class AffectiveMemoryRetriever:
     - "What past experiences involved these entities in this emotional context?"
     """
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None) -> None:
         self.db_path = db_path
         self.affective_kg = AffectiveKnowledgeGraph(db_path)
 
@@ -181,7 +181,7 @@ class AffectiveMemoryRetriever:
         current_affect: np.ndarray,
         target_affect: Optional[np.ndarray] = None,
         top_k: int = 10,
-    ) -> List[Dict]:
+    ) -> List[Dict[str, Any]]:
         """
         Retrieve memories that resonate with or shift toward target affect.
 
@@ -236,7 +236,7 @@ class AffectiveMemoryRetriever:
         entity_id: int,
         desired_affect: Optional[np.ndarray] = None,
         top_k: int = 10,
-    ) -> List[Dict]:
+    ) -> List[Dict[str, Any]]:
         """
         Retrieve memories about an entity, filtered by emotional context.
 
@@ -310,7 +310,7 @@ class HebbianAffectiveLearner:
     - "Playful responses with this user work well"
     """
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None) -> None:
         self.db_path = db_path
         # Pattern: (user_affect, response_affect, context) -> outcome
         self._response_patterns: Dict[str, Dict] = {}
@@ -322,7 +322,7 @@ class HebbianAffectiveLearner:
         context: Dict[str, Any],  # Entities, topics, etc.
         outcome: str,  # "positive", "negative", "neutral"
         engagement_score: float,  # 0-1, how engaged user became
-    ):
+    ) -> None:
         """
         Record an interaction for learning.
 
@@ -421,17 +421,17 @@ class FederationAffectiveState:
     - Adjust queries/responses based on collective emotional climate
     """
 
-    def __init__(self, gateway_id: str):
+    def __init__(self, gateway_id: str) -> None:
         self.gateway_id = gateway_id
         self.neighbor_states: Dict[str, np.ndarray] = {}
         self.collective_affect: np.ndarray = np.zeros(7, dtype=np.float32)
 
-    def update_neighbor_state(self, gateway_id: str, affect: np.ndarray):
+    def update_neighbor_state(self, gateway_id: str, affect: np.ndarray) -> None:
         """Receive affective state from another gateway."""
         self.neighbor_states[gateway_id] = affect
         self._recalculate_collective()
 
-    def _recalculate_collective(self):
+    def _recalculate_collective(self) -> None:
         """Calculate collective emotional state of the network."""
         if not self.neighbor_states:
             return
@@ -458,7 +458,7 @@ class FederationAffectiveState:
 # =============================================================================
 
 
-def example_next_gen_affective_retrieval():
+def example_next_gen_affective_retrieval() -> List[Dict[str, Any]]:
     """
     Example: Affect-guided memory retrieval.
     """

@@ -110,7 +110,7 @@ import hmac
 import tempfile
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, List, Optional, Any, Tuple, Set
+from typing import Dict, List, Optional, Any, Tuple, Set, Callable
 from dataclasses import dataclass, asdict
 
 import numpy as np
@@ -119,12 +119,16 @@ import numpy as np
 # Provides HMAC-SHA256 integrity verification to prevent tampering
 # No arbitrary code execution risk - safe to load from untrusted sources
 
+
 class IntegrityError(Exception):
     """Raised when file integrity verification fails."""
+
     pass
 
+
 try:
-    import torch
+    import torch  # type: ignore[import-not-found]
+
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
@@ -138,11 +142,12 @@ from .sparse_block_vsa import SparseBlockHDVector  # noqa: E402
 # Security: Safe serialization with integrity verification
 # =============================================================================
 
+
 def _compute_file_hash(filepath: Path) -> str:
     """Compute SHA256 hash of a file."""
     sha256 = hashlib.sha256()
-    with open(filepath, 'rb') as f:
-        for chunk in iter(lambda: f.read(8192), b''):
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
             sha256.update(chunk)
     return sha256.hexdigest()
 
@@ -161,19 +166,20 @@ def _get_hmac_key() -> bytes:
         HMAC key as bytes
     """
     # Try environment variable first
-    env_key = os.environ.get('NIMA_HMAC_KEY')
+    env_key = os.environ.get("NIMA_HMAC_KEY")
     if env_key:
-        return env_key.encode('utf-8')
+        return env_key.encode("utf-8")
 
     # Fall back to a default key (NOT SECURE - for backward compatibility only)
     # WARNING: This provides minimal security - attacker can read this source code
     # For production, ALWAYS set NIMA_HMAC_KEY environment variable
     import warnings
+
     warnings.warn(
         "NIMA_HMAC_KEY not set - using default key. "
         "For security, set NIMA_HMAC_KEY environment variable to a random secret.",
         UserWarning,
-        stacklevel=3
+        stacklevel=3,
     )
     return b"nima-core-default-hmac-key-CHANGE-ME-IN-PRODUCTION"
 
@@ -196,13 +202,15 @@ def _compute_hmac_signature(filepath: Path, key: Optional[bytes] = None) -> str:
         key = _get_hmac_key()
 
     h = hmac.new(key, digestmod=hashlib.sha256)
-    with open(filepath, 'rb') as f:
-        for chunk in iter(lambda: f.read(8192), b''):
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
             h.update(chunk)
     return h.hexdigest()
 
 
-def _verify_hmac_signature(filepath: Path, expected_signature: str, key: Optional[bytes] = None) -> bool:
+def _verify_hmac_signature(
+    filepath: Path, expected_signature: str, key: Optional[bytes] = None
+) -> bool:
     """
     Verify HMAC signature of a file.
 
@@ -224,7 +232,7 @@ def _verify_hmac_signature(filepath: Path, expected_signature: str, key: Optiona
 
 def _numpy_to_base64(arr: np.ndarray) -> str:
     """Convert numpy array to base64 string for JSON serialization."""
-    return base64.b64encode(arr.tobytes()).decode('utf-8')
+    return base64.b64encode(arr.tobytes()).decode("utf-8")
 
 
 def _base64_to_numpy(b64_str: str, dtype: np.dtype, shape: tuple) -> np.ndarray:
@@ -242,7 +250,7 @@ def _base64_to_numpy(b64_str: str, dtype: np.dtype, shape: tuple) -> np.ndarray:
         ValueError: If base64 decoding fails or array reconstruction fails
     """
     try:
-        data = base64.b64decode(b64_str.encode('utf-8'))
+        data = base64.b64decode(b64_str.encode("utf-8"))
     except Exception as e:
         raise ValueError(f"Invalid base64 encoding: {e}")
 
@@ -293,36 +301,38 @@ def _remove_if_exists(path: Optional[str]) -> None:
 # Configuration
 # =============================================================================
 
+
 @dataclass
 class SparseBlockConfig:
     """Configuration for sparse block memory."""
+
     # Block structure
     block_dim: int = 500
     num_blocks: int = 100
     default_sparsity: float = 0.1  # 10% active blocks
-    
+
     # Block selection learning
     enable_block_learning: bool = True
     block_selection_temperature: float = 0.5
     min_blocks_per_factor: int = 5
     max_blocks_per_factor: int = 30
-    
+
     # Query optimization
     use_block_index: bool = True
     similarity_threshold: float = 0.3
-    
+
     # Migration
     migrate_on_load: bool = True
     preserve_dense_backup: bool = True
-    
+
     # Performance
     cache_similarities: bool = True
     max_cache_size: int = 10000
-    
+
     @property
     def total_dim(self) -> int:
         return self.block_dim * self.num_blocks
-    
+
     @property
     def active_blocks_per_vector(self) -> int:
         return int(self.default_sparsity * self.num_blocks)
@@ -332,72 +342,76 @@ class SparseBlockConfig:
 # Block Selection Learning
 # =============================================================================
 
+
 class BlockSelectionLearner:
     """
     Learns which blocks to activate based on resonator factors.
-    
+
     WHO/WHAT/TOPIC determine which blocks should be active,
     creating a content-addressable sparse index.
     """
-    
+
     def __init__(self, config: SparseBlockConfig):
         self.config = config
         self.num_blocks = config.num_blocks
-        
+
         # Factor -> block affinity scores
         # Higher score = more likely to activate this block
         self.factor_block_scores: Dict[str, np.ndarray] = {}
-        
+
         # Usage statistics for adaptive learning
         self.factor_usage_count: Dict[str, int] = {}
         self.block_activation_count = np.zeros(self.num_blocks, dtype=np.int64)
-        
+
         # Block index for fast lookup
-        self.block_to_memories: Dict[int, Set[int]] = {i: set() for i in range(self.num_blocks)}
-    
+        self.block_to_memories: Dict[int, Set[int]] = {
+            i: set() for i in range(self.num_blocks)
+        }
+
     def register_factor(self, factor: str, initial_blocks: Optional[Set[int]] = None):
         """Register a new resonator factor (WHO, WHAT, TOPIC, etc.)."""
         if factor not in self.factor_block_scores:
             # Initialize with small random scores
             scores = np.random.normal(0, 0.1, self.num_blocks)
-            
+
             if initial_blocks:
                 # Boost initial blocks
                 for block_idx in initial_blocks:
                     scores[block_idx] = 1.0
-            
+
             self.factor_block_scores[factor] = scores
             self.factor_usage_count[factor] = 0
-    
-    def select_blocks(self, factors: Dict[str, str], 
-                      temperature: Optional[float] = None) -> Set[int]:
+
+    def select_blocks(
+        self, factors: Dict[str, str], temperature: Optional[float] = None
+    ) -> Set[int]:
         """
         Select active blocks based on resonator factors.
-        
+
         Args:
             factors: Dict mapping factor names to values (e.g., {"WHO": "David"})
             temperature: Softmax temperature (lower = more selective)
-            
+
         Returns:
             Set of block indices to activate
         """
         if temperature is None:
             temperature = self.config.block_selection_temperature
-        
+
         # Aggregate scores across all factors
         combined_scores = np.zeros(self.num_blocks)
-        
+
         for factor_name, factor_value in factors.items():
             # Create composite key
             factor_key = f"{factor_name}:{factor_value}"
-            
+
             if factor_key not in self.factor_block_scores:
                 self.register_factor(factor_key)
-            
+
             # Weight by usage (more used = more reliable)
             weight = np.log1p(self.factor_usage_count.get(factor_key, 0)) + 1.0
             combined_scores += self.factor_block_scores[factor_key] * weight
-        
+
         # Apply softmax to get selection probabilities
         if temperature > 0:
             exp_scores = np.exp(combined_scores / temperature)
@@ -408,77 +422,85 @@ class BlockSelectionLearner:
             top_k = self.config.min_blocks_per_factor
             top_indices = np.argsort(combined_scores)[-top_k:]
             probs[top_indices] = 1.0 / top_k
-        
+
         # Sample blocks based on probabilities
         num_to_select = min(
-            max(self.config.min_blocks_per_factor, int(self.config.default_sparsity * self.num_blocks)),
-            self.config.max_blocks_per_factor
+            max(
+                self.config.min_blocks_per_factor,
+                int(self.config.default_sparsity * self.num_blocks),
+            ),
+            self.config.max_blocks_per_factor,
         )
-        
+
         selected = set()
         if np.sum(probs) > 0:
             # Weighted random selection without replacement
             block_indices = np.arange(self.num_blocks)
             selected_array = np.random.choice(
-                block_indices, 
+                block_indices,
                 size=min(num_to_select, self.num_blocks),
                 replace=False,
-                p=probs
+                p=probs,
             )
             selected = set(selected_array.tolist())
-        
+
         return selected
-    
-    def update_from_query(self, factors: Dict[str, str], 
-                          relevant_memory_ids: List[int],
-                          irrelevant_memory_ids: List[int]):
+
+    def update_from_query(
+        self,
+        factors: Dict[str, str],
+        relevant_memory_ids: List[int],
+        irrelevant_memory_ids: List[int],
+    ):
         """
         Update block selection based on query results.
-        
+
         Reinforce blocks that led to relevant memories,
         reduce weight on blocks that led to irrelevant ones.
         """
         learning_rate = 0.01
-        
+
         for factor_name, factor_value in factors.items():
             factor_key = f"{factor_name}:{factor_value}"
-            
+
             if factor_key not in self.factor_block_scores:
                 continue
-            
+
             scores = self.factor_block_scores[factor_key]
-            
+
             # Positive reinforcement: blocks in relevant memories
             for mem_id in relevant_memory_ids[:10]:  # Top 10
                 for block_idx in self.block_to_memories:
                     if mem_id in self.block_to_memories[block_idx]:
                         scores[block_idx] += learning_rate
-            
+
             # Negative reinforcement: blocks in irrelevant memories
             for mem_id in irrelevant_memory_ids[:10]:
                 for block_idx in self.block_to_memories:
                     if mem_id in self.block_to_memories[block_idx]:
                         scores[block_idx] -= learning_rate * 0.5
-            
+
             # Clip scores
             scores = np.clip(scores, -5, 5)
             self.factor_block_scores[factor_key] = scores
-            
-            self.factor_usage_count[factor_key] = self.factor_usage_count.get(factor_key, 0) + 1
-    
+
+            self.factor_usage_count[factor_key] = (
+                self.factor_usage_count.get(factor_key, 0) + 1
+            )
+
     def index_memory(self, memory_id: int, active_blocks: Set[int]):
         """Add memory to block index."""
         for block_idx in active_blocks:
             self.block_to_memories[block_idx].add(memory_id)
             self.block_activation_count[block_idx] += 1
-    
+
     def get_candidate_memories(self, active_blocks: Set[int]) -> Set[int]:
         """Get memory candidates that share at least one active block."""
         candidates = set()
         for block_idx in active_blocks:
             candidates.update(self.block_to_memories[block_idx])
         return candidates
-    
+
     def get_stats(self) -> Dict[str, Any]:
         """Get learning statistics."""
         return {
@@ -498,136 +520,151 @@ class BlockSelectionLearner:
 # Sparse Block Memory Storage
 # =============================================================================
 
+
 class SparseBlockMemory:
     """
     Episodic memory using sparse block VSA.
-    
+
     API-compatible drop-in replacement for existing VSA cache.
     Provides 10x memory reduction with learned block selection.
     """
-    
+
     def __init__(self, config: Optional[SparseBlockConfig] = None):
         self.config = config or SparseBlockConfig()
         self.block_learner = BlockSelectionLearner(self.config)
-        
+
         # Storage
         self.memory_vectors: List[SparseBlockHDVector] = []
         self.memory_metadata: List[Dict[str, Any]] = []
         self.memory_factors: List[Dict[str, str]] = []  # Stored factors per memory
-        
+
         # Role hypervectors (same as NIMA but in sparse block format)
         self.roles: Dict[str, SparseBlockHDVector] = {}
         self.fillers: Dict[str, SparseBlockHDVector] = {}
-        
+
         # Cache
         self._similarity_cache: Dict[Tuple[int, int], float] = {}
-        
+
         # Statistics
         self.stats = {
-            'stores': 0,
-            'queries': 0,
-            'migrated_from_dense': 0,
-            'avg_query_time_ms': 0.0,
+            "stores": 0,
+            "queries": 0,
+            "migrated_from_dense": 0,
+            "avg_query_time_ms": 0.0,
         }
-        
+
         # Initialize roles
         self._init_roles()
-        
+
         print("🧠 SparseBlockMemory initialized")
-        print(f"   Blocks: {self.config.num_blocks} × {self.config.block_dim}D = {self.config.total_dim:,}D")
-        print(f"   Active: ~{self.config.active_blocks_per_vector} blocks ({self.config.default_sparsity*100:.0f}%)")
-        print(f"   Memory reduction: ~{1/self.config.default_sparsity:.0f}x vs dense")
-    
+        print(
+            f"   Blocks: {self.config.num_blocks} × {self.config.block_dim}D = {self.config.total_dim:,}D"
+        )
+        print(
+            f"   Active: ~{self.config.active_blocks_per_vector} blocks ({self.config.default_sparsity * 100:.0f}%)"
+        )
+        print(f"   Memory reduction: ~{1 / self.config.default_sparsity:.0f}x vs dense")
+
     def _init_roles(self):
         """Initialize role hypervectors in sparse block format."""
         # Create deterministic pseudo-random roles
         rng = np.random.default_rng(42)  # Fixed seed for reproducibility
-        
+
         role_names = ["WHO", "WHAT", "WHERE", "WHEN", "CONTEXT", "EMOTION", "THEME"]
-        
+
         for role in role_names:
             # Random active blocks for each role
-            active_blocks = set(rng.choice(
-                self.config.num_blocks,
-                size=self.config.active_blocks_per_vector,
-                replace=False
-            ))
-            
+            active_blocks = set(
+                rng.choice(
+                    self.config.num_blocks,
+                    size=self.config.active_blocks_per_vector,
+                    replace=False,
+                )
+            )
+
             role_vec = SparseBlockHDVector(
                 block_dim=self.config.block_dim,
                 num_blocks=self.config.num_blocks,
                 active_set=active_blocks,
-                rng=rng
+                rng=rng,
             )
-            
+
             self.roles[role] = role_vec
-    
+
     def _get_filler(self, text: str) -> SparseBlockHDVector:
         """Get or create a filler hypervector for text."""
         if text not in self.fillers:
             # Create text-based seed for determinism
             text_hash = hash(text) % (2**31)
             rng = np.random.default_rng(text_hash)
-            
+
             # Random active blocks
-            active_blocks = set(rng.choice(
-                self.config.num_blocks,
-                size=self.config.active_blocks_per_vector,
-                replace=False
-            ))
-            
+            active_blocks = set(
+                rng.choice(
+                    self.config.num_blocks,
+                    size=self.config.active_blocks_per_vector,
+                    replace=False,
+                )
+            )
+
             self.fillers[text] = SparseBlockHDVector(
                 block_dim=self.config.block_dim,
                 num_blocks=self.config.num_blocks,
                 active_set=active_blocks,
-                rng=rng
+                rng=rng,
             )
-        
+
         return self.fillers[text]
-    
+
     def _encode_episode_sparse(self, factors: Dict[str, str]) -> SparseBlockHDVector:
         """
         Encode an episodic memory using sparse block VSA.
-        
+
         Uses learned block selection based on resonator factors.
         """
         # Select blocks based on factors
         active_blocks = self.block_learner.select_blocks(factors)
-        
+
         # Create base vector with selected blocks
         rng = np.random.default_rng(hash(tuple(sorted(factors.items()))) % (2**31))
         episode = SparseBlockHDVector(
             block_dim=self.config.block_dim,
             num_blocks=self.config.num_blocks,
             active_set=active_blocks,
-            rng=rng
+            rng=rng,
         )
-        
+
         # Role-filler binding
         for role_name, value in factors.items():
             if role_name in self.roles and value:
                 role_vec = self.roles[role_name]
                 filler_vec = self._get_filler(value)
-                
+
                 # Bind: role ⊗ filler (only on intersecting blocks)
                 bound = SparseBlockHDVector.bind(role_vec, filler_vec)
-                
+
                 # Bundle into episode
                 episode = SparseBlockHDVector.bundle(episode, bound)
-        
+
         return episode
-    
-    def store(self, who: str = "", what: str = "", where: str = "",
-              when: str = "", context: str = "",
-              emotions: Optional[List[str]] = None,
-              emotion_vector: Optional[List[Dict]] = None,
-              themes: Optional[List[str]] = None,
-              importance: float = 0.5,
-              raw_text: str = "",
-              **kwargs) -> int:
+
+    def store(
+        self,
+        who: str = "",
+        what: str = "",
+        where: str = "",
+        when: str = "",
+        context: str = "",
+        emotions: Optional[List[str]] = None,
+        emotion_vector: Optional[List[Dict]] = None,
+        themes: Optional[List[str]] = None,
+        importance: float = 0.5,
+        raw_text: str = "",
+        **kwargs,
+    ) -> int:
         """
         Store an episodic memory.
-        
+
         API-compatible with NIMAVSABridge.store()
         """
         # Build factors dict
@@ -638,45 +675,48 @@ class SparseBlockMemory:
             "WHEN": when,
             "CONTEXT": context,
         }
-        
+
         # Encode episode
         episode_vector = self._encode_episode_sparse(factors)
-        
+
         # Store
         memory_id = len(self.memory_vectors)
         self.memory_vectors.append(episode_vector)
-        self.memory_metadata.append({
-            "who": who,
-            "what": what,
-            "where": where,
-            "when": when,
-            "context": context,
-            "emotions": emotions or [],
-            "emotion_vector": emotion_vector or [],
-            "themes": themes or [],
-            "importance": importance,
-            "raw_text": raw_text,
-            "timestamp": datetime.now().isoformat(),
-        })
+        self.memory_metadata.append(
+            {
+                "who": who,
+                "what": what,
+                "where": where,
+                "when": when,
+                "context": context,
+                "emotions": emotions or [],
+                "emotion_vector": emotion_vector or [],
+                "themes": themes or [],
+                "importance": importance,
+                "raw_text": raw_text,
+                "timestamp": datetime.now().isoformat(),
+            }
+        )
         self.memory_factors.append(factors)
-        
+
         # Index for fast lookup
         self.block_learner.index_memory(memory_id, episode_vector.active_blocks)
-        
+
         # Update stats
-        self.stats['stores'] += 1
-        self.stats['memories'] = len(self.memory_vectors)
-        
+        self.stats["stores"] += 1
+        self.stats["memories"] = len(self.memory_vectors)
+
         return memory_id
-    
-    def _fast_similarity_batch(self, query_vec: SparseBlockHDVector, 
-                               candidate_ids: List[int]) -> np.ndarray:
+
+    def _fast_similarity_batch(
+        self, query_vec: SparseBlockHDVector, candidate_ids: List[int]
+    ) -> np.ndarray:
         """Compute similarities for multiple candidates efficiently."""
         similarities = np.zeros(len(candidate_ids))
-        
+
         for i, mem_id in enumerate(candidate_ids):
             similarities[i] = query_vec.similarity(self.memory_vectors[mem_id])
-        
+
         return similarities
 
     @staticmethod
@@ -686,9 +726,9 @@ class SparseBlockMemory:
         if isinstance(mem_emotion_vec, list):
             try:
                 mem_emotion_vec = {
-                    item['emotion']: item['intensity']
+                    item["emotion"]: item["intensity"]
                     for item in mem_emotion_vec
-                    if 'emotion' in item and 'intensity' in item
+                    if "emotion" in item and "intensity" in item
                 }
             except (TypeError, KeyError):
                 mem_emotion_vec = {}
@@ -700,26 +740,30 @@ class SparseBlockMemory:
         if not common:
             return 0.0
 
-        dot   = sum(emotion_vector[k] * mem_emotion_vec[k] for k in common)
+        dot = sum(emotion_vector[k] * mem_emotion_vec[k] for k in common)
         norm1 = sum(v * v for v in emotion_vector.values()) ** 0.5
         norm2 = sum(v * v for v in mem_emotion_vec.values()) ** 0.5
         return dot / (norm1 * norm2) if norm1 and norm2 else 0.0
 
     def _update_query_stats(self, elapsed_ms: float) -> None:
         """Update rolling average query-time statistics."""
-        self.stats['queries'] += 1
-        n = self.stats['queries']
-        self.stats['avg_query_time_ms'] = (
-            (self.stats['avg_query_time_ms'] * (n - 1) + elapsed_ms) / n
-        )
+        self.stats["queries"] += 1
+        n = self.stats["queries"]
+        self.stats["avg_query_time_ms"] = (
+            self.stats["avg_query_time_ms"] * (n - 1) + elapsed_ms
+        ) / n
 
-    def _block_index_candidates(self, active_blocks: Set[int], top_k: int, limit: int = 2000) -> List[int]:
+    def _block_index_candidates(
+        self, active_blocks: Set[int], top_k: int, limit: int = 2000
+    ) -> List[int]:
         """Return candidate memory IDs ranked by block-index overlap, capped at *limit*."""
         candidate_scores: Dict[int, int] = {}
         for block_idx in active_blocks:
             for mem_id in self.block_learner.block_to_memories[block_idx]:
                 candidate_scores[mem_id] = candidate_scores.get(mem_id, 0) + 1
-        sorted_candidates = sorted(candidate_scores.items(), key=lambda x: x[1], reverse=True)
+        sorted_candidates = sorted(
+            candidate_scores.items(), key=lambda x: x[1], reverse=True
+        )
         cap = max(top_k * 10, limit)
         return [mem_id for mem_id, _ in sorted_candidates[:cap]]
 
@@ -731,33 +775,36 @@ class SparseBlockMemory:
         alpha: float,
     ) -> float:
         """Compute final score for a candidate, blending similarity and emotion resonance."""
-        importance     = self.memory_metadata[mem_id].get('importance', 0.5)
-        adjusted_sim   = base_sim * (0.5 + 0.5 * importance)
+        importance = self.memory_metadata[mem_id].get("importance", 0.5)
+        adjusted_sim = base_sim * (0.5 + 0.5 * importance)
 
         if not emotion_vector:
             return adjusted_sim
 
-        mem_emotion_vec = self.memory_metadata[mem_id].get('emotion_vector', {})
+        mem_emotion_vec = self.memory_metadata[mem_id].get("emotion_vector", {})
         resonance = self._emotion_resonance(emotion_vector, mem_emotion_vec)
 
         # Store debug info inline
-        self.memory_metadata[mem_id]['_debug_resonance_score'] = resonance
-        self.memory_metadata[mem_id]['_debug_base_score']      = adjusted_sim
+        self.memory_metadata[mem_id]["_debug_resonance_score"] = resonance
+        self.memory_metadata[mem_id]["_debug_base_score"] = adjusted_sim
 
         return (1 - alpha) * adjusted_sim + alpha * resonance
 
-    def _get_top_k(self, query_vec: SparseBlockHDVector, 
-                   candidates: Set[int], 
-                   top_k: int,
-                   min_similarity: float = 0.0,
-                   emotion_vector: Optional[Dict[str, float]] = None,
-                   alpha: float = 0.3) -> List[Dict]:
+    def _get_top_k(
+        self,
+        query_vec: SparseBlockHDVector,
+        candidates: Set[int],
+        top_k: int,
+        min_similarity: float = 0.0,
+        emotion_vector: Optional[Dict[str, float]] = None,
+        alpha: float = 0.3,
+    ) -> List[Dict]:
         """Efficiently get top-k matches using heap."""
         import heapq
-        
+
         # Use a min-heap of size top_k
         heap = []
-        
+
         for mem_id in candidates:
             sim = query_vec.similarity(self.memory_vectors[mem_id])
 
@@ -765,161 +812,182 @@ class SparseBlockMemory:
                 continue
 
             final_score = self._score_candidate(mem_id, sim, emotion_vector, alpha)
-            
+
             if len(heap) < top_k:
                 heapq.heappush(heap, (final_score, mem_id))
             elif final_score > heap[0][0]:
                 heapq.heapreplace(heap, (final_score, mem_id))
-        
+
         # Extract results (lowest similarity first in heap)
         results = []
         for sim, mem_id in sorted(heap, reverse=True):
-            results.append({
-                "id": mem_id,
-                "score": float(sim),
-                "metadata": self.memory_metadata[mem_id],
-            })
-        
+            results.append(
+                {
+                    "id": mem_id,
+                    "score": float(sim),
+                    "metadata": self.memory_metadata[mem_id],
+                }
+            )
+
         return results
-    
+
     def query(self, role: str, value: str, top_k: int = 5) -> List[Dict]:
         """
         Query memories by role and value.
-        
+
         API-compatible with NIMAVSABridge.query()
         """
         import time
+
         start_time = time.time()
-        
+
         # Build query factors
         factors = {role: value}
-        
+
         # Select query blocks
         query_blocks = self.block_learner.select_blocks(factors)
-        
+
         # Get candidate memories from block index (sorted by overlap count)
         if self.config.use_block_index and len(self.memory_vectors) > 1000:
             candidates = self._block_index_candidates(query_blocks, top_k, limit=1000)
         else:
             candidates = list(range(len(self.memory_vectors)))
-        
+
         # Create query vector
         query_filler = self._get_filler(value)
-        
+
         if role in self.roles:
             query_vec = SparseBlockHDVector.bind(self.roles[role], query_filler)
         else:
             query_vec = query_filler
-        
+
         # Get top-k using efficient heap
-        results = self._get_top_k(query_vec, set(candidates), top_k, 
-                                  self.config.similarity_threshold)
-        
+        results = self._get_top_k(
+            query_vec, set(candidates), top_k, self.config.similarity_threshold
+        )
+
         # Update stats
         self._update_query_stats((time.time() - start_time) * 1000)
-        
+
         return results
-    
-    def semantic_query(self, query_text: str, top_k: int = 5, emotion_vector: Optional[Dict[str, float]] = None) -> List[Dict]:
+
+    def semantic_query(
+        self,
+        query_text: str,
+        top_k: int = 5,
+        emotion_vector: Optional[Dict[str, float]] = None,
+    ) -> List[Dict]:
         """
         Query memories by semantic similarity.
-        
+
         API-compatible with NIMAVSABridge.semantic_query()
         """
         import time
+
         start_time = time.time()
-        
+
         # Build query factors from text
         factors = {
             "WHO": query_text,
             "WHAT": query_text,
             "CONTEXT": query_text,
         }
-        
+
         # Encode query
         query_vec = self._encode_episode_sparse(factors)
-        
+
         # Get candidates from block index (optimized)
         if self.config.use_block_index and len(self.memory_vectors) > 1000:
-            candidates = self._block_index_candidates(query_vec.active_blocks, top_k, limit=2000)
+            candidates = self._block_index_candidates(
+                query_vec.active_blocks, top_k, limit=2000
+            )
         else:
             candidates = list(range(len(self.memory_vectors)))
-        
+
         # Get top-k efficiently
-        results = self._get_top_k(query_vec, set(candidates), top_k,
-                                  self.config.similarity_threshold,
-                                  emotion_vector=emotion_vector)
-        
+        results = self._get_top_k(
+            query_vec,
+            set(candidates),
+            top_k,
+            self.config.similarity_threshold,
+            emotion_vector=emotion_vector,
+        )
+
         # Update stats
         self._update_query_stats((time.time() - start_time) * 1000)
-        
+
         return results
-    
+
     def similarity(self, id1: int, id2: int) -> float:
         """
         Compute similarity between two memories.
-        
+
         API-compatible with VSA cache interface.
         """
         if id1 < 0 or id1 >= len(self.memory_vectors):
             raise ValueError(f"Invalid memory ID: {id1}")
         if id2 < 0 or id2 >= len(self.memory_vectors):
             raise ValueError(f"Invalid memory ID: {id2}")
-        
+
         # Check cache
         cache_key = (min(id1, id2), max(id1, id2))
         if cache_key in self._similarity_cache:
             return self._similarity_cache[cache_key]
-        
+
         # Compute
         vec1 = self.memory_vectors[id1]
         vec2 = self.memory_vectors[id2]
         sim = vec1.similarity(vec2)
-        
+
         # Cache
         if len(self._similarity_cache) < self.config.max_cache_size:
             self._similarity_cache[cache_key] = sim
-        
+
         return sim
-    
+
     def bind(self, id1: int, id2: int) -> SparseBlockHDVector:
         """
         Bind two memory vectors.
-        
+
         API-compatible with VSA bind operation.
         """
         vec1 = self.memory_vectors[id1]
         vec2 = self.memory_vectors[id2]
         return SparseBlockHDVector.bind(vec1, vec2)
-    
+
     def bundle(self, ids: List[int]) -> SparseBlockHDVector:
         """
         Bundle multiple memory vectors.
-        
+
         API-compatible with VSA bundle operation.
         """
         if not ids:
             raise ValueError("No IDs provided")
-        
+
         result = self.memory_vectors[ids[0]]
         for mem_id in ids[1:]:
             result = SparseBlockHDVector.bundle(result, self.memory_vectors[mem_id])
-        
+
         return result
-    
-    def migrate_from_dense(self, dense_vectors: List[np.ndarray], 
-                          metadata: List[Dict],
-                          factor_extractor: Optional[callable] = None):
+
+    def migrate_from_dense(
+        self,
+        dense_vectors: List[np.ndarray],
+        metadata: List[Dict],
+        factor_extractor: Optional[Callable[[Dict[str, Any]], Dict[str, str]]] = None,
+    ):
         """
         Migrate from dense vectors to sparse block format.
-        
+
         Args:
             dense_vectors: List of dense hypervectors (numpy arrays)
             metadata: List of metadata dicts
             factor_extractor: Optional function to extract factors from metadata
         """
-        print(f"🔄 Migrating {len(dense_vectors)} memories from dense to sparse block...")
-        
+        print(
+            f"🔄 Migrating {len(dense_vectors)} memories from dense to sparse block..."
+        )
+
         for i, (dense_vec, meta) in enumerate(zip(dense_vectors, metadata)):
             # Extract factors
             if factor_extractor:
@@ -932,54 +1000,53 @@ class SparseBlockMemory:
                     "WHEN": meta.get("when", ""),
                     "CONTEXT": meta.get("context", ""),
                 }
-            
+
             # Create sparse representation
             active_blocks = self.block_learner.select_blocks(factors)
-            
+
             rng = np.random.default_rng(hash(tuple(sorted(factors.items()))) % (2**31))
             sparse_vec = SparseBlockHDVector(
                 block_dim=self.config.block_dim,
                 num_blocks=self.config.num_blocks,
                 active_set=active_blocks,
-                rng=rng
+                rng=rng,
             )
-            
+
             # Store
             self.memory_vectors.append(sparse_vec)
             self.memory_metadata.append(meta)
             self.memory_factors.append(factors)
-            
+
             # Index
             self.block_learner.index_memory(len(self.memory_vectors) - 1, active_blocks)
-            
+
             if (i + 1) % 100 == 0:
                 print(f"   Migrated {i + 1}/{len(dense_vectors)}...")
-        
-        self.stats['migrated_from_dense'] = len(dense_vectors)
+
+        self.stats["migrated_from_dense"] = len(dense_vectors)
         print(f"✅ Migrated {len(dense_vectors)} memories")
-    
+
     def get_memory_usage(self) -> Dict[str, float]:
         """Get memory usage statistics."""
         # Count active blocks across all memories
-        total_active_blocks = sum(
-            len(vec.active_blocks) for vec in self.memory_vectors
-        )
-        
+        total_active_blocks = sum(len(vec.active_blocks) for vec in self.memory_vectors)
+
         # Memory calculations
         bytes_per_float = 8
         bytes_per_block = self.config.block_dim * bytes_per_float
-        
+
         # Sparse storage
         sparse_bytes = total_active_blocks * bytes_per_block
         sparse_bytes += len(self.memory_vectors) * 100  # overhead for sets
-        
+
         # Dense equivalent
         dense_bytes = len(self.memory_vectors) * self.config.total_dim * bytes_per_float
-        
+
         return {
             "memory_count": len(self.memory_vectors),
             "total_active_blocks": total_active_blocks,
-            "avg_active_blocks_per_memory": total_active_blocks / max(len(self.memory_vectors), 1),
+            "avg_active_blocks_per_memory": total_active_blocks
+            / max(len(self.memory_vectors), 1),
             "sparse_storage_mb": sparse_bytes / (1024 * 1024),
             "dense_equivalent_mb": dense_bytes / (1024 * 1024),
             "compression_ratio": dense_bytes / max(sparse_bytes, 1),
@@ -1000,11 +1067,7 @@ class SparseBlockMemory:
         Returns:
             Dictionary with dtype, shape, and data as list
         """
-        return {
-            'dtype': str(arr.dtype),
-            'shape': list(arr.shape),
-            'data': arr.tolist()
-        }
+        return {"dtype": str(arr.dtype), "shape": list(arr.shape), "data": arr.tolist()}
 
     def _deserialize_numpy(self, data: Dict[str, Any]) -> np.ndarray:
         """
@@ -1019,10 +1082,10 @@ class SparseBlockMemory:
         Returns:
             Reconstructed numpy array
         """
-        arr = np.array(data['data'], dtype=data['dtype'])
-        return arr.reshape(data['shape'])
+        arr = np.array(data["data"], dtype=data["dtype"])
+        return arr.reshape(data["shape"])
 
-    def save(self, filepath: str):
+    def save(self, filepath: Path):
         """Save memory state to file with integrity hash.
 
         SECURITY FIX: Now uses safe JSON serialization instead of pickle.
@@ -1043,10 +1106,18 @@ class SparseBlockMemory:
                     k: _numpy_to_base64(v)
                     for k, v in self.block_learner.factor_block_scores.items()
                 },
-                "factor_usage_count": {k: int(v) for k, v in self.block_learner.factor_usage_count.items()},
-                "block_activation_count": _numpy_to_base64(self.block_learner.block_activation_count),
-                "block_activation_count_dtype": str(self.block_learner.block_activation_count.dtype),
-                "block_activation_count_shape": [int(x) for x in self.block_learner.block_activation_count.shape],
+                "factor_usage_count": {
+                    k: int(v) for k, v in self.block_learner.factor_usage_count.items()
+                },
+                "block_activation_count": _numpy_to_base64(
+                    self.block_learner.block_activation_count
+                ),
+                "block_activation_count_dtype": str(
+                    self.block_learner.block_activation_count.dtype
+                ),
+                "block_activation_count_shape": [
+                    int(x) for x in self.block_learner.block_activation_count.shape
+                ],
                 "factor_block_scores_dtype": "float64",
                 "factor_block_scores_shape": [self.config.num_blocks],
             },
@@ -1079,8 +1150,8 @@ class SparseBlockMemory:
             with tempfile.NamedTemporaryFile(
                 delete=False,
                 dir=filepath.parent,
-                suffix='.tmp',
-                mode='w',
+                suffix=".tmp",
+                mode="w",
             ) as f:
                 temp_path = f.name
                 json.dump(state, f, indent=2)
@@ -1098,25 +1169,32 @@ class SparseBlockMemory:
                 "The memory data may contain non-serializable objects."
             )
 
-    def _write_integrity_sidecar(self, filepath: "Path", file_hash: str, hmac_signature: str) -> "Path":
+    def _write_integrity_sidecar(
+        self, filepath: "Path", file_hash: str, hmac_signature: str
+    ) -> "Path":
         """Write the SHA-256 / HMAC sidecar file for *filepath*.
 
         Emits a UserWarning on failure (non-fatal); returns the sidecar path.
         """
-        hash_path = filepath.with_suffix('.json.sha256')
+        hash_path = filepath.with_suffix(".json.sha256")
         try:
-            with open(hash_path, 'w') as f:
-                json.dump({
-                    'algorithm': 'sha256',
-                    'hash': file_hash,
-                    'hmac_algorithm': 'hmac-sha256',
-                    'hmac_signature': hmac_signature,
-                    'timestamp': datetime.now().isoformat(),
-                    'size': filepath.stat().st_size,
-                    'memory_count': len(self.memory_vectors),
-                }, f, indent=2)
+            with open(hash_path, "w") as f:
+                json.dump(
+                    {
+                        "algorithm": "sha256",
+                        "hash": file_hash,
+                        "hmac_algorithm": "hmac-sha256",
+                        "hmac_signature": hmac_signature,
+                        "timestamp": datetime.now().isoformat(),
+                        "size": filepath.stat().st_size,
+                        "memory_count": len(self.memory_vectors),
+                    },
+                    f,
+                    indent=2,
+                )
         except (IOError, OSError) as e:
             import warnings
+
             warnings.warn(
                 f"Failed to write integrity hash file {hash_path}: {e}\n"
                 "The main file was saved successfully, but without integrity verification. "
@@ -1143,7 +1221,9 @@ class SparseBlockMemory:
             file_hash = _compute_file_hash(Path(temp_path))
             os.replace(temp_path, filepath)
             hmac_signature = _compute_hmac_signature(filepath)
-            hash_path = self._write_integrity_sidecar(filepath, file_hash, hmac_signature)
+            hash_path = self._write_integrity_sidecar(
+                filepath, file_hash, hmac_signature
+            )
             self._apply_secure_permissions(filepath, hash_path)
             print(f"💾 Safely saved {len(self.memory_vectors)} memories to {filepath}")
         except Exception as e:
@@ -1156,7 +1236,7 @@ class SparseBlockMemory:
         temp_path = self._write_json_to_temp(state, filepath)
         self._commit_temp_file(temp_path, filepath)
 
-    def safe_save(self, filepath: str):
+    def safe_save(self, filepath: Path):
         """
         Save memory state using JSON serialization with base64-encoded numpy arrays.
 
@@ -1180,9 +1260,10 @@ class SparseBlockMemory:
         Raises IntegrityError when verification fails; emits warnings for legacy
         files that lack HMAC or a sidecar altogether.
         """
-        hash_path = filepath.with_suffix('.json.sha256')
+        hash_path = filepath.with_suffix(".json.sha256")
         if not hash_path.exists():
             import warnings
+
             warnings.warn(
                 f"No integrity hash file found for {filepath}. "
                 "Loading without verification (legacy file). "
@@ -1192,7 +1273,7 @@ class SparseBlockMemory:
             return
 
         try:
-            with open(hash_path, 'r') as f:
+            with open(hash_path, "r") as f:
                 hash_data = json.load(f)
             self._verify_hmac(filepath, hash_data)
             self._verify_hash(filepath, hash_data)
@@ -1213,7 +1294,7 @@ class SparseBlockMemory:
 
     def _verify_hmac(self, filepath: "Path", hash_data: dict) -> None:
         """Verify the stored HMAC signature when present."""
-        expected_hmac = hash_data.get('hmac_signature')
+        expected_hmac = hash_data.get("hmac_signature")
         if expected_hmac:
             if not _verify_hmac_signature(filepath, expected_hmac):
                 raise IntegrityError(
@@ -1224,6 +1305,7 @@ class SparseBlockMemory:
             return
 
         import warnings
+
         warnings.warn(
             f"File {filepath} has no HMAC signature - using legacy hash-only verification. "
             "For better security, re-save the file to add HMAC protection.",
@@ -1232,7 +1314,7 @@ class SparseBlockMemory:
 
     def _verify_hash(self, filepath: "Path", hash_data: dict) -> None:
         """Verify the stored SHA-256 hash when present."""
-        expected_hash = hash_data.get('hash')
+        expected_hash = hash_data.get("hash")
         if not expected_hash:
             return
         actual_hash = _compute_file_hash(filepath)
@@ -1248,7 +1330,7 @@ class SparseBlockMemory:
     def _load_json_state(filepath: "Path") -> dict:
         """Load JSON state from disk with corruption-aware errors."""
         try:
-            with open(filepath, 'r') as f:
+            with open(filepath, "r") as f:
                 return json.load(f)
         except json.JSONDecodeError as e:
             raise IntegrityError(
@@ -1301,18 +1383,26 @@ class SparseBlockMemory:
             bl = state["block_learner"]
             self.block_learner.factor_block_scores = {}
             score_dtype = np.dtype(bl.get("factor_block_scores_dtype", "float64"))
-            score_shape = tuple(bl.get("factor_block_scores_shape", [self.config.num_blocks]))
+            score_shape = tuple(
+                bl.get("factor_block_scores_shape", [self.config.num_blocks])
+            )
 
             for factor_key, b64_data in bl["factor_block_scores"].items():
-                self.block_learner.factor_block_scores[factor_key] = self._decode_factor_scores(
-                    filepath, factor_key, b64_data, score_dtype, score_shape
+                self.block_learner.factor_block_scores[factor_key] = (
+                    self._decode_factor_scores(
+                        filepath, factor_key, b64_data, score_dtype, score_shape
+                    )
                 )
 
             self.block_learner.factor_usage_count = bl["factor_usage_count"]
             activation_dtype = np.dtype(bl.get("block_activation_count_dtype", "int64"))
-            activation_shape = tuple(bl.get("block_activation_count_shape", [self.config.num_blocks]))
-            self.block_learner.block_activation_count = self._decode_block_activation_count(
-                filepath, bl, activation_dtype, activation_shape
+            activation_shape = tuple(
+                bl.get("block_activation_count_shape", [self.config.num_blocks])
+            )
+            self.block_learner.block_activation_count = (
+                self._decode_block_activation_count(
+                    filepath, bl, activation_dtype, activation_shape
+                )
             )
         except KeyError as e:
             raise IntegrityError(
@@ -1442,7 +1532,7 @@ class SparseBlockMemory:
     def _is_json_file(filepath: "Path") -> bool:
         """Return True if *filepath* can be parsed as JSON text."""
         try:
-            with open(filepath, 'r') as f:
+            with open(filepath, "r") as f:
                 json.load(f)
             return True
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -1452,10 +1542,11 @@ class SparseBlockMemory:
     def _warn_legacy_pickle(filepath: "Path") -> None:
         """Emit the legacy pickle deprecation warning."""
         import warnings
+
         warnings.warn(
-            f"\n{'='*70}\n"
+            f"\n{'=' * 70}\n"
             f"DEPRECATION WARNING: Loading legacy pickle format from {filepath}\n"
-            f"{'='*70}\n"
+            f"{'=' * 70}\n"
             f"Pickle deserialization is deprecated and will be removed in a future version.\n"
             f"Pickle files can execute arbitrary code and pose a security risk.\n"
             f"\n"
@@ -1466,7 +1557,7 @@ class SparseBlockMemory:
             f"\n"
             f"For more information on this security fix, see:\n"
             f"  nima_core/cognition/sparse_block_memory.py (MIGRATION GUIDE)\n"
-            f"{'='*70}\n",
+            f"{'=' * 70}\n",
             DeprecationWarning,
             stacklevel=2,
         )
@@ -1474,17 +1565,17 @@ class SparseBlockMemory:
     @staticmethod
     def _verify_legacy_pickle_integrity(filepath: "Path") -> None:
         """Best-effort SHA-256 verification for legacy pickle files."""
-        hash_path = filepath.with_suffix(filepath.suffix + '.sha256')
+        hash_path = filepath.with_suffix(filepath.suffix + ".sha256")
         if not hash_path.exists():
             print(f"⚠️  Warning: No integrity hash found for {filepath}")
             return
         try:
-            with open(hash_path, 'r') as f:
+            with open(hash_path, "r") as f:
                 hash_data = json.load(f)
-            expected_hash = hash_data.get('hash')
+            expected_hash = hash_data.get("hash")
             if not expected_hash:
                 return
-            with open(filepath, 'rb') as f:
+            with open(filepath, "rb") as f:
                 actual_hash = hashlib.sha256(f.read()).hexdigest()
             if actual_hash != expected_hash:
                 raise IntegrityError(
@@ -1510,7 +1601,9 @@ class SparseBlockMemory:
                 k: np.array(v) for k, v in bl["factor_block_scores"].items()
             }
             self.block_learner.factor_usage_count = bl["factor_usage_count"]
-            self.block_learner.block_activation_count = np.array(bl["block_activation_count"])
+            self.block_learner.block_activation_count = np.array(
+                bl["block_activation_count"]
+            )
 
         self.memory_vectors = []
         for vec_data in state["vectors"]:
@@ -1521,14 +1614,16 @@ class SparseBlockMemory:
                 rng=None,
             )
             vec.blocks = {
-                int(k): np.frombuffer(v, dtype=np.float64).reshape(self.config.block_dim)
+                int(k): np.frombuffer(v, dtype=np.float64).reshape(
+                    self.config.block_dim
+                )
                 for k, v in vec_data["blocks"].items()
             }
             self.memory_vectors.append(vec)
 
         self._rebuild_block_index(Path("<legacy-pickle>"))
 
-    def safe_load(self, filepath: str, verify: bool = True):
+    def safe_load(self, filepath: Path, verify: bool = True):
         """
         Load memory state from JSON serialization with integrity verification.
 
@@ -1562,7 +1657,7 @@ class SparseBlockMemory:
 
         print(f"💾 Safely loaded {len(self.memory_vectors)} memories from {filepath}")
 
-    def load(self, filepath: str, verify_integrity: bool = True):
+    def load(self, filepath: Path, verify_integrity: bool = True):
         """Load memory state from file with auto-detection of format (JSON or pickle).
 
         Auto-detects the file format and loads accordingly:
@@ -1583,22 +1678,25 @@ class SparseBlockMemory:
             raise FileNotFoundError(f"Memory file not found: {filepath}")
 
         if self._is_json_file(filepath):
-            self.safe_load(str(filepath), verify=verify_integrity)
+            self.safe_load(filepath, verify=verify_integrity)
             return
 
         import pickle
+
         self._warn_legacy_pickle(filepath)
         if verify_integrity:
             self._verify_legacy_pickle_integrity(filepath)
 
         # Load with pickle (verified above)
-        with open(filepath, 'rb') as f:
+        with open(filepath, "rb") as f:
             state = pickle.load(f)
 
         self._restore_legacy_pickle_state(state)
 
-        print(f"💾 Loaded {len(self.memory_vectors)} memories from {filepath} (legacy pickle format)")
-    
+        print(
+            f"💾 Loaded {len(self.memory_vectors)} memories from {filepath} (legacy pickle format)"
+        )
+
     def get_stats(self) -> Dict[str, Any]:
         """Get system statistics."""
         return {
@@ -1617,11 +1715,13 @@ class SparseBlockMemory:
 # Benchmark Utilities
 # =============================================================================
 
-def benchmark_sparse_block_memory(num_memories: int = 10000, 
-                                  num_queries: int = 100) -> Dict[str, Any]:
+
+def benchmark_sparse_block_memory(
+    num_memories: int = 10000, num_queries: int = 100
+) -> Dict[str, Any]:
     """
     Benchmark sparse block memory performance.
-    
+
     Returns:
         Benchmark results comparing sparse vs theoretical dense
     """
@@ -1629,15 +1729,15 @@ def benchmark_sparse_block_memory(num_memories: int = 10000,
     print(f"   Memories: {num_memories:,}")
     print(f"   Queries: {num_queries}")
     print("=" * 60)
-    
+
     # Create memory
     config = SparseBlockConfig()
     memory = SparseBlockMemory(config)
-    
+
     # Generate test memories
     print("\n1. Generating test memories...")
     start_time = time.time()
-    
+
     for i in range(num_memories):
         memory.store(
             who=f"Person_{i % 100}",
@@ -1646,21 +1746,21 @@ def benchmark_sparse_block_memory(num_memories: int = 10000,
             context=f"Context text for memory {i}",
             importance=np.random.random(),
         )
-    
+
     store_time = time.time() - start_time
     print(f"   Stored {num_memories} memories in {store_time:.2f}s")
-    print(f"   Rate: {num_memories/store_time:.0f} memories/sec")
-    
+    print(f"   Rate: {num_memories / store_time:.0f} memories/sec")
+
     # Memory usage
     print("\n2. Memory usage:")
     usage = memory.get_memory_usage()
     print(f"   Sparse: {usage['sparse_storage_mb']:.2f} MB")
     print(f"   Dense equivalent: {usage['dense_equivalent_mb']:.2f} MB")
     print(f"   Compression: {usage['compression_ratio']:.1f}x")
-    
+
     # Query benchmark
     print("\n3. Query performance:")
-    
+
     # Semantic queries
     query_times = []
     for i in range(num_queries):
@@ -1668,49 +1768,53 @@ def benchmark_sparse_block_memory(num_memories: int = 10000,
         start = time.time()
         results = memory.semantic_query(query_text, top_k=10)
         query_times.append((time.time() - start) * 1000)  # ms
-    
+
     avg_query_time = np.mean(query_times)
     p95_query_time = np.percentile(query_times, 95)
-    
+
     print(f"   Avg query time: {avg_query_time:.2f} ms")
     print(f"   P95 query time: {p95_query_time:.2f} ms")
-    print(f"   Queries/sec: {1000/avg_query_time:.0f}")
-    
+    print(f"   Queries/sec: {1000 / avg_query_time:.0f}")
+
     # Role-based queries
     role_times = []
     for i in range(num_queries // 2):
         start = time.time()
-        results = memory.query("WHAT", f"Event_{np.random.randint(num_memories)}", top_k=10)
+        results = memory.query(
+            "WHAT", f"Event_{np.random.randint(num_memories)}", top_k=10
+        )
         role_times.append((time.time() - start) * 1000)
-    
+
     avg_role_time = np.mean(role_times)
     print(f"   Avg role query: {avg_role_time:.2f} ms")
-    
+
     # Block learner stats
     print("\n4. Block learner statistics:")
     learner_stats = memory.block_learner.get_stats()
     print(f"   Factors learned: {learner_stats['factors_learned']}")
-    print(f"   Block usage mean: {learner_stats['block_activation_distribution']['mean']:.1f}")
-    
+    print(
+        f"   Block usage mean: {learner_stats['block_activation_distribution']['mean']:.1f}"
+    )
+
     results = {
         "num_memories": num_memories,
         "num_queries": num_queries,
         "store_time_sec": store_time,
         "store_rate": num_memories / store_time,
-        "memory_usage_mb": usage['sparse_storage_mb'],
-        "dense_equivalent_mb": usage['dense_equivalent_mb'],
-        "compression_ratio": usage['compression_ratio'],
+        "memory_usage_mb": usage["sparse_storage_mb"],
+        "dense_equivalent_mb": usage["dense_equivalent_mb"],
+        "compression_ratio": usage["compression_ratio"],
         "avg_query_ms": avg_query_time,
         "p95_query_ms": p95_query_time,
         "queries_per_sec": 1000 / avg_query_time,
         "avg_role_query_ms": avg_role_time,
-        "block_learner_factors": learner_stats['factors_learned'],
+        "block_learner_factors": learner_stats["factors_learned"],
     }
-    
+
     print("\n" + "=" * 60)
     print("✅ BENCHMARK COMPLETE")
     print("=" * 60)
-    
+
     return results
 
 
@@ -1721,57 +1825,57 @@ def compare_with_dense(num_memories: int = 5000) -> Dict[str, Any]:
     print("\n🔬 COMPARISON: Sparse vs Dense VSA")
     print(f"   Testing with {num_memories} memories")
     print("=" * 60)
-    
+
     config = SparseBlockConfig()
-    
+
     # Memory usage comparison
     sparse_memory = SparseBlockMemory(config)
-    
+
     # Dense memory simulation (using numpy)
     dense_vectors = []
-    
+
     # Generate same memories in both
     print("\n1. Populating memories...")
-    
+
     test_memories = [
         (f"Person_{i % 100}", f"Event_{i}", f"Location_{i % 50}", np.random.random())
         for i in range(num_memories)
     ]
-    
+
     # Sparse
     sparse_start = time.time()
     for who, what, where, importance in test_memories:
         sparse_memory.store(who=who, what=what, where=where, importance=importance)
     sparse_time = time.time() - sparse_start
-    
+
     # Dense (simulate 50K dense vectors)
     dense_dim = 50000
     dense_start = time.time()
     for _ in test_memories:
-        dense_vec = np.random.normal(0, 1/np.sqrt(dense_dim), dense_dim)
+        dense_vec = np.random.normal(0, 1 / np.sqrt(dense_dim), dense_dim)
         dense_vec = dense_vec / np.linalg.norm(dense_vec)
         dense_vectors.append(dense_vec)
     dense_time = time.time() - dense_start
-    
+
     print(f"   Sparse store: {sparse_time:.2f}s")
     print(f"   Dense store: {dense_time:.2f}s")
-    
+
     # Query comparison
     print("\n2. Query performance...")
-    
+
     # Sparse query
     sparse_qtimes = []
     for i in range(100):
         start = time.time()
         _ = sparse_memory.semantic_query(f"Event_{np.random.randint(num_memories)}")
         sparse_qtimes.append((time.time() - start) * 1000)
-    
+
     # Dense query (brute force cosine similarity)
     dense_qtimes = []
     for i in range(100):
-        query_vec = np.random.normal(0, 1/np.sqrt(dense_dim), dense_dim)
+        query_vec = np.random.normal(0, 1 / np.sqrt(dense_dim), dense_dim)
         query_vec = query_vec / np.linalg.norm(query_vec)
-        
+
         start = time.time()
         similarities = []
         for dv in dense_vectors:
@@ -1779,28 +1883,30 @@ def compare_with_dense(num_memories: int = 5000) -> Dict[str, Any]:
             similarities.append(sim)
         _ = np.argsort(similarities)[-10:]
         dense_qtimes.append((time.time() - start) * 1000)
-    
+
     print(f"   Sparse query: {np.mean(sparse_qtimes):.2f} ms (avg)")
     print(f"   Dense query: {np.mean(dense_qtimes):.2f} ms (avg)")
-    
+
     # Memory comparison
     print("\n3. Memory footprint...")
     sparse_usage = sparse_memory.get_memory_usage()
     dense_bytes = num_memories * dense_dim * 8  # 8 bytes per float64
-    
+
     print(f"   Sparse: {sparse_usage['sparse_storage_mb']:.2f} MB")
     print(f"   Dense: {dense_bytes / (1024**2):.2f} MB")
-    print(f"   Savings: {dense_bytes / (sparse_usage['sparse_storage_mb'] * 1024**2):.1f}x")
-    
+    print(
+        f"   Savings: {dense_bytes / (sparse_usage['sparse_storage_mb'] * 1024**2):.1f}x"
+    )
+
     return {
         "num_memories": num_memories,
         "sparse_store_time": sparse_time,
         "dense_store_time": dense_time,
         "sparse_query_ms": np.mean(sparse_qtimes),
         "dense_query_ms": np.mean(dense_qtimes),
-        "sparse_memory_mb": sparse_usage['sparse_storage_mb'],
+        "sparse_memory_mb": sparse_usage["sparse_storage_mb"],
         "dense_memory_mb": dense_bytes / (1024**2),
-        "memory_savings": dense_bytes / (sparse_usage['sparse_storage_mb'] * 1024**2),
+        "memory_savings": dense_bytes / (sparse_usage["sparse_storage_mb"] * 1024**2),
     }
 
 
@@ -1810,37 +1916,40 @@ def compare_with_dense(num_memories: int = 5000) -> Dict[str, Any]:
 
 if __name__ == "__main__":
     import argparse
-    
+
     parser = argparse.ArgumentParser(description="SparseBlockMemory")
-    parser.add_argument("action", choices=["benchmark", "compare", "demo"],
-                        help="Action to perform")
-    parser.add_argument("--memories", type=int, default=10000,
-                        help="Number of memories for benchmark")
-    parser.add_argument("--queries", type=int, default=100,
-                        help="Number of queries for benchmark")
-    
+    parser.add_argument(
+        "action", choices=["benchmark", "compare", "demo"], help="Action to perform"
+    )
+    parser.add_argument(
+        "--memories", type=int, default=10000, help="Number of memories for benchmark"
+    )
+    parser.add_argument(
+        "--queries", type=int, default=100, help="Number of queries for benchmark"
+    )
+
     args = parser.parse_args()
-    
+
     if args.action == "benchmark":
         results = benchmark_sparse_block_memory(args.memories, args.queries)
         print("\n📊 Results:")
         for k, v in results.items():
             print(f"   {k}: {v}")
-    
+
     elif args.action == "compare":
         results = compare_with_dense(args.memories)
         print("\n🔬 Comparison:")
         for k, v in results.items():
             print(f"   {k}: {v}")
-    
+
     elif args.action == "demo":
         print("\n" + "=" * 70)
         print("🧠 SparseBlockMemory DEMO")
         print("=" * 70)
-        
+
         # Create memory
         memory = SparseBlockMemory()
-        
+
         # Add memories
         print("\n1. Adding memories...")
         memories = [
@@ -1850,37 +1959,44 @@ if __name__ == "__main__":
             ("David", "asked about VSA", "research", ["curiosity"], ["learning"]),
             ("Lilu", "built sparse memory", "code", ["pride"], ["building"]),
         ]
-        
+
         for who, what, where, emotions, themes in memories:
             mid = memory.store(
-                who=who, what=what, where=where,
-                emotions=emotions, themes=themes,
-                importance=0.8
+                who=who,
+                what=what,
+                where=where,
+                emotions=emotions,
+                themes=themes,
+                importance=0.8,
             )
             print(f"   Added: {who} - {what}")
-        
+
         # Query
         print("\n2. Semantic query: 'David autonomy'")
         results = memory.semantic_query("David autonomy", top_k=3)
         for r in results:
-            print(f"   [{r['score']:.3f}] {r['metadata']['who']}: {r['metadata']['what']}")
-        
+            print(
+                f"   [{r['score']:.3f}] {r['metadata']['who']}: {r['metadata']['what']}"
+            )
+
         print("\n3. Role query: WHAT='heart emoji'")
         results = memory.query("WHAT", "heart emoji", top_k=3)
         for r in results:
-            print(f"   [{r['score']:.3f}] {r['metadata']['who']}: {r['metadata']['what']}")
-        
+            print(
+                f"   [{r['score']:.3f}] {r['metadata']['who']}: {r['metadata']['what']}"
+            )
+
         # Stats
         print("\n4. Statistics:")
         stats = memory.get_stats()
         print(f"   Memories: {stats['total_memories']}")
         print(f"   Dimensions: {stats['vsa_dimension']:,}")
         print(f"   Block structure: {stats['block_structure']}")
-        
-        usage = stats['memory_usage']
+
+        usage = stats["memory_usage"]
         print(f"   Memory usage: {usage['sparse_storage_mb']:.4f} MB")
         print(f"   Compression: {usage['compression_ratio']:.1f}x")
-        
+
         print("\n" + "=" * 70)
         print("✅ DEMO COMPLETE")
         print("=" * 70)
