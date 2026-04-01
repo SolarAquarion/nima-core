@@ -361,9 +361,6 @@ async def health() -> Dict[str, Any]:
 # AFFECTIVE CORE: Next-Generation API Endpoints
 # ═══════════════════════════════════════════════════════════════════════════════
 
-from pydantic import BaseModel
-from typing import List
-
 
 class AffectiveRetrieveRequest(BaseModel):
     target_affect: List[float]
@@ -381,6 +378,7 @@ class AffectiveRetrieveResponse(BaseModel):
 async def retrieve_affective(
     req: AffectiveRetrieveRequest,
 ) -> AffectiveRetrieveResponse:
+    conn = None
     try:
         from nima_core.storage.unified_db import (
             retrieve_affectively_resonant_memories,
@@ -409,6 +407,12 @@ async def retrieve_affective(
     except Exception as exc:
         logger.error("retrieve_affective: %s", exc, exc_info=True)
         return AffectiveRetrieveResponse(memories=[], count=0, target_affect="error")
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 class EntityAffectRequest(BaseModel):
@@ -1008,6 +1012,7 @@ def _tag_memories_with_affect(
         store_memory_affective_tag,
     )
 
+    conn = None
     try:
         conn = get_unified_conn()
 
@@ -1019,12 +1024,19 @@ def _tag_memories_with_affect(
 
         store_memory_affective_tag(conn, input_id, user_vec)
         store_memory_affective_tag(conn, output_id, agent_vec)
+        conn.commit()
 
         logger.debug(
             "_tag_memories_with_affect: input=%d output=%d", input_id, output_id
         )
     except Exception as exc:
         logger.debug("_tag_memories_with_affect: non-fatal error: %s", exc)
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _affects_to_vector(affects: dict) -> list:

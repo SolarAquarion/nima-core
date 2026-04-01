@@ -46,6 +46,10 @@ _ALLOWED_TABLES = frozenset(
         "memory_entities",
         "knowledge_relations",
         "memory_kernels",
+        # Affective Core tables
+        "memory_affective_tags",
+        "entity_affective_profiles",
+        "response_patterns",
     }
 )
 
@@ -1469,14 +1473,3 @@ def get_optimal_response_pattern(
                 }
 
     return best
-
-
-# Update _ALLOWED_TABLES to include new affective tables
-_ALLOWED_TABLES = frozenset(
-    _ALLOWED_TABLES
-    | {
-        "memory_affective_tags",
-        "entity_affective_profiles",
-        "response_patterns",
-    }
-)

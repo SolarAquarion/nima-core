@@ -462,8 +462,6 @@ def example_next_gen_affective_retrieval():
     """
     Example: Affect-guided memory retrieval.
     """
-    from nima_core.cache import CachedEmbedder, get_cached_embedder
-
     # Current emotional state
     current_affect = np.array([0.2, 0.1, 0.6, 0.1, 0.3, 0.5, 0.2], dtype=np.float32)
     # High FEAR and PANIC — agent is anxious

@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+import numpy as np
+
 from nima_core.config import NIMA_DB_PATH
 from nima_core.storage.unified_db import get_unified_conn, unified_retrieve
 from nima_core.embeddings import embed
@@ -331,15 +333,13 @@ class FederationAffectiveState:
         if not self.registry.is_federated():
             return
 
-        import json
-        import requests
-
         payload = {
             "gateway_id": self.gateway_id,
             "affect_vector": affect_vector,
             "timestamp": int(now * 1000),
         }
 
+        success = False
         gateways = self.registry.get_enabled_gateways()
         for gw in gateways:
             if gw.gateway_id == self.gateway_id:
@@ -352,9 +352,12 @@ class FederationAffectiveState:
                     timeout=2,
                 )
                 if response.status_code == 200:
-                    self.last_broadcast = now
+                    success = True
             except Exception as e:
-                logger.debug("Affect broadcast to %s failed: %s", gw.gateway_id, e)
+                logger.warning("Affect broadcast to %s failed: %s", gw.gateway_id, e)
+
+        if success:
+            self.last_broadcast = now
 
     def receive_affect_broadcast(
         self, gateway_id: str, affect_vector: List[float]
@@ -370,8 +373,6 @@ class FederationAffectiveState:
             return
 
         # Average across all neighbor states
-        import numpy as np
-
         all_affects = list(self.neighbor_states.values())
         self.collective_affect = np.mean(all_affects, axis=0).tolist()
 

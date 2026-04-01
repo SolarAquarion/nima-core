@@ -24,7 +24,20 @@ from nima_core import get_archetype
 guardian = get_archetype("guardian")
 ```
 
-Available: guardian, companion, mentor, explorer, jester, healer, sentinel
+Available: guardian, explorer, trickster, stoic, empath, warrior, sage, nurturer, rebel, sentinel
+
+| Archetype | Description |
+|-----------|-------------|
+| **guardian** | Protective, alert, caring |
+| **explorer** | Curious, adventurous |
+| **trickster** | Playful, mischievous |
+| **stoic** | Calm, measured |
+| **empath** | Deep feeling, high care |
+| **warrior** | Action-oriented, higher rage tolerance |
+| **sage** | Wisdom-seeking, balanced |
+| **nurturer** | Maximum care, gentle |
+| **rebel** | Independent, defiant |
+| **sentinel** | Vigilant, watchful, anxious |
 
 ---
 
