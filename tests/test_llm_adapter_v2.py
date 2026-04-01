@@ -219,7 +219,7 @@ class TestLLMClientExtraction:
 
     def test_successful_extraction(self, mock_llm_response):
         with patch(
-            "nima_core.llm_adapter_v2.llm_complete", return_value=mock_llm_response
+            "nima_core.llm_adapter.llm_complete", return_value=mock_llm_response
         ):
             client = LLMClient()
             result = client.extract_entities("Alice works at Acme Corp")
@@ -230,7 +230,7 @@ class TestLLMClientExtraction:
             assert result.entities[0].name == "Alice"
 
     def test_empty_response(self):
-        with patch("nima_core.llm_adapter_v2.llm_complete", return_value=None):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=None):
             client = LLMClient()
             result = client.extract_entities("Some text")
 
@@ -239,7 +239,7 @@ class TestLLMClientExtraction:
 
     def test_malformed_json(self):
         with patch(
-            "nima_core.llm_adapter_v2.llm_complete", return_value="not valid json"
+            "nima_core.llm_adapter.llm_complete", return_value="not valid json"
         ):
             client = LLMClient()
             result = client.extract_entities("Some text")
@@ -250,7 +250,7 @@ class TestLLMClientExtraction:
     def test_partial_json_recovery(self):
         # Simulate partial JSON that can be recovered
         partial = '{"entities": [{"name": "Test", "type": "Person"}], "relations": []}'
-        with patch("nima_core.llm_adapter_v2.llm_complete", return_value=partial):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=partial):
             client = LLMClient()
             result = client.extract_entities("Some text")
 
@@ -258,7 +258,7 @@ class TestLLMClientExtraction:
             assert result.has_data or result.is_failure
 
     def test_circuit_breaker_opens(self):
-        with patch("nima_core.llm_adapter_v2.llm_complete", return_value=None):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=None):
             client = LLMClient()
             client.circuit.config.failure_threshold = 2
 
@@ -286,7 +286,7 @@ class TestLLMClientChatJson:
             }
         )
 
-        with patch("nima_core.llm_adapter_v2.llm_complete", return_value=response):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=response):
             client = LLMClient()
             messages = [
                 {"role": "user", "content": "Extract entities from: Hello world"},
@@ -297,7 +297,7 @@ class TestLLMClientChatJson:
             assert isinstance(result["entities"], list)
 
     def test_chat_json_failure_raises(self):
-        with patch("nima_core.llm_adapter_v2.llm_complete", return_value=None):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=None):
             client = LLMClient()
             messages = [{"role": "user", "content": "Test"}]
 
@@ -311,19 +311,19 @@ class TestResponseCleaning:
     def test_remove_markdown_fences(self):
         client = LLMClient()
         dirty = '```json\n{"key": "value"}\n```'
-        clean = client._clean_json_response(dirty)
+        clean = client._clean_response(dirty)
         assert clean == '{"key": "value"}'
 
     def test_remove_plain_fences(self):
         client = LLMClient()
         dirty = '```\n{"key": "value"}\n```'
-        clean = client._clean_json_response(dirty)
+        clean = client._clean_response(dirty)
         assert clean == '{"key": "value"}'
 
     def test_already_clean(self):
         client = LLMClient()
         clean_input = '{"key": "value"}'
-        clean = client._clean_json_response(clean_input)
+        clean = client._clean_response(clean_input)
         assert clean == clean_input
 
 
@@ -434,9 +434,9 @@ class TestIntegration:
                 {"entities": [{"name": "Recovered", "type": "Test"}], "relations": []}
             )
 
-        with patch("nima_core.llm_adapter_v2.llm_complete", side_effect=mock_primary):
+        with patch("nima_core.llm_adapter.llm_complete", side_effect=mock_primary):
             with patch(
-                "nima_core.llm_adapter_v2.llm_complete_with_fallback",
+                "nima_core.llm_adapter.llm_complete_with_fallback",
                 side_effect=mock_fallback,
             ):
                 client = LLMClient()

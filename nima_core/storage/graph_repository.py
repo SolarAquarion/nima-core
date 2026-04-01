@@ -98,6 +98,14 @@ class GraphRepository:
                     relations_added INTEGER
                 );
 
+                CREATE TABLE IF NOT EXISTS entity_processing_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    idempotent_key TEXT UNIQUE NOT NULL,
+                    entity_id INTEGER NOT NULL,
+                    processed_at TEXT NOT NULL,
+                    FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_entity_name ON entities(name);
                 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
                 CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
@@ -105,6 +113,7 @@ class GraphRepository:
                 CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp ON ner_extraction_log(timestamp);
                 CREATE INDEX IF NOT EXISTS idx_ner_log_memory_id ON ner_extraction_log(memory_id);
                 CREATE INDEX IF NOT EXISTS idx_edges_ner_source ON edges(ner_source);
+                CREATE INDEX IF NOT EXISTS idx_entity_processing_key ON entity_processing_log(idempotent_key);
                 """
             )
             conn.commit()

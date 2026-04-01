@@ -27,7 +27,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, TypeVar, Union
 
@@ -90,8 +90,8 @@ class ExtractionResult:
     """Result of entity/relation extraction."""
 
     status: ResultStatus
-    entities: List[Entity] = None
-    relations: List[Relation] = None
+    entities: Optional[List[Entity]] = None
+    relations: Optional[List[Relation]] = None
     error: Optional[str] = None
     raw_response: Optional[str] = None
     attempts: int = 0
@@ -126,8 +126,12 @@ class ExtractionResult:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "status": self.status.value,
-            "entities": [e.model_dump() for e in self.entities],
-            "relations": [r.model_dump() for r in self.relations],
+            "entities": [e.model_dump() for e in self.entities]
+            if self.entities
+            else [],
+            "relations": [r.model_dump() for r in self.relations]
+            if self.relations
+            else [],
             "error": self.error,
             "attempts": self.attempts,
             "latency_ms": self.latency_ms,
@@ -142,6 +146,7 @@ class RetryConfig:
     base_delay: float = 1.0
     max_delay: float = 10.0
     exponential_base: float = 2.0
+    jitter: bool = True
 
 
 @dataclass
@@ -162,6 +167,10 @@ class ProviderConfig:
     temperature: float = 0.1
     max_tokens: int = 4096
     timeout: int = 30
+    system_prompt_template: str = field(default_factory=lambda: _DEFAULT_SYSTEM_PROMPT)
+
+
+_DEFAULT_SYSTEM_PROMPT = """You are a helpful AI assistant. Extract entities and relations from the text according to the ontology."""
 
 
 class _CircuitBreaker:
@@ -351,8 +360,9 @@ class LLMClient:
         )
 
         if response is None and self.fallback_config:
+            fallback_config = self.fallback_config
             response, fallback_attempts, fallback_latency = self._execute_with_retry(
-                lambda: self._call_llm(text, system, self.fallback_config),
+                lambda: self._call_llm(text, system, fallback_config),
                 "Fallback LLM extraction",
             )
             attempts += fallback_attempts
@@ -427,8 +437,12 @@ Return ONLY valid JSON:
 
         if result.is_success or result.is_partial:
             return {
-                "entities": [e.model_dump() for e in result.entities],
-                "relations": [r.model_dump() for r in result.relations],
+                "entities": [e.model_dump() for e in result.entities]
+                if result.entities
+                else [],
+                "relations": [r.model_dump() for r in result.relations]
+                if result.relations
+                else [],
             }
 
         raise ValueError(f"LLM extraction failed: {result.error}")

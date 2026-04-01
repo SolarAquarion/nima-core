@@ -5,11 +5,13 @@ NIMA Precognition — Proposal #4: Precognitive Memory Injection
 Mine temporal patterns from memory, generate predictions via LLM,
 and inject the most relevant precognitions into agent prompts.
 
-v3.0: Refactored with:
-- Lazy DB initialization (no eager side effects)
-- Circuit breaker pattern for graceful degradation
-- Separated context generation from mining logic
-- Unified entry points
+v4.0: Fully decoupled architecture with separated concerns:
+- PatternMiner: Pattern extraction (DB reads only)
+- PrecognitionPredictor: LLM generation (pure function)
+- PrecognitionStorage: Persistence (writes only)
+- ContextGenerator: Prompt formatting
+- CircuitBreaker: Graceful degradation
+- NimaPrecognition: Thin orchestration layer
 
 Usage:
     from nima_core.precognition import NimaPrecognition, mine
@@ -28,13 +30,19 @@ from __future__ import annotations
 from typing import Any, Dict
 
 try:
-    from .engine import NimaPrecognition
-    from .context_generator import ContextGenerator
     from .circuit_breaker import CircuitBreaker, CircuitState
+    from .context_generator import ContextGenerator
+    from .engine import NimaPrecognition
+    from .miner import PatternMiner
+    from .predictor import PrecognitionPredictor, filter_patterns
+    from .storage import PrecognitionStorage
 except ImportError:
-    from nima_core.precognition.engine import NimaPrecognition
-    from nima_core.precognition.context_generator import ContextGenerator
     from nima_core.precognition.circuit_breaker import CircuitBreaker, CircuitState
+    from nima_core.precognition.context_generator import ContextGenerator
+    from nima_core.precognition.engine import NimaPrecognition
+    from nima_core.precognition.miner import PatternMiner
+    from nima_core.precognition.predictor import PrecognitionPredictor, filter_patterns
+    from nima_core.precognition.storage import PrecognitionStorage
 
 
 def mine(**kwargs: Any) -> Dict[str, Any]:
@@ -71,10 +79,17 @@ def inject(task: str, **kwargs: Any) -> str:
 
 
 __all__ = [
+    # Core orchestration
     "NimaPrecognition",
+    # Entry points
+    "mine",
+    "inject",
+    # Components (for advanced usage)
+    "PatternMiner",
+    "PrecognitionPredictor",
+    "PrecognitionStorage",
     "ContextGenerator",
     "CircuitBreaker",
     "CircuitState",
-    "mine",
-    "inject",
+    "filter_patterns",
 ]
