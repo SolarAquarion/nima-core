@@ -38,6 +38,13 @@ from nima_core.config import NIMA_DB_PATH
 from nima_core.llm_config import resolve_llm_config
 from nima_core.storage.unified_db import get_memories_by_entity, get_unified_conn
 
+try:
+    from .context_generator import ContextGenerator
+    from .circuit_breaker import CircuitBreaker
+except ImportError:
+    from nima_core.precognition.context_generator import ContextGenerator
+    from nima_core.precognition.circuit_breaker import CircuitBreaker
+
 logger = logging.getLogger(__name__)
 
 
@@ -98,7 +105,14 @@ class NimaPrecognition:
         self.min_prediction_confidence = float(min_prediction_confidence)
         self.min_predictions_to_store = max(1, int(min_predictions_to_store))
         self._conn: Optional[sqlite3.Connection] = None
-        self._get_conn()
+        # Lazy initialization - no eager DB connection
+        self._context_gen: Optional[ContextGenerator] = None
+        # Circuit breaker for DB operations
+        self._db_breaker = CircuitBreaker(
+            name="precognition_db",
+            failure_threshold=3,
+            recovery_timeout=30.0,
+        )
 
     # ── Context manager / cleanup ─────────────────────────────────────────────
 
@@ -620,19 +634,11 @@ class NimaPrecognition:
     def inject(self, task: str, top_k: int = 3) -> str:
         """Inject relevant precognitions into a task prompt."""
         relevant = self.get_relevant(task, top_k=top_k)
-        if not relevant:
-            return task
 
-        lines = ["## PRECOGNITIVE CONTEXT", "Patterns suggest these may be relevant:"]
-        for p in relevant:
-            conf_pct = int(p["confidence"] * 100)
-            line = f"• {p['what']} (confidence: {conf_pct}%)"
-            if p.get("who"):
-                line += f" — likely involves {p['who']}"
-            lines.append(line)
-        lines.append("")
+        if self._context_gen is None:
+            self._context_gen = ContextGenerator()
 
-        return "\n".join(lines) + task
+        return self._context_gen.inject(task, relevant, top_k)
 
     # ── Full Cycle ────────────────────────────────────────────────────────────
 
