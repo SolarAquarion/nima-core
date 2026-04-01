@@ -1,6 +1,6 @@
 {
   "name": "nima-openclaw-plugin",
-  "version": "2.0.0",
+  "version": "3.2.0",
   "description": "NIMA 2.0 native OpenClaw memory slot plugin",
   "type": "module",
   "main": "index.js",

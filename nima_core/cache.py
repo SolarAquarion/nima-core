@@ -26,11 +26,9 @@ import threading
 import time
 from collections import OrderedDict
 from typing import Dict, List, Optional, Tuple, Any
-from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
-from nima_core.embeddings import embed_batch, EMBEDDING_DIM
+from nima_core.embeddings import embed_batch
 
 
 class LRUEmbeddingCache:
@@ -52,7 +50,7 @@ class LRUEmbeddingCache:
         with self._lock:
             if key in self._cache:
                 emb, timestamp = self._cache[key]
-                if self.ttl and (time.time() - timestamp) > self.ttl:
+                if self.ttl is not None and (time.time() - timestamp) > self.ttl:
                     del self._cache[key]
                     self._misses += 1
                     return None

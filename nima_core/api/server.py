@@ -69,7 +69,7 @@ logger = logging.getLogger("nima.api")
 app = FastAPI(
     title="NIMA Memory API",
     description="Local memory API for NIMA 2.0 OpenClaw plugin",
-    version="2.0.0",
+    version="3.2.0",
 )
 
 app.add_middleware(
@@ -348,7 +348,7 @@ async def health() -> Dict[str, Any]:
 
     return {
         "ok": True,
-        "version": "2.0.0",
+        "version": "3.2.0",
         "storage": {
             "unified_db": str(NIMA_DB_PATH),
             "unified_exists": unified_ok,

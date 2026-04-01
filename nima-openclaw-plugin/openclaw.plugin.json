@@ -2,7 +2,7 @@
   "id": "nima-openclaw-plugin",
   "name": "NIMA 2.0 Memory + Affect Plugin",
   "description": "Unified NIMA plugin: memory retrieval/persistence + Panksepp affect system. Supersedes nima-recall-live and nima-affect.",
-  "version": "3.0.0",
+  "version": "3.2.0",
   "kind": "memory",
   "slot": "memory",
   "events": [

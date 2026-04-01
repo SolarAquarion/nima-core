@@ -5,7 +5,7 @@ version: 3.2.0
 metadata: {"clawdbot":{"emoji":"🧠","requires":{"bins":["python3","node"],"env":["NIMA_DATA_DIR"]},"optional_env":{"NIMA_EMBEDDER":"voyage|openai|local (default: local)","VOYAGE_API_KEY":"Required when NIMA_EMBEDDER=voyage","OPENAI_API_KEY":"Required when NIMA_EMBEDDER=openai"},"permissions":{"reads":["~/.openclaw/agents/*/sessions/*.jsonl"],"writes":["~/.nima/"],"network":["voyage.ai (conditional)","openai.com (conditional)"]},"slot":"memory"}}
 ---
 
-# NIMA Core 3.2
+# NIMA Core 3.2.0
 
 **Neural Integrated Memory Architecture** — A complete memory system for AI agents with emotional intelligence.
 

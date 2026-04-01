@@ -66,7 +66,7 @@
 |-------|--------|
 | `http://100.113.79.105:9766/sse` | TIMEOUT (exit 28) — remote host unreachable from this machine |
 | `http://localhost:8766/` | `{"detail":"Not Found"}` — server running, route not found at root |
-| `http://localhost:8766/health` | `{"ok":true,"version":"2.0.0","storage":{"graph_sqlite":"/Users/nova/.nima/memory/nima.db","graph_exists":true}}` |
+| `http://localhost:8766/health` | `{"ok":true,"version":"3.2.0","storage":{"unified_db":"/Users/nova/.nima/memory/nima.db","unified_exists":true}}` |
 | `ps aux \| grep nima` | PID 84552 running: `/Users/nova/.openclaw/workspace/nima-core/.venv/bin/python -m nima_core.api.server` |
 | DB file present | Yes: `/Users/nova/.nima/memory/nima.db` (35 MB, modified 2026-03-29 06:11) |
 

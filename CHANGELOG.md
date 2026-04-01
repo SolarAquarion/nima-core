@@ -5,6 +5,32 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-04-01 (The Unified Era)
+
+### Added
+- **Unified Database** — Single `nima.db` with `sqlite-vec` + GraphQLite + sqlean extensions replacing split storage (graph.sqlite + ladybug.lbug)
+- **Knowledge Graph** — Automatic entity/relation extraction from conversations via MemoryKernelExtractor and KnowledgeMiner
+  - New tables: `entities`, `memory_entities`, `knowledge_relations`, `memory_kernels`
+  - Helper functions: `get_memory_with_entities`, `get_memories_by_entity`, `get_entity_relationships`
+- **Federation Layer** — Multi-gateway memory querying via GatewayRegistry and FederationClient
+  - Query across multiple NIMA instances with `query_local`, `query_federated`, `query_hybrid`
+- **MCP Server** — Full Model Context Protocol server implementation
+  - Resources: `memory://query`, `memory://entity/{name}`, `profile://{user_id}`
+  - Tools: `query_memories`, `store_memory`, `get_profile`
+  - Prompts: `context_injection`
+- **Workspace Context Tracking** — Every memory now stores `workspace_path` for "where is it?" queries
+
+### Changed
+- **Version Unified** — All version references aligned to 3.2.0 (was inconsistent: 2.3.0, 3.1.0, 3.1.5 across files)
+- **API Port** — Tools/agents share gateway memory via `http://localhost:8766` (same baseUrl)
+- **Schema Fixes** — `tool_call_memories` table aligned with API requirements
+
+### Deprecated
+- Split database architecture (graph.sqlite + LadybugDB) — migration scripts provided
+
+### Removed
+- LadybugDB dependency in favor of unified SQLite with extensions
+
 ## [3.1.0] - 2026-03-20
 
 ### Added

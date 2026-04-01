@@ -175,14 +175,14 @@ def _create_schema(conn: Any) -> None:
             updated_at INTEGER  -- Unix epoch
         );
 
-        -- Hebbian edge weights
+        -- Hebbian edge weights (node_a, node_b for hebbian_updater compatibility)
         CREATE TABLE IF NOT EXISTS hebbian_edges (
-            id INTEGER PRIMARY KEY,
-            source_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
-            target_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
-            weight REAL DEFAULT 1.0,
-            co_occurrences INTEGER DEFAULT 1,
-            last_updated INTEGER  -- Unix epoch
+            node_a INTEGER NOT NULL,
+            node_b INTEGER NOT NULL,
+            weight REAL NOT NULL DEFAULT 0.0,
+            co_activations INTEGER NOT NULL DEFAULT 0,
+            last_updated INTEGER,  -- Unix epoch
+            PRIMARY KEY (node_a, node_b)
         );
 
         -- Embedding cache
@@ -291,6 +291,7 @@ def _create_schema(conn: Any) -> None:
             success INTEGER DEFAULT 1,
             timestamp INTEGER,
             session_key TEXT,
+            turn_id TEXT,
             created_at INTEGER  -- Unix epoch
         );
 
@@ -400,16 +401,22 @@ def unified_retrieve(
         vec_scores = {}
 
     if query_text:
-        fts_rows = conn.execute(
-            """
-            SELECT rowid, rank FROM memory_fts
-            WHERE memory_fts MATCH ?
-            ORDER BY rank
-            LIMIT ?
-            """,
-            (query_text, limit * 3),
-        ).fetchall()
-        fts_scores = {row[0]: row[1] for row in fts_rows}
+        # Escape FTS5 special characters (quotes, AND, OR, NOT)
+        fts_query = query_text.replace("'", "''").replace('"', '""')
+        try:
+            fts_rows = conn.execute(
+                """
+                SELECT rowid, rank FROM memory_fts
+                WHERE memory_fts MATCH ?
+                ORDER BY rank
+                LIMIT ?
+                """,
+                (fts_query, limit * 3),
+            ).fetchall()
+            fts_scores = {row[0]: row[1] for row in fts_rows}
+        except Exception:
+            # FTS5 error (e.g., syntax error) - fall back to empty
+            fts_scores = {}
     else:
         fts_scores = {}
 
