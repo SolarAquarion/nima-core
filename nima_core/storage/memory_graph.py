@@ -113,10 +113,10 @@ class NEREnrichmentWorker:
             )
             self._thread.start()
 
-    def submit(self, memory_idx: int, text: str) -> None:
+    def submit(self, memory_id: int, text: str) -> None:
         if not self.enabled or not text.strip():
             return
-        self._queue.put((memory_idx, text))
+        self._queue.put((memory_id, text))
 
     def _run(self) -> None:
         extractor = self.graph.ner_extractor or KnowledgeMiner(
@@ -124,7 +124,7 @@ class NEREnrichmentWorker:
         )
         while not self._stop.is_set():
             try:
-                memory_idx, text = self._queue.get(timeout=0.25)
+                memory_id, text = self._queue.get(timeout=0.25)
             except queue.Empty:
                 continue
 
@@ -132,11 +132,11 @@ class NEREnrichmentWorker:
             try:
                 result = extractor.extract(text, NIMA_ONTOLOGY)
                 latency_ms = int((time.perf_counter() - started) * 1000)
-                self.graph._log_ner_extraction(memory_idx, text, result, latency_ms)
-                self.graph.apply_ner_enrichment(memory_idx, result)
+                self.graph._log_ner_extraction(memory_id, text, result, latency_ms)
+                self.graph.apply_ner_enrichment(memory_id, result)
             except Exception as exc:  # pragma: no cover
                 logger.warning(
-                    "NER enrichment failed for memory %s: %s", memory_idx, exc
+                    "NER enrichment failed for memory %s: %s", memory_id, exc
                 )
             finally:
                 self._queue.task_done()
@@ -397,21 +397,21 @@ class MemoryGraph:
     def _upsert_memory_entity_link(
         self,
         conn: sqlite3.Connection,
-        memory_idx: int,
+        memory_id: int,
         entity_id: int,
         role: str,
     ) -> None:
         conn.execute(
             """
-            INSERT OR IGNORE INTO memory_entities (memory_idx, entity_id, role, enriched_at)
+            INSERT OR IGNORE INTO memory_entities (memory_id, entity_id, role, enriched_at)
             VALUES (?, ?, ?, NULL)
             """,
-            (memory_idx, entity_id, role),
+            (memory_id, entity_id, role),
         )
 
     def _log_ner_extraction(
         self,
-        memory_idx: int,
+        memory_id: int,
         text: str,
         result: Dict[str, Any],
         latency_ms: int = 0,
@@ -421,13 +421,13 @@ class MemoryGraph:
                 """
                 INSERT INTO ner_extraction_log
                 (
-                    memory_idx, text_hash, entities_found, relations_found, model_used,
+                    memory_id, text_hash, entities_found, relations_found, model_used,
                     latency_ms, timestamp, attempted_at, status, entities_added, relations_added
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    memory_idx,
+                    memory_id,
                     hashlib.sha256(text.encode()).hexdigest()[:16],
                     len(result.get("entities", [])),
                     len(result.get("relations", [])),
@@ -635,7 +635,7 @@ class MemoryGraph:
                     """
                     INSERT INTO ner_extraction_log
                     (
-                        memory_idx, text_hash, entities_found, relations_found, model_used,
+                        memory_id, text_hash, entities_found, relations_found, model_used,
                         latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -666,7 +666,7 @@ class MemoryGraph:
 
         return stats
 
-    def apply_ner_enrichment(self, memory_idx: int, result: Dict[str, Any]) -> None:
+    def apply_ner_enrichment(self, memory_id: int, result: Dict[str, Any]) -> None:
         payload = self._coerce_ner_result(result)
 
         with self._connect() as conn:
@@ -686,7 +686,7 @@ class MemoryGraph:
                 entity_ids[name.lower()] = entity_id
                 self._upsert_memory_entity_link(
                     conn,
-                    memory_idx,
+                    memory_id,
                     entity_id,
                     entity_type.lower(),
                 )
@@ -710,9 +710,9 @@ class MemoryGraph:
                 """
                 UPDATE memory_entities
                 SET enriched_at = ?
-                WHERE memory_idx = ? AND enriched_at IS NULL
+                WHERE memory_id = ? AND enriched_at IS NULL
                 """,
-                (_now_iso(), memory_idx),
+                (_now_iso(), memory_id),
             )
             conn.commit()
 
@@ -720,10 +720,10 @@ class MemoryGraph:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT DISTINCT memory_idx
+                SELECT DISTINCT memory_id
                 FROM memory_entities
                 WHERE enriched_at IS NULL
-                ORDER BY memory_idx
+                ORDER BY memory_id
                 LIMIT ?
                 """,
                 (limit,),
