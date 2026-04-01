@@ -76,17 +76,17 @@ NIMA 3.2.0 represents a complete architectural unification. Everything now flows
 
 ## 🧠 What Makes NIMA Different
 
-Three hooks run invisibly on every message:
+Three **memory processors** run invisibly on every message:
 
-| Hook | Does |
-|------|------|
-| **nima-memory** | Captures conversation → filters noise → stores semantically |
-| **nima-recall-live** | Searches relevant memories → injects as context before LLM responds |
-| **nima-affect** | Reads emotional tone → updates your bot's real-time affect state |
+| Processor | Does |
+|-----------|------|
+| **Capture** (`nima-memory`) | Records conversation → filters noise → stores semantically |
+| **Recall** (`nima-recall-live`) | Searches relevant memories → injects as context before LLM responds |
+| **Affect** (`nima-affect`) | Reads emotional tone → updates your bot's real-time affect state |
 
 That third one? **Nobody else does that.**
 
-Under the hood, all hooks now write/read from a unified SQLite database (`nima.db`) with `sqlite-vec` and GraphQLite extensions enabled.
+Under the hood, all processors now write/read from a unified SQLite database (`nima.db`) with `sqlite-vec` and GraphQLite extensions enabled.
 
 ---
 

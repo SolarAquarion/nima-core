@@ -76,13 +76,17 @@ Done. Your bot now has persistent memory.
   DATABASE (~/.nima/memory/nima.db)
 ```
 
-### Hook Event Order
+### Event Processing Order
 
-| Hook | Event | What It Does |
-|------|-------|--------------|
-| **nima-affect** | `message_received` | Detects emotions → Updates 7-affect state |
-| **nima-recall-live** | `before_agent_start` | Searches memories → Injects context |
-| **nima-memory** | `agent_end` | Captures conversation → Stores in DB |
+When using the unified `memory` slot, three processors handle different lifecycle events:
+
+| Processor | Event | What It Does |
+|-----------|-------|--------------|
+| **Affect** | `message_received` | Detects emotions → Updates 7-affect state |
+| **Recall** | `before_agent_start` | Searches memories → Injects context |
+| **Capture** | `agent_end` | Captures conversation → Stores in DB |
+
+> **Note:** Legacy hook names (`nima-affect`, `nima-recall-live`, `nima-memory`) are still used internally but OpenClaw 3.x+ manages them through the unified `memory` slot.
 
 ---
 
@@ -130,11 +134,39 @@ No extra database file or backend switch is required.
 
 ---
 
-## Hook Configuration
+## Plugin Configuration
 
-### Adding to openclaw.json
+### Slot-Based Configuration (Recommended for NIMA 3.2.0+)
 
-Add this to `~/.openclaw/openclaw.json`:
+OpenClaw 3.x supports **plugin slots** — a unified memory slot that handles capture, recall, and affect in one plugin:
+
+Add to `~/.openclaw/openclaw.json`:
+
+```json
+{
+  "plugins": {
+    "slots": {
+      "memory": "nima-openclaw-plugin"
+    },
+    "entries": {
+      "nima-openclaw-plugin": {
+        "enabled": true,
+        "identity_name": "your_bot_name",
+        "baseline": "guardian",
+        "skipSubagents": true,
+        "skipHeartbeats": true,
+        "affectEnabled": true
+      }
+    }
+  }
+}
+```
+
+**Replace `your_bot_name`** with your agent's name (e.g., "lilu", "assistant", etc.)
+
+### Legacy Hook Configuration (Pre-3.2.0)
+
+For older OpenClaw versions, use individual hook entries:
 
 ```json
 {
@@ -156,8 +188,6 @@ Add this to `~/.openclaw/openclaw.json`:
   }
 }
 ```
-
-**Replace `your_bot_name`** with your agent's name (e.g., "lilu", "assistant", etc.)
 
 ### nima-memory (Captures Memories)
 
