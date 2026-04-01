@@ -74,7 +74,6 @@ __all__ = [
     "AFFECT_UPDATE_MS",
     "MEMORY_STORE_MS",
     "get_pool",
-    # Cache
     "CachedEmbedder",
     "LRUEmbeddingCache",
     "FastMemoryIndex",

@@ -45,7 +45,7 @@ class LRUEmbeddingCache:
         self._misses = 0
 
     def _hash(self, text: str) -> str:
-        return hashlib.md5(text.encode()).hexdigest()
+        return hashlib.sha256(text.encode()).hexdigest()
 
     def get(self, text: str) -> Optional[List[float]]:
         key = self._hash(text)
@@ -197,22 +197,20 @@ class FastMemoryIndex:
     """
 
     def __init__(self):
-        self._embeddings: Dict[int, np.ndarray] = {}
         self._matrix: Optional[np.ndarray] = None
         self._ids: List[int] = []
 
     def load(self, memory_ids: List[int], embeddings: List[List[float]]):
-        """Load memories into index."""
-        self._embeddings = {
-            mid: np.array(emb, dtype=np.float32)
-            for mid, emb in zip(memory_ids, embeddings)
-        }
+        """Load memories into index with pre-normalized matrix."""
         self._ids = memory_ids
-        self._matrix = np.array(embeddings, dtype=np.float32)
+        matrix = np.array(embeddings, dtype=np.float32)
+        # Pre-normalize for faster cosine similarity search
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-8
+        self._matrix = matrix / norms
 
     def search(self, query_vec: List[float], k: int = 10) -> List[Tuple[int, float]]:
         """
-        Fast cosine similarity search.
+        Fast cosine similarity search using pre-normalized matrix.
         Returns: [(memory_id, score), ...]
         """
         if self._matrix is None or len(self._ids) == 0:
@@ -221,31 +219,36 @@ class FastMemoryIndex:
         query = np.array(query_vec, dtype=np.float32)
         query_norm = query / (np.linalg.norm(query) + 1e-8)
 
-        # Normalize matrix
-        norms = np.linalg.norm(self._matrix, axis=1, keepdims=True) + 1e-8
-        matrix_norm = self._matrix / norms
+        # Cosine similarity (matrix already normalized)
+        similarities = np.dot(self._matrix, query_norm)
 
-        # Cosine similarity
-        similarities = np.dot(matrix_norm, query_norm)
-
-        # Top k
-        top_indices = np.argsort(similarities)[::-1][:k]
+        # Top k using argpartition for O(N) performance
+        k = min(k, len(similarities))
+        if k > 0:
+            top_indices = np.argpartition(similarities, -k)[-k:]
+            # Sort only the top k results
+            top_indices = top_indices[np.argsort(similarities[top_indices])][::-1]
+        else:
+            top_indices = []
         return [(self._ids[i], float(similarities[i])) for i in top_indices]
 
     def clear(self):
         """Clear index."""
-        self._embeddings.clear()
         self._matrix = None
         self._ids = []
 
 
 # Global default cache instance
 _default_cache: Optional[CachedEmbedder] = None
+_cache_lock = threading.Lock()
 
 
 def get_cached_embedder() -> CachedEmbedder:
-    """Get or create the default cached embedder."""
+    """Get or create the default cached embedder (thread-safe)."""
     global _default_cache
     if _default_cache is None:
-        _default_cache = CachedEmbedder()
+        with _cache_lock:
+            if _default_cache is None:
+                _default_cache = CachedEmbedder()
+    return _default_cache
     return _default_cache
