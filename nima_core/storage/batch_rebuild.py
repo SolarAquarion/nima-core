@@ -141,7 +141,7 @@ class BatchGraphRebuilder:
 
     def _extract_entities_heuristic(self, content: str, source: str) -> Dict[str, set]:
         """Simple keyword-based entity extraction."""
-        from nima_core.storage.memory_graph import (
+        from nima_core.storage.graph_constants import (
             KNOWN_PEOPLE,
             KNOWN_TOPICS,
             EMOTION_WORDS,

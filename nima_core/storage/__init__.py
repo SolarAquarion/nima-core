@@ -35,6 +35,15 @@ memory_graph
     SQLite-backed knowledge graph connecting memories through entities
     and relationships (people, topics, events, emotions).
 
+graph_repository
+    Atomic graph persistence layer with UPSERT operations and idempotency.
+
+batch_rebuild
+    Full graph rebuild workflow for initial construction or resets.
+
+incremental_enrichment
+    Online NER enrichment worker for incremental memory processing.
+
 memory_manager
     Auto-prune old data, enforce memory limits, archive old memories
     and manage storage quotas.
@@ -71,6 +80,10 @@ from .hebbian_updater import HebbianGraphUpdater
 from .protocol_store import ProtocolStore, seed_protocols
 from .memory_graph import MemoryGraph
 from .memory_manager import MemoryManager, MemoryLimits
+
+from .graph_repository import GraphRepository
+from .batch_rebuild import BatchGraphRebuilder
+from .incremental_enrichment import IncrementalEnricher
 
 # Optional: requires torch
 try:
@@ -116,4 +129,8 @@ __all__ = [
     "MemoryLimits",
     "PersistentMemory",
     "PersistenceConfig",
+    # Refactored knowledge graph modules
+    "GraphRepository",
+    "BatchGraphRebuilder",
+    "IncrementalEnricher",
 ]
