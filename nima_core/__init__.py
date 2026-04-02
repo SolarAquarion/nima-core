@@ -2,6 +2,21 @@
 
 __version__ = "3.2.0"
 
+# Episodic memory integration (optional - requires cognition.sparse_block_memory)
+try:
+    from .integrations.nima_episodic_integration import (
+        LiluNIMAMemorySystem,
+        NIMAVSABridge,
+        create_memory_system,
+    )
+
+    HAS_EPISODIC = True
+except ImportError:
+    LiluNIMAMemorySystem = None
+    NIMAVSABridge = None
+    create_memory_system = None
+    HAS_EPISODIC = False
+
 from .cognition.dynamic_affect import (
     DynamicAffectSystem,
     AffectVector,
@@ -48,6 +63,12 @@ from .cache import (
 )
 
 __all__ = [
+    # Episodic memory (optional)
+    "LiluNIMAMemorySystem",
+    "NIMAVSABridge",
+    "create_memory_system",
+    "HAS_EPISODIC",
+    # Core affect
     "DynamicAffectSystem",
     "AffectVector",
     "get_affect_system",

@@ -174,13 +174,14 @@ def get_candidates(
     except Exception as e:
         print(f"Warning: Could not connect to database: {e}")
         sqlite_path = db_path or get_db_path()
+        sqlite_conn = None
         try:
-            with sqlite3.connect(str(sqlite_path)) as sqlite_conn:
-                cutoff_ms = (
-                    datetime.now() - timedelta(days=min_age_days)
-                ).timestamp() * 1000
-                suppressed = get_suppressed_ids()
-                rows = sqlite_conn.execute(sql, (cutoff_ms, *layers)).fetchall()
+            sqlite_conn = sqlite3.connect(str(sqlite_path))
+            cutoff_ms = (
+                datetime.now() - timedelta(days=min_age_days)
+            ).timestamp() * 1000
+            suppressed = get_suppressed_ids()
+            rows = sqlite_conn.execute(sql, (cutoff_ms, *layers)).fetchall()
 
             candidates = []
             for row in rows:
@@ -202,6 +203,9 @@ def get_candidates(
         except Exception as e:
             print(f"Warning: SQLite fallback for get_candidates failed: {e}")
             return []
+        finally:
+            if sqlite_conn is not None:
+                sqlite_conn.close()
 
     cutoff_ms = (datetime.now() - timedelta(days=min_age_days)).timestamp() * 1000
     suppressed = get_suppressed_ids()
@@ -334,15 +338,40 @@ def _extractive_distill(session: List[Dict[str, Any]], date_str: str) -> str:
 # ── Capture Distillate ─────────────────────────────────────────────────────────
 
 
+def _find_capture_cli() -> Optional[str]:
+    """Auto-discover the nima-capture CLI executable."""
+    import shutil
+
+    # Try common names
+    for name in ["nima-capture", "nima_core.cli.capture"]:
+        cli_path = shutil.which(name)
+        if cli_path:
+            return cli_path
+
+    # Check if running from source
+    script_dir = Path(__file__).parent.parent / "scripts"
+    capture_script = script_dir / "capture.py"
+    if capture_script.exists():
+        return str(capture_script)
+
+    return None
+
+
 def capture_distillate(
     gist: str,
     session: List[Dict[str, Any]],
     dry_run: bool = False,
     capture_cli_path: Optional[Union[str, Path]] = None,
+    db_path: Optional[Union[str, Path]] = None,
 ) -> bool:
     """
     Store distillate as a contemplation memory.
-    Tries nima-core capture CLI first, then generic capture.
+
+    Tries (in order):
+    1. Direct DB storage (most reliable)
+    2. Auto-discovered nima-capture CLI
+    3. Provided capture_cli_path
+    4. NIMA_CAPTURE_CLI env var
     """
     date_str = datetime.fromtimestamp(session[0]["timestamp"] / 1000).strftime(
         "%Y-%m-%d"
@@ -355,45 +384,70 @@ def capture_distillate(
         print("  [DRY RUN] Would capture: {text}...".format(text=memory_text[:100]))
         return True
 
-    # Try multiple capture methods
+    # Method 1: Direct DB storage (most reliable, no CLI needed)
+    try:
+        from .storage.unified_db import store_episodic_memory
+
+        memory_id = store_episodic_memory(
+            db_path=db_path,
+            text=memory_text,
+            who="memory_pruner",
+            layer="contemplation",
+            session_key=f"distillate-{date_str}",
+            importance=0.75,
+        )
+        if memory_id >= 0:
+            print(f"  ✅ Captured distillate (id={memory_id})")
+            return True
+    except Exception as e:
+        # Direct DB failed, try CLI methods
+        print(f"  Note: Direct DB storage failed ({e}), trying CLI...")
+
+    # Method 2-4: CLI-based capture (only if db_path not set, or include --db-path)
     capture_methods = []
 
-    # Method 1: nima-core capture (if available)
+    # Build base command args
+    base_args = ["--importance", "0.75"]
+    if db_path:
+        base_args.extend(["--db-path", str(db_path)])
+
+    # Method 2: Auto-discover CLI
+    auto_cli = _find_capture_cli()
+    if auto_cli:
+        capture_methods.append(("auto", [auto_cli, memory_text] + base_args))
+
+    # Method 3: Explicit CLI path
     if capture_cli_path:
         capture_methods.append(
             (
-                "nima-core",
+                "explicit",
                 [
-                    capture_cli_path,
-                    "capture",
-                    "nima",
+                    str(capture_cli_path),
                     memory_text,
-                    "--importance",
-                    "0.75",
-                ],
+                ]
+                + base_args,
             )
         )
 
-    # Method 2: generic capture via NIMA_CAPTURE_CLI env var
+    # Method 4: Env var CLI
     capture_env = os.environ.get("NIMA_CAPTURE_CLI", "")
     if capture_env and Path(capture_env).exists():
-        capture_methods.append(
-            ("env", [capture_env, memory_text, "--importance", "0.75"])
-        )
+        capture_methods.append(("env", [capture_env, memory_text] + base_args))
 
-    # Try each method
+    # Try CLI methods
     for method_name, cmd in capture_methods:
         try:
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=30, cwd=str(DATA_DIR)
             )
             if result.returncode == 0:
+                print(f"  ✅ Captured via {method_name} CLI")
                 return True
         except Exception:
             pass
 
-    # If no capture method worked, just log it
-    print("  Note: Could not capture distillate (no capture CLI available)")
+    # All methods failed
+    print("  ⚠️  Could not capture distillate (no working method available)")
     return False
 
 
@@ -472,7 +526,11 @@ def run_pruner(
 
         # Capture distillate
         captured = capture_distillate(
-            gist, session, dry_run=dry_run, capture_cli_path=capture_cli_path
+            gist,
+            session,
+            dry_run=dry_run,
+            capture_cli_path=capture_cli_path,
+            db_path=db_path,
         )
 
         # Suppress in registry

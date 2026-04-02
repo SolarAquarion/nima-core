@@ -560,7 +560,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA memory pruning. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.memory_pruner prune --hours 24. Report the results.",
+      "message": "Run NIMA memory pruning. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.memory_pruner prune --min-age 1 --live. Report the results.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },

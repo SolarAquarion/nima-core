@@ -2857,3 +2857,53 @@ def get_memories_by_response_pattern(
         reverse=True,
     )
     return [memory_id for memory_id, _ in ranked[:limit]]
+
+
+def store_episodic_memory(
+    db_path: str | Path | None = None,
+    text: str = "",
+    who: str = "capture",
+    layer: str = "contemplation",
+    timestamp: int | None = None,
+    session_key: str | None = None,
+    affect_json: str | None = None,
+    importance: float = 0.5,
+) -> int:
+    """Store an episodic/contemplation memory directly to the database.
+
+    Args:
+        db_path: Path to the database (defaults to NIMA_DB_PATH)
+        text: Memory content text
+        who: Source of the memory
+        layer: Memory layer/type (e.g., 'contemplation', 'episodic')
+        timestamp: Unix timestamp in milliseconds (defaults to now)
+        session_key: Optional session identifier
+        affect_json: Optional affect/emotion data as JSON string
+        importance: Importance score 0.0-1.0
+
+    Returns:
+        Memory ID (rowid) of the inserted memory
+    """
+    if timestamp is None:
+        timestamp = int(datetime.now().timestamp() * 1000)
+
+    conn = get_unified_conn(db_path)
+    cursor = conn.execute(
+        """INSERT INTO memory_nodes
+           (timestamp, layer, text, who, session_key, affect_json,
+            created_at, importance_hint, is_ghost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+        (
+            timestamp,
+            layer,
+            text,
+            who,
+            session_key,
+            affect_json,
+            int(datetime.now().timestamp()),
+            importance,
+        ),
+    )
+    conn.commit()
+    memory_id = cursor.lastrowid
+    return memory_id if memory_id is not None else -1

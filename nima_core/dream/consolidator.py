@@ -60,6 +60,7 @@ from .db_operations import (
     open_connection,
     ensure_tables,
     load_memories,
+    load_memories_authoritative,
     load_sqlite_turns,
 )
 from .vsa_blender import blend_dream_vector, has_numpy
@@ -756,8 +757,8 @@ class DreamConsolidator:
         Returns the memory list, or an empty list if nothing is found.
         Logs the count when *verbose* is True.
         """
-        memories = load_memories(conn, hours)
-        if not memories:
+        memories, authoritative = load_memories_authoritative(conn, hours)
+        if not memories and not authoritative:
             memories = load_sqlite_turns(conn, hours)
         if memories and verbose:
             logger.info(f"Loaded {len(memories)} memories ({hours}h window).")

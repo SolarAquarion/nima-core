@@ -48,6 +48,7 @@ setup(
     entry_points={
         "console_scripts": [
             "nima-core=nima_core:main",
+            "nima-capture=scripts.capture:main",
         ],
     },
 )

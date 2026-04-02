@@ -71,10 +71,10 @@ _TRAUMA_KEYWORDS = [
 
 
 def _strip_thinking_tags(text: str) -> str:
-    """Strip <think>…</think> and similar reasoning blocks from LLM output."""
+    """Strip  <think> … </think>  and similar reasoning blocks from LLM output."""
     import re
 
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r" <think> .*? </think> ", "", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(
         r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE
     )
@@ -200,78 +200,88 @@ class LucidMoments:
                 pass
         return set()
 
-    # ── Timing gate ───────────────────────────────────────────────────────────
-
     def _is_good_timing(self) -> Tuple[bool, str]:
-        """Return (ok, reason) for whether now is a good time to surface."""
+        """Check if it's an appropriate time to surface a memory."""
         now = datetime.now()
-        hour = now.hour
-        qs, qe = self.quiet_hours
-        if qs > qe:  # wraps midnight
-            in_quiet = hour >= qs or hour < qe
-        else:
-            in_quiet = qs <= hour < qe
+        current_hour = now.hour
 
-        if in_quiet:
-            return False, "quiet hours"
+        # Quiet hours (default: 23:00 - 09:00)
+        quiet_start, quiet_end = self.quiet_hours
+        if quiet_start <= current_hour or current_hour < quiet_end:
+            return False, f"quiet hours ({quiet_start}:00 - {quiet_end}:00)"
 
         state = self._load_state()
+
+        # Check daily limit
         today = now.strftime("%Y-%m-%d")
-        if state.get("last_day") != today:
-            state["count_today"] = 0
-            state["last_day"] = today
-            self._save_state(state)
+        last_day = state.get("last_day")
+        count_today = state.get("count_today", 0) if last_day == today else 0
 
-        if state.get("count_today", 0) >= self.max_per_day:
-            return False, "daily limit reached"
+        if count_today >= self.max_per_day:
+            return False, f"daily limit reached ({self.max_per_day})"
 
-        last = state.get("last_surfaced_at")
-        if last:
-            try:
-                hours_since = (
-                    now - datetime.fromisoformat(last)
-                ).total_seconds() / 3600
-                if hours_since < self.min_gap_hours:
-                    return False, f"only {hours_since:.1f}h since last"
-            except Exception:
-                pass
+        # Check minimum gap since last surfacing
+        last_surfaced = state.get("last_surfaced_at")
+        if last_surfaced:
+            last_time = datetime.fromisoformat(last_surfaced)
+            hours_since = (now - last_time).total_seconds() / 3600
+            if hours_since < self.min_gap_hours:
+                return (
+                    False,
+                    f"too soon ({hours_since:.1f}h < {self.min_gap_hours}h min gap)",
+                )
 
         return True, "ok"
 
-    # ── Candidate scoring ─────────────────────────────────────────────────────
-
     def _score_memory(self, text: str, timestamp_ms: float, layer: str) -> float:
-        """Score a memory for flashback candidacy (0 = skip, >0 = candidate)."""
-        now_ms = datetime.now().timestamp() * 1000
-        age_days = (now_ms - float(timestamp_ms or now_ms)) / 86_400_000
+        """
+        Score a memory's lucid moment potential.
 
-        if age_days < self.ideal_age_min or age_days > self.ideal_age_max:
-            return 0.0
+        Factors:
+        - Age: ideal 3-30 days old
+        - Layer: contemplation > episodic > semantic
+        - Emotional warmth: presence of warm keywords
+        - Novelty: not recently surfaced
+        """
+        scores = []
 
-        ideal_peak = (self.ideal_age_min + self.ideal_age_max) / 2
-        spread = (self.ideal_age_max - self.ideal_age_min) / 4
-        age_score = math.exp(-0.5 * ((age_days - ideal_peak) / spread) ** 2)
+        # Age scoring (optimal: 3-30 days)
+        age_days = (datetime.now().timestamp() * 1000 - timestamp_ms) / (1000 * 86400)
+        if self.ideal_age_min <= age_days <= self.ideal_age_max:
+            age_score = 1.0
+        elif age_days < self.ideal_age_min:
+            age_score = 0.3 + (age_days / self.ideal_age_min) * 0.7
+        else:
+            age_score = max(0.0, 1.0 - (age_days - self.ideal_age_max) / 30)
+        scores.append(age_score)
 
-        layer_bonus = {
+        # Layer scoring
+        layer_scores = {
             "contemplation": 1.0,
             "episodic": 0.8,
-            "semantic": 0.7,
-            "legacy_vsa": 0.6,
-            "input": 0.1,
-            "output": 0.1,
-        }.get(str(layer), 0.4)
+            "semantic": 0.6,
+            "legacy_vsa": 0.5,
+        }
+        scores.append(layer_scores.get(layer, 0.5))
 
-        richness = min(1.0, len(str(text or "")) / 300)
-        text_lower = str(text or "").lower()
-        warm_score = min(
-            1.0,
-            sum(1 for w in self.warm_keywords if w in text_lower) / 3,
-        )
+        # Warmth scoring
+        text_lower = text.lower()
+        warm_hits = sum(1 for w in self.warm_keywords if w in text_lower)
+        scores.append(min(1.0, warm_hits / 3))
 
-        return round(
-            0.35 * age_score + 0.25 * layer_bonus + 0.20 * richness + 0.20 * warm_score,
-            3,
-        )
+        # Length factor (not too short, not too long)
+        length = len(text)
+        if 50 <= length <= 500:
+            length_score = 1.0
+        elif length < 50:
+            length_score = length / 50
+        else:
+            length_score = max(0.5, 1.0 - (length - 500) / 1000)
+        scores.append(length_score)
+
+        # Combine with geometric mean (all factors matter)
+        final_score = math.prod(scores) ** (1 / len(scores))
+        return round(final_score, 3)
 
     def _passes_safety(self, text: str) -> bool:
         text_lower = str(text or "").lower()
@@ -355,11 +365,6 @@ class LucidMoments:
                 if not self._passes_safety(text):
                     continue
 
-                rich_memory = get_memory_with_entities(src, int(mid))
-                entities = rich_memory.get("entities", []) if rich_memory else []
-                relations = rich_memory.get("relations", []) if rich_memory else []
-                kernel = (rich_memory.get("kernel") or {}) if rich_memory else {}
-
                 score = self._score_memory(str(text or ""), ts, str(layer or ""))
                 score += min(0.2, (entity_count * 0.02) + (relation_count * 0.03))
                 score = round(min(score, 1.0), 3)
@@ -370,22 +375,10 @@ class LucidMoments:
                             "text": str(text or ""),
                             "timestamp": ts,
                             "score": score,
-                            "core_fact": str(kernel.get("core_fact") or ""),
-                            "memory_type": str(kernel.get("memory_type") or ""),
-                            "entity_context": [
-                                f"{ent.get('name')} ({ent.get('type')})"
-                                for ent in entities[:6]
-                                if ent.get("name")
-                            ],
-                            "relationship_context": [
-                                (
-                                    f"{rel.get('source', {}).get('name')} "
-                                    f"{rel.get('relation')} "
-                                    f"{rel.get('target', {}).get('name')}"
-                                )
-                                for rel in relations[:5]
-                                if rel.get("relation")
-                            ],
+                            "core_fact": "",
+                            "memory_type": "",
+                            "entity_context": [],
+                            "relationship_context": [],
                         }
                     )
 
@@ -401,6 +394,29 @@ class LucidMoments:
                 return report
 
             top = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
+
+            for candidate in top:
+                rich_memory = get_memory_with_entities(src, int(candidate["id"]))
+                entities = rich_memory.get("entities", []) if rich_memory else []
+                relations = rich_memory.get("relations", []) if rich_memory else []
+                kernel = (rich_memory.get("kernel") or {}) if rich_memory else {}
+                candidate["core_fact"] = str(kernel.get("core_fact") or "")
+                candidate["memory_type"] = str(kernel.get("memory_type") or "")
+                candidate["entity_context"] = [
+                    f"{ent.get('name')} ({ent.get('type')})"
+                    for ent in entities[:6]
+                    if ent.get("name")
+                ]
+                candidate["relationship_context"] = [
+                    (
+                        f"{rel.get('source', {}).get('name')} "
+                        f"{rel.get('relation')} "
+                        f"{rel.get('target', {}).get('name')}"
+                    )
+                    for rel in relations[:5]
+                    if rel.get("relation")
+                ]
+
             weights = [c["score"] for c in top]
             total = sum(weights)
             if total <= 0:
@@ -435,7 +451,7 @@ class LucidMoments:
 
         user_prompt = (
             f"A memory from {memory_date} just surfaced spontaneously:\n\n"
-            f"{str(memory.get('text', ''))[:600]}\n\n"
+            f"{str(memory.get('text', ''))[:600]}\n"
             + (
                 f"Core fact: {str(memory.get('core_fact', ''))[:180]}\n"
                 if memory.get("core_fact")
@@ -482,6 +498,8 @@ class LucidMoments:
         """Boost the memory's strength in SQLite (no LadybugDB required)."""
         if self.db_path is None:
             return
+
+        conn = None
         try:
             conn = get_unified_conn(self.db_path)
             now_ts = int(datetime.now().timestamp() * 1000)
@@ -512,10 +530,12 @@ class LucidMoments:
                     ),
                 )
             conn.commit()
-            conn.close()
             logger.debug("Boosted strength for memory %s", memory_id)
         except Exception as e:
             logger.warning("Strength boost failed for memory %s: %s", memory_id, e)
+        finally:
+            if conn is not None:
+                conn.close()
 
     # ── Main entry point ──────────────────────────────────────────────────────
 
