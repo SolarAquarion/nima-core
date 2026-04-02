@@ -2298,6 +2298,11 @@ def store_knowledge_extraction(
     """
     now = int(datetime.now().timestamp() * 1000)
 
+    # Guard against None arguments
+    kernel_data = kernel or {}
+    entities = entities or []
+    relations = relations or []
+
     # Store MemoryKernel
     conn.execute(
         """INSERT OR REPLACE INTO memory_kernels
@@ -2306,13 +2311,13 @@ def store_knowledge_extraction(
            VALUES (?,?,?,?,?,?,?,?,?,?)""",
         (
             memory_id,
-            kernel.get("core_fact"),
-            kernel.get("memory_type"),
-            kernel.get("topic"),
-            kernel.get("importance_hint"),
-            kernel.get("affect_signal"),
-            kernel.get("entities_json"),
-            kernel.get("relations_json"),
+            kernel_data.get("core_fact"),
+            kernel_data.get("memory_type"),
+            kernel_data.get("topic"),
+            kernel_data.get("importance_hint"),
+            kernel_data.get("affect_signal"),
+            kernel_data.get("entities_json"),
+            kernel_data.get("relations_json"),
             now,
             extraction_latency_ms,
         ),
@@ -2347,7 +2352,7 @@ def store_knowledge_extraction(
         entity_id, _ = upsert_entity(
             name=entity_name,
             entity_type=entity_type,
-            extraction_method=str(kernel.get("extraction_method") or "llm"),
+            extraction_method=str(kernel_data.get("extraction_method") or "llm"),
             attributes=merged_attributes,
             conn=conn,
         )
