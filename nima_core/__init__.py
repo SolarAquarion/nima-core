@@ -100,13 +100,36 @@ __all__ = [
     "FastMemoryIndex",
     "get_cached_embedder",
 ]
-# Memory pruner (optional - may fail if ladybug not available)
-try:
-    from .memory_pruner import run_pruner, status as pruner_status  # noqa: F401
+# Memory pruner helpers (lazy import to avoid runpy warnings when executing
+# `python -m nima_core.memory_pruner`). Import is deferred until first use so
+# package import stays clean while still exposing a stable public API.
+def run_pruner(*args, **kwargs):
+    try:
+        from .memory_pruner import run_pruner as _run_pruner
+    except ImportError as exc:
+        raise RuntimeError(
+            "memory_pruner is unavailable in this installation; "
+            "run it as `python -m nima_core.memory_pruner` or ensure optional "
+            "pruner dependencies are installed"
+        ) from exc
 
-    __all__.extend(["run_pruner", "pruner_status"])
-except ImportError:
-    pass
+    return _run_pruner(*args, **kwargs)
+
+
+def pruner_status(*args, **kwargs):
+    try:
+        from .memory_pruner import status as _pruner_status
+    except ImportError as exc:
+        raise RuntimeError(
+            "memory_pruner is unavailable in this installation; "
+            "run it as `python -m nima_core.memory_pruner --status` or ensure "
+            "optional pruner dependencies are installed"
+        ) from exc
+
+    return _pruner_status(*args, **kwargs)
+
+
+__all__.extend(["pruner_status", "run_pruner"])
 
 
 def main():
