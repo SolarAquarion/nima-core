@@ -282,9 +282,13 @@ class LucidMoments:
     def _open_source(self) -> Optional[sqlite3.Connection]:
         if self.db_path is None:
             return None
+        # get_unified_conn() may return a sqlean.dbapi2 connection wrapper.
+        # Forcing sqlite3.Row as the row_factory is incompatible there and
+        # breaks candidate queries with:
+        #   Row() argument 1 must be sqlite3.Cursor, not sqlean.dbapi2.Cursor
+        # The lucid-moments code only uses positional row indexing, so keep the
+        # default row representation from the underlying driver.
         conn = get_unified_conn(self.db_path)
-        if hasattr(conn, "row_factory"):
-            conn.row_factory = sqlite3.Row
         return conn
 
     def inspect_candidate_pool(self) -> Dict[str, Any]:
@@ -326,97 +330,96 @@ class LucidMoments:
                 LIMIT 3000
                 """
             ).fetchall()
+
+            report["total_memories"] = len(rows)
+            if len(rows) < self.min_total_memories:
+                report["reason"] = (
+                    f"insufficient memory history ({len(rows)}/{self.min_total_memories})"
+                )
+                return report
+
+            candidates = []
+            for row in rows:
+                mid = row[0]
+                text = row[1]
+                ts_ms = row[2]
+                layer = row[3]
+                entity_count = int(row[4] or 0)
+                relation_count = int(row[5] or 0)
+                mid_str = str(mid) if mid is not None else ""
+                if mid_str in suppressed or mid_str in recently_surfaced:
+                    continue
+                ts = float(ts_ms or 0)
+                if ts == 0:
+                    continue
+                if not self._passes_safety(text):
+                    continue
+
+                rich_memory = get_memory_with_entities(src, int(mid))
+                entities = rich_memory.get("entities", []) if rich_memory else []
+                relations = rich_memory.get("relations", []) if rich_memory else []
+                kernel = (rich_memory.get("kernel") or {}) if rich_memory else {}
+
+                score = self._score_memory(str(text or ""), ts, str(layer or ""))
+                score += min(0.2, (entity_count * 0.02) + (relation_count * 0.03))
+                score = round(min(score, 1.0), 3)
+                if score > 0.1:
+                    candidates.append(
+                        {
+                            "id": int(mid),
+                            "text": str(text or ""),
+                            "timestamp": ts,
+                            "score": score,
+                            "core_fact": str(kernel.get("core_fact") or ""),
+                            "memory_type": str(kernel.get("memory_type") or ""),
+                            "entity_context": [
+                                f"{ent.get('name')} ({ent.get('type')})"
+                                for ent in entities[:6]
+                                if ent.get("name")
+                            ],
+                            "relationship_context": [
+                                (
+                                    f"{rel.get('source', {}).get('name')} "
+                                    f"{rel.get('relation')} "
+                                    f"{rel.get('target', {}).get('name')}"
+                                )
+                                for rel in relations[:5]
+                                if rel.get("relation")
+                            ],
+                        }
+                    )
+
+            report["eligible_candidates"] = len(candidates)
+            if len(candidates) < self.min_candidate_count:
+                report["reason"] = (
+                    f"not enough eligible memories after filtering "
+                    f"({len(candidates)}/{self.min_candidate_count})"
+                )
+                report["top_candidates"] = sorted(
+                    candidates, key=lambda x: x["score"], reverse=True
+                )[:3]
+                return report
+
+            top = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
+            weights = [c["score"] for c in top]
+            total = sum(weights)
+            if total <= 0:
+                report["reason"] = "candidate scores too weak"
+                report["top_candidates"] = top[:3]
+                return report
+
+            chosen = random.choices(top, weights=[w / total for w in weights], k=1)[0]
+            report["ready"] = True
+            report["reason"] = "ok"
+            report["candidate"] = chosen
+            report["top_candidates"] = top[:3]
+            return report
         except Exception as e:
             logger.error("Candidate query failed: %s", e)
             report["reason"] = "candidate query failed"
-            src.close()
             return report
         finally:
             src.close()
-
-        report["total_memories"] = len(rows)
-        if len(rows) < self.min_total_memories:
-            report["reason"] = (
-                f"insufficient memory history ({len(rows)}/{self.min_total_memories})"
-            )
-            return report
-
-        candidates = []
-        for row in rows:
-            mid = row[0]
-            text = row[1]
-            ts_ms = row[2]
-            layer = row[3]
-            entity_count = int(row[4] or 0)
-            relation_count = int(row[5] or 0)
-            mid_str = str(mid) if mid is not None else ""
-            if mid_str in suppressed or mid_str in recently_surfaced:
-                continue
-            ts = float(ts_ms or 0)
-            if ts == 0:
-                continue
-            if not self._passes_safety(text):
-                continue
-
-            rich_memory = get_memory_with_entities(src, int(mid))
-            entities = rich_memory.get("entities", []) if rich_memory else []
-            relations = rich_memory.get("relations", []) if rich_memory else []
-            kernel = rich_memory.get("kernel", {}) if rich_memory else {}
-
-            score = self._score_memory(str(text or ""), ts, str(layer or ""))
-            score += min(0.2, (entity_count * 0.02) + (relation_count * 0.03))
-            score = round(min(score, 1.0), 3)
-            if score > 0.1:
-                candidates.append(
-                    {
-                        "id": int(mid),
-                        "text": str(text or ""),
-                        "timestamp": ts,
-                        "score": score,
-                        "core_fact": str(kernel.get("core_fact") or ""),
-                        "memory_type": str(kernel.get("memory_type") or ""),
-                        "entity_context": [
-                            f"{ent.get('name')} ({ent.get('type')})"
-                            for ent in entities[:6]
-                            if ent.get("name")
-                        ],
-                        "relationship_context": [
-                            (
-                                f"{rel.get('source', {}).get('name')} "
-                                f"{rel.get('relation')} "
-                                f"{rel.get('target', {}).get('name')}"
-                            )
-                            for rel in relations[:5]
-                            if rel.get("relation")
-                        ],
-                    }
-                )
-
-        report["eligible_candidates"] = len(candidates)
-        if len(candidates) < self.min_candidate_count:
-            report["reason"] = (
-                f"not enough eligible memories after filtering "
-                f"({len(candidates)}/{self.min_candidate_count})"
-            )
-            report["top_candidates"] = sorted(
-                candidates, key=lambda x: x["score"], reverse=True
-            )[:3]
-            return report
-
-        top = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
-        weights = [c["score"] for c in top]
-        total = sum(weights)
-        if total <= 0:
-            report["reason"] = "candidate scores too weak"
-            report["top_candidates"] = top[:3]
-            return report
-
-        chosen = random.choices(top, weights=[w / total for w in weights], k=1)[0]
-        report["ready"] = True
-        report["reason"] = "ok"
-        report["candidate"] = chosen
-        report["top_candidates"] = top[:3]
-        return report
 
     def select_candidate(self) -> Optional[dict]:
         report = self.inspect_candidate_pool()

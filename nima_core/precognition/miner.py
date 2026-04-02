@@ -44,9 +44,9 @@ class PatternMiner:
         """Open a connection to the unified source memory database."""
         if self.db_path is None:
             return None
+        # get_unified_conn() may return a sqlean.dbapi2 connection wrapper.
+        # Forcing sqlite3.Row is incompatible there and breaks readiness/mining.
         conn = get_unified_conn(self.db_path)
-        if hasattr(conn, "row_factory"):
-            conn.row_factory = __import__("sqlite3").Row
         return conn
 
     def assess_readiness(self, min_memory_count: int = 25) -> Dict[str, Any]:

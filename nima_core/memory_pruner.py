@@ -133,14 +133,14 @@ def list_suppressed(show_expired: bool = False) -> List[Dict[str, Any]]:
 # ── DB Access ──────────────────────────────────────────────────────────────────
 
 
-def get_conn() -> sqlite3.Connection:
+def get_conn(db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connection:
     """
     Get database connection to unified nima.db.
     NIMA 2.0: Uses standard SQLite with sqlite-vec extension.
     """
     from nima_core.storage.unified_db import get_unified_conn
 
-    return get_unified_conn()
+    return get_unified_conn(db_path)
 
 
 def get_candidates(
@@ -152,8 +152,25 @@ def get_candidates(
     if layers is None:
         layers = ["input", "output"]
 
+    if not layers:
+        return []
+
+    layer_placeholders = ", ".join(["?"] * len(layers))
+    sql = (
+        "SELECT id, text, timestamp, layer, "
+        "       COALESCE(fe_score, 0.5) AS importance, "
+        "       COALESCE(dismissal_count, 0) AS dismissal_count, "
+        "       COALESCE(themes, '') AS themes "
+        "FROM memory_nodes "
+        "WHERE COALESCE(is_ghost, 0) = 0 "
+        "  AND timestamp < ? "
+        f"  AND layer IN ({layer_placeholders}) "
+        "ORDER BY importance ASC "
+        "LIMIT 2000"
+    )
+
     try:
-        conn = get_conn()
+        conn = get_conn(db_path)
     except Exception as e:
         print(f"Warning: Could not connect to database: {e}")
         sqlite_path = db_path or get_db_path()
@@ -163,22 +180,7 @@ def get_candidates(
                     datetime.now() - timedelta(days=min_age_days)
                 ).timestamp() * 1000
                 suppressed = get_suppressed_ids()
-                layer_placeholders = ",".join("?" * len(layers))
-                rows = sqlite_conn.execute(
-                    """
-                    SELECT id, text, timestamp, layer,
-                           COALESCE(fe_score, 0.5) AS importance,
-                           COALESCE(dismissal_count, 0) AS dismissal_count,
-                           COALESCE(themes, '') AS themes
-                    FROM memory_nodes
-                    WHERE COALESCE(is_ghost, 0) = 0
-                      AND timestamp < ?
-                      AND layer IN ({})
-                    ORDER BY importance ASC
-                    LIMIT 2000
-                    """.format(layer_placeholders),
-                    (cutoff_ms, *layers),
-                ).fetchall()
+                rows = sqlite_conn.execute(sql, (cutoff_ms, *layers)).fetchall()
 
             candidates = []
             for row in rows:
@@ -204,51 +206,34 @@ def get_candidates(
     cutoff_ms = (datetime.now() - timedelta(days=min_age_days)).timestamp() * 1000
     suppressed = get_suppressed_ids()
 
-    # Whitelist valid layer names to prevent injection
-    VALID_LAYERS = {"input", "output", "contemplation", "insight", "dream"}
+    # Unified SQLite path: query memory_nodes directly even when get_conn()
+    # succeeded, because get_unified_conn() returns a normal SQLite/sqlean
+    # connection, not a graph query engine.
+    try:
+        rows = conn.execute(sql, (cutoff_ms, *layers)).fetchall()
 
-    all_candidates = []
-    for layer in layers:
-        if layer not in VALID_LAYERS:
-            print("  Warning: Skipping invalid layer name: {l}".format(l=layer))
-            continue
-        try:
-            df = cast(
-                Any,
-                conn.execute(
-                    """
-                MATCH (n:MemoryNode)
-                WHERE n.is_ghost = false AND n.layer = "{layer}"
-                RETURN n.id, n.text, n.timestamp, n.dismissal_count, n.layer, n.themes
-                LIMIT 2000
-            """.format(layer=layer)
-                ),
-            ).get_as_df()
-
-            for _, row in df.iterrows():
-                row_any = cast(Any, row)
-                mid = int(row_any["n.id"])
-                if mid in suppressed:
-                    continue
-                ts = float(row_any.get("n.timestamp", 0) or 0)
-                if ts < cutoff_ms:
-                    all_candidates.append(
-                        {
-                            "id": mid,
-                            "text": str(row_any["n.text"] or ""),
-                            "timestamp": ts,
-                            "layer": str(row_any["n.layer"] or ""),
-                            "dismissal_count": int(
-                                row_any.get("n.dismissal_count", 0) or 0
-                            ),
-                            "themes": str(row_any.get("n.themes", "") or ""),
-                        }
-                    )
-        except Exception as e:
-            print(f"Warning: Query failed for layer {layer}: {e}")
-            continue
-
-    return sorted(all_candidates, key=lambda x: x["timestamp"])
+        candidates = []
+        for row in rows:
+            mid = int(row[0])
+            if mid in suppressed:
+                continue
+            candidates.append(
+                {
+                    "id": mid,
+                    "text": str(row[1] or ""),
+                    "timestamp": float(row[2] or 0),
+                    "layer": str(row[3] or ""),
+                    "importance": float(row[4] or 0.5),
+                    "dismissal_count": int(row[5] or 0),
+                    "themes": str(row[6] or ""),
+                }
+            )
+        return sorted(candidates, key=lambda x: x["timestamp"])
+    except Exception as e:
+        print(f"Warning: unified SQLite query failed in get_candidates: {e}")
+        return []
+    finally:
+        conn.close()
 
 
 # ── Session Grouping ───────────────────────────────────────────────────────────

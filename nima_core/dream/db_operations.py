@@ -115,7 +115,34 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (hours * 3600 * 1000)
 
-    # Try ISO format first (traditional nima schema)
+    # Prefer unified NIMA 2.x schema first.
+    try:
+        cursor = conn.execute("""
+            SELECT id,
+                   text,
+                   summary,
+                   who,
+                   timestamp,
+                   COALESCE(fe_score, importance_hint, 0.5) AS importance,
+                   layer,
+                   themes,
+                   COALESCE(memory_type, 'episodic') AS memory_type
+            FROM memory_nodes
+            WHERE COALESCE(is_ghost, 0) = 0
+              AND CAST(timestamp AS INTEGER) >= ?
+              AND COALESCE(fe_score, importance_hint, 0.5) >= ?
+            ORDER BY COALESCE(fe_score, importance_hint, 0.5) DESC, timestamp DESC
+            LIMIT ?
+        """, (since_ms, MIN_IMPORTANCE, MAX_MEMORIES))
+        rows = cursor.fetchall()
+        # Unified schema is authoritative when the query itself succeeds,
+        # even if it returns an empty result set.
+        cols = [d[0] for d in (cursor.description or [])]
+        return [dict(zip(cols, row)) for row in rows]
+    except sqlite3.OperationalError:
+        pass
+
+    # Try ISO format first (legacy nima schema)
     try:
         rows = conn.execute("""
             SELECT id, text, summary, who, timestamp, importance,
@@ -132,7 +159,7 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     except sqlite3.OperationalError:
         pass
 
-    # Try integer milliseconds format (LadybugDB schema)
+    # Try integer milliseconds format on legacy memories table.
     try:
         rows = conn.execute("""
             SELECT id, text, summary, who, timestamp, importance,
