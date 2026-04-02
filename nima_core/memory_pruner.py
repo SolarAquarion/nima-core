@@ -19,6 +19,7 @@ Environment Variables:
 """
 
 import os
+import re
 import json
 import sqlite3
 import subprocess
@@ -270,6 +271,45 @@ def group_by_session(
 # ── Semantic Distillation ──────────────────────────────────────────────────────
 
 
+def _sanitize_gist(text: str) -> str:
+    """Strip model reasoning wrappers and trim to a usable summary."""
+    if not text:
+        return ""
+
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(
+        r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE
+    )
+    text = re.sub(
+        r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE
+    )
+    text = re.sub(
+        r"^(?:summary|gist|distillation|memory summary)\s*:\s*",
+        "",
+        text.strip(),
+        flags=re.IGNORECASE,
+    )
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    cleaned = "\n".join(lines).strip()
+
+    # Some providers leak a reasoning preamble without closing tags.
+    bad_prefixes = (
+        "let me analyze",
+        "i'll analyze",
+        "i will analyze",
+        "the user wants me to",
+        "the user is asking me to",
+        "i need to distill",
+        "looking at the conversation",
+    )
+    lower = cleaned.lower()
+    if any(lower.startswith(prefix) for prefix in bad_prefixes):
+        return ""
+
+    return cleaned
+
+
 def distill_session_llm(
     session: List[Dict[str, Any]], dry_run: bool = False
 ) -> Optional[str]:
@@ -314,9 +354,10 @@ Summary:""".format(date_str=date_str, full_text=full_text)
         )
 
         gist = llm_complete(prompt, max_tokens=200)
+        gist = _sanitize_gist(gist or "")
         if gist and len(gist) > 15:
             return gist
-        print("  Warning: LLM returned empty/short — using extractive fallback")
+        print("  Warning: LLM returned reasoning/empty/short output — using extractive fallback")
         return _ext_distill([m["text"] for m in session], date_str)
     except ImportError:
         print("  Warning: llm_client not available — using extractive fallback")

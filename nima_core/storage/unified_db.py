@@ -2887,19 +2887,29 @@ def store_episodic_memory(
     if timestamp is None:
         timestamp = int(datetime.now().timestamp() * 1000)
 
+    clean_text = str(text or "")
+    summary = " ".join(clean_text.split())[:300].strip()
+    if not summary:
+        summary = "[episodic distillate]"
+
+    affect_payload = affect_json
+    if affect_payload == "":
+        affect_payload = "{}"
+
     conn = get_unified_conn(db_path)
     cursor = conn.execute(
         """INSERT INTO memory_nodes
-           (timestamp, layer, text, who, session_key, affect_json,
+           (timestamp, layer, text, summary, who, session_key, affect_json,
             created_at, importance_hint, is_ghost)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
         (
             timestamp,
             layer,
-            text,
+            clean_text,
+            summary,
             who,
             session_key,
-            affect_json,
+            affect_payload,
             int(datetime.now().timestamp()),
             importance,
         ),
