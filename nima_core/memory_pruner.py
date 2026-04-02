@@ -403,7 +403,7 @@ def capture_distillate(
         # Direct DB failed, try CLI methods
         print(f"  Note: Direct DB storage failed ({e}), trying CLI...")
 
-    # Method 2-4: CLI-based capture (only if db_path not set, or include --db-path)
+    # Method 2-4: CLI-based capture
     capture_methods = []
 
     # Build base command args
