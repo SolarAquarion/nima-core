@@ -98,10 +98,10 @@ export function createNimaApi(config = {}) {
   /**
    * Persist a conversation turn to NIMA memory.
    *
-   * @param {{ messages: object[], toolCalls?: object[], userId?: string, sessionKey?: string, conversationId?: string, workspacePath?: string }} params
+   * @param {{ messages: object[], toolCalls?: object[], userId?: string, sessionKey?: string, conversationId?: string, workspacePath?: string, boundaryDetection?: boolean, sessionEnded?: boolean }} params
    * @returns {Promise<{ ok: boolean, stored: boolean, message: string }>}
    */
-  async function memorize({ messages, toolCalls = [], userId, sessionKey, conversationId, workspacePath } = {}) {
+  async function memorize({ messages, toolCalls = [], userId, sessionKey, conversationId, workspacePath, boundaryDetection, sessionEnded } = {}) {
     const body = {
       messages,
       toolCalls,
@@ -109,6 +109,8 @@ export function createNimaApi(config = {}) {
       sessionKey,
       conversationId,
       workspacePath,
+      boundaryDetection,
+      sessionEnded,
     };
 
     const res = await fetchWithRetry(`${baseUrl}/memorize`, {
