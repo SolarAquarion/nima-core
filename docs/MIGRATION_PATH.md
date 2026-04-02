@@ -12,7 +12,7 @@ NIMA Core has evolved from a split database architecture to a unified SQLite dat
 
 **Files:**
 - `graph.sqlite` — Graph relationships, entities, edges
-- `ladybug.lbug` / Kùzu — Vector search and embeddings
+- `ladybug.lbug` / Kùzu — legacy vector store kept only for historical migration context
 - `embedding_cache.db` — Cached embeddings
 
 **Managed by:** `nima_core/storage/migrations/` (LEGACY)
@@ -191,7 +191,7 @@ Both can coexist during transition, but new code should use canonical tables.
 
 ## Timeline
 
-- **Pre-3.2.0:** Split storage (graph.sqlite + LadybugDB)
+- **Pre-3.2.0:** Split storage (graph.sqlite + LadybugDB legacy runtime)
 - **3.2.0:** Unified database (nima.db) becomes canonical
 - **Future:** Legacy migration system may be removed once all users migrated
 

@@ -5,8 +5,10 @@ NIMA Darwinian Engine v3.0 — SQLite Edition
 Evolutionary selection for memories.
 Merges weak/duplicate memories into stronger, evolved concepts.
 
-v3.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
-LadybugDB Cypher. Embedding-based similarity computed via numpy cosine.
+v3.0: Rewritten to use unified SQLite with `nima.db` as the primary store.
+Legacy `graph.sqlite` compatibility may still exist in older installs, but
+this module is intended to operate on the unified SQLite path.
+Embedding-based similarity computed via numpy cosine.
 Falls back to text-length deduplication when numpy is unavailable.
 
 Strategy:
@@ -65,16 +67,14 @@ except ImportError:
 
 
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
+    """Resolve the active SQLite DB path, preferring unified `nima.db`."""
     nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
     db_env = os.environ.get("NIMA_DB_PATH")
     if db_env:
-        p = Path(db_env).expanduser()
-        if p.exists():
-            return p
-    nima_db = nima_home / "memory" / "nima.db"
-    if nima_db.exists():
-        return nima_db
+        path = Path(db_env).expanduser()
+        if not path.exists():
+            logger.warning("Configured NIMA_DB_PATH does not exist yet: %s", path)
+        return path
     return nima_home / "memory" / "nima.db"
 
 
@@ -123,6 +123,62 @@ def get_llm_api_key() -> Optional[str]:
         return None
 
 
+def _extract_json_array(text: str) -> Optional[str]:
+    """Extract the first top-level JSON array from mixed model output."""
+    start = text.find("[")
+    if start == -1:
+        return None
+
+    depth = 0
+    in_string = False
+    escape = False
+    for i, ch in enumerate(text[start:], start=start):
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+
+        if ch == '"':
+            in_string = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+
+    return None
+
+
+def _sanitize_llm_jsonish(text: str) -> str:
+    """Strip reasoning wrappers and isolate likely JSON content."""
+    if not text:
+        return ""
+
+    import re
+
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE)
+
+    if "```" in text:
+        parts = text.split("```")
+        for part in parts[1:]:
+            candidate = part.strip()
+            if candidate.startswith("json"):
+                candidate = candidate[4:].strip()
+            extracted = _extract_json_array(candidate)
+            if extracted:
+                return extracted
+
+    extracted = _extract_json_array(text)
+    return extracted or text.strip()
+
+
 def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
     """
     Ask LLM: which of these memories are true duplicates?
@@ -151,11 +207,7 @@ def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
         if not content:
             logger.warning("LLM unavailable — skipping duplicate verification")
             return []
-        if "```" in content:
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
+        content = _sanitize_llm_jsonish(content)
         groups = json.loads(content)
         if isinstance(groups, list):
             return [g for g in groups if isinstance(g, list) and len(g) > 1]
@@ -177,7 +229,7 @@ class DarwinianEngine:
     """
     Evolutionary memory selection backed by SQLite.
 
-    Reads from nima.db (or graph.sqlite). Writes are committed atomically
+    Reads from unified SQLite (`nima.db`). Writes are committed atomically
     per cluster via sqlite3 transactions.
     """
 

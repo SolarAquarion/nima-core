@@ -233,7 +233,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         )
 
     except ImportError as exc:
-        logger.error("retrieve: ladybug_recall import failed: %s", exc)
+        logger.error("retrieve: memory recall import failed: %s", exc)
         raise HTTPException(
             status_code=503, detail=f"Memory backend unavailable: {exc}"
         )
@@ -248,7 +248,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
 @app.post("/memorize", response_model=MemorizeResponse)
 async def memorize(req: MemorizeRequest) -> MemorizeResponse:
     """
-    Persist a conversation turn to graph.sqlite (and LadybugDB if enabled).
+    Persist a conversation turn to the active SQLite memory store.
     Reuses the same storage logic as the nima-memory plugin.
     """
     t0 = time.monotonic()
@@ -605,7 +605,7 @@ async def get_network_emotional_state() -> Dict[str, Any]:
 
 
 def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
-    """Convert ladybug_recall result dict to MemoryResult schema."""
+    """Convert memory recall result dict to MemoryResult schema."""
     return MemoryResult(
         turn_id=str(r.get("turn_id", "")),
         timestamp=int(r.get("timestamp", 0)),

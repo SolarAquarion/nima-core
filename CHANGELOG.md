@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Schema Fixes** — `tool_call_memories` table aligned with API requirements
 
 ### Deprecated
-- Split database architecture (graph.sqlite + LadybugDB) — migration scripts provided
+- Split database architecture (graph.sqlite + LadybugDB) — legacy-only; kept only for archival migration/import scenarios
 
 ### Removed
 - LadybugDB dependency in favor of unified SQLite with extensions
@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `ProtocolNode` schema: `INTEGER` → `INT64` (Kùzu does not accept `INTEGER` type).
-- `INSTALL.md`: venv path corrected from `~/.nima/.venv` → `~/.nima/venv`.
+- `INSTALL.md`: old `~/.nima/venv` guidance removed in favor of native Python / uv-managed runtime guidance.
 - `before_response_send` hook removed from `nima-affect` (hook does not exist in OpenClaw); tone hint injection moved to `before_agent_start` via `formatAffectContext()`.
 - Shell quoting bug in safe `.env` parser — replaced `source`/`.` with `grep | cut` to prevent arbitrary shell execution.
 - `python3 -m pip` used throughout scripts instead of bare `pip`.
@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NIMA_DB_BACKEND` is now the canonical backend selector (`sqlite` | `ladybug`). Legacy vars `NIMA_STORE` and `NIMA_LADYBUG_ENABLED=true` map via fallback chain.
 - `upgrade.sh` — `init_ladybug.py` gated on `NIMA_DB_BACKEND=ladybug`; decoupled from `HAS_SQLITE` gate.
 - `doctor.sh` — schema drift now increments `ISSUES` counter; `NIMA_STORE` refs replaced with `NIMA_DB_BACKEND`.
-- `install.sh` — added `--sqlite` / `--ladybug` / `--no-interactive` flags + interactive LadybugDB prompt (skipped when stdin is not a TTY).
+- `install.sh` — SQLite-only install path retained; legacy `--ladybug` flag now ignored with a compatibility warning.
 - All LLM-using modules refactored to use `resolve_llm_config()` from `nima_core/llm_config.py`: `llm_client.py`, `lucid_moments.py`, `precognition.py`, `memory_pruner.py`, `dream/*`, `darwinism.py`, `config.py`.
 
 ## [3.0.4] - 2026-02-23

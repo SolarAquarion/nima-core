@@ -123,12 +123,12 @@
           "auto_migrate": {
             "type": "boolean",
             "default": false,
-            "description": "Auto-migrate from SQLite to LadybugDB on startup"
+            "description": "Legacy option from the pre-unified-storage era; leave disabled on current installs"
           },
           "migration_batch_size": {
             "type": "number",
             "default": 500,
-            "description": "Batch size for LadybugDB migration"
+            "description": "Batch size for legacy migration helpers (not used in normal nima.db runtime)"
           },
           "health_check_on_startup": {
             "type": "boolean",

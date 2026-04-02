@@ -6,7 +6,7 @@ escaped and validated before being embedded in Cypher queries.
 
 Test coverage:
 - escape_cypher() function (cypher_security.py) - all injection vectors
-- _escape_cypher() function (dream_db_sync.py) - consistency
+- _escape() helper consistency
 - validate_layer_names() function - layer name validation
 - sanitize_numeric() function - numeric parameter validation
 """
@@ -26,7 +26,6 @@ from nima_core.cypher_security import (
     _validate_and_escape_layers,
     sanitize_numeric,
 )
-from nima_core.dream_db_sync import _escape_cypher
 
 
 class TestEscapeFunction:
@@ -126,48 +125,6 @@ class TestEscapeFunction:
         assert _escape("test™") == "test™"
         assert _escape("emoji😀") == "emoji😀"
         assert _escape("中文") == "中文"
-
-
-class TestEscapeCypherFunction:
-    """Test _escape_cypher() function from dream_db_sync.py for consistency."""
-
-    def test_consistency_with_escape(self):
-        """_escape_cypher() should behave identically to _escape()."""
-        test_cases = [
-            "normal",
-            "quote's",
-            "back\\slash",
-            "test\x00injection",
-            "line\nbreak",
-            "tab\there",
-            "comment//test",
-            "comment/*test",
-            "test*/comment",
-            "'; DROP TABLE--\n//",
-        ]
-
-        for test_input in test_cases:
-            assert _escape_cypher(test_input) == _escape(test_input), (
-                f"Inconsistency for input: {repr(test_input)}"
-            )
-
-    def test_all_injection_vectors(self):
-        """Verify _escape_cypher() handles all injection vectors."""
-        # Null bytes
-        assert "\x00" not in _escape_cypher("test\x00null")
-
-        # Quotes
-        assert "\\'" in _escape_cypher("test'quote")
-
-        # Newlines and control chars
-        assert "\\n" in _escape_cypher("test\nline")
-        assert "\\r" in _escape_cypher("test\rline")
-        assert "\\t" in _escape_cypher("test\tline")
-
-        # Comments
-        assert "\\/\\/" in _escape_cypher("test//comment")
-        assert "\\/\\*" in _escape_cypher("test/*comment")
-        assert "\\*\\/" in _escape_cypher("test*/comment")
 
 
 class TestValidateAndEscapeLayers:

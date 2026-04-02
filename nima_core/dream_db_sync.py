@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """
+DEPRECATED LEGACY MODULE
+------------------------
+This module exists only for migration-era compatibility and is not part of the
+normal unified-SQLite runtime path.
+
 Dream Database Sync
 ===================
 Persists dream consolidation outputs (insights, patterns, dream runs)
-to both LadybugDB and SQLite so they're searchable and queryable.
+to unified SQLite and, optionally, legacy LadybugDB compatibility stores.
 
 The dream engine writes to JSON files. This module reads those outputs
 and syncs them into the databases.
@@ -12,6 +17,10 @@ Can be called:
   1. After each dream cycle (from dream_consolidation.py)
   2. Standalone to backfill historical dream data
   3. From cron for periodic sync
+
+NOTE: Unified SQLite (`nima.db`) is the primary runtime store.
+LadybugDB support in this module is retained for backward compatibility and
+migration-era installs only.
 
 CRITICAL: LadybugDB requires `conn.execute("LOAD VECTOR")` before any
 SET/CREATE/DELETE on tables with FLOAT[512] columns (like MemoryNode).
@@ -112,6 +121,7 @@ SQLITE_DB = Path(
 LADYBUG_DB = Path(
     os.environ.get("NIMA_LADYBUG_DB", os.path.join(NIMA_HOME, "memory", "ladybug.lbug"))
 )
+# Legacy compatibility path only; unified SQLite is primary.
 
 # Memory/pruner state files
 MEMORY_DIR = Path(
@@ -124,7 +134,7 @@ LUCID_STATE = MEMORY_DIR / "lucid_moments_state.json"
 
 def _get_ladybug_conn():
     """
-    Get LadybugDB connection with LOAD VECTOR extension.
+    Get legacy LadybugDB connection with LOAD VECTOR extension.
 
     CRITICAL: LOAD VECTOR must be called before any SET/CREATE/DELETE
     on tables with FLOAT[512] columns (like MemoryNode). Without it,

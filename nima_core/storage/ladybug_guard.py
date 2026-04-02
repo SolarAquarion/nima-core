@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """
+DEPRECATED LEGACY MODULE
+------------------------
+This module is retained only for historical recovery/migration workflows and is
+not part of the active unified-SQLite runtime.
+
 LadybugDB WAL Auto-Recovery Guard
 ==================================
 Centralised safe-open helper for LadybugDB.

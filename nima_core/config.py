@@ -45,9 +45,10 @@ def get_db_path() -> str:
 
 NIMA_HOME: Path = Path(os.path.expanduser(os.environ.get("NIMA_HOME", "~/.nima")))
 
-# NIMA 2.0: Unified SQLite database (single file with extensions)
-# Default: ~/.nima/memory/nima.db (replaces graph.sqlite + embedding_cache.db)
-# Legacy paths still supported via fallback chain for backward compatibility.
+# NIMA 2.0+: Unified SQLite database (single file with extensions)
+# Primary runtime store: ~/.nima/memory/nima.db
+# This replaces graph.sqlite + embedding_cache.db for active operation.
+# Legacy paths remain available only for backward compatibility / migration.
 NIMA_DB_PATH: Path = Path(
     os.path.expanduser(
         os.environ.get(
@@ -57,7 +58,7 @@ NIMA_DB_PATH: Path = Path(
     )
 )
 
-# Legacy fallback (pre-NIMA-2.0): ~/.nima/memory/graph.sqlite
+# Legacy compatibility path (pre-NIMA-2.0): ~/.nima/memory/graph.sqlite
 NIMA_LEGACY_DB_PATH: Path = Path(
     os.path.expanduser(
         os.environ.get(
@@ -150,31 +151,6 @@ NIMA_TRACKED_FILES: str = os.environ.get(
 
 
 # ── Storage backend ───────────────────────────────────────────────────────────
-# Canonical var: NIMA_DB_BACKEND (values: "sqlite" | "ladybug")
-# Deprecated aliases (read for backward compat, no warnings emitted):
-#   NIMA_STORE            — previous canonical name
-#   NIMA_LADYBUG_ENABLED  — Knox legacy; "true" maps to "ladybug"
-def _resolve_db_backend() -> str:
-    """Resolve NIMA_DB_BACKEND with fallback chain for deprecated aliases."""
-    val = os.environ.get("NIMA_DB_BACKEND", "").lower().strip()
-    if val in ("sqlite", "ladybug"):
-        return val
-    # Fallback 1: NIMA_STORE
-    val = os.environ.get("NIMA_STORE", "").lower().strip()
-    if val in ("sqlite", "ladybug"):
-        return val
-    # Fallback 2: NIMA_LADYBUG_ENABLED (Knox legacy)
-    if os.environ.get("NIMA_LADYBUG_ENABLED", "").lower().strip() == "true":
-        return "ladybug"
-    return "sqlite"
-
-
-NIMA_DB_BACKEND: str = _resolve_db_backend()
-NIMA_USE_LADYBUG: bool = NIMA_DB_BACKEND == "ladybug"
-
-# LadybugDB path (used when NIMA_DB_BACKEND=ladybug)
-NIMA_LADYBUG_DB: Path = Path(
-    os.path.expanduser(
-        os.environ.get("NIMA_LADYBUG_DB", str(NIMA_HOME / "memory" / "ladybug.lbug"))
-    )
-)
+# Canonical runtime backend is unified SQLite only.
+NIMA_DB_BACKEND: str = "sqlite"
+NIMA_USE_LADYBUG: bool = False

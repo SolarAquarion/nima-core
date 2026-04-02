@@ -7,7 +7,7 @@
  *   3. OUTPUT - what the agent responded
  *
  * Each layer is bound to the current affect state at time of capture.
- * Memories are stored to a SQLite graph for relationship-aware recall.
+ * Memories are stored to unified SQLite (`nima.db`) for relationship-aware recall.
  *
  * Replaces: nima-capture hook (now redundant)
  * Requires: nima-affect plugin (for affect state)
@@ -192,12 +192,9 @@ async function execPython(scriptPath, args = [], options = {}) {
   }
   await pythonSpawnLimiter.removeTokens(1);
   try {
-    // Resolve Python: NIMA_PYTHON env var → NIMA_VENV_PATH/bin/python3 → platform venv default
+    // Resolve Python: explicit NIMA_PYTHON override first, otherwise use system python.
 const venvPython = process.env.NIMA_PYTHON ||
-  (process.env.NIMA_VENV_PATH ? join(process.env.NIMA_VENV_PATH, "bin", "python3") : null) ||
-  (process.platform === "win32"
-    ? join(os.homedir(), ".openclaw", "workspace", ".venv", "Scripts", "python.exe")
-    : join(os.homedir(), ".openclaw", "workspace", ".venv", "bin", "python3"));
+  (process.platform === "win32" ? "python" : "python3");
     let cmd, finalArgs;
     if (scriptPath.endsWith(".py") || scriptPath === "python3") {
       cmd = venvPython; finalArgs = scriptPath === "python3" ? args : [scriptPath, ...args];
@@ -282,11 +279,9 @@ if (typeof process !== 'undefined' && !process.env.NIMA_TEST_MODE) {
 
 const NIMA_HOME = join(os.homedir(), ".nima");
 const MEMORY_DIR = join(NIMA_HOME, "memory");
-const GRAPH_DB = join(MEMORY_DIR, "graph.sqlite");
-const LADYBUG_DB = join(MEMORY_DIR, "ladybug.lbug");
+const GRAPH_DB = join(MEMORY_DIR, "graph.sqlite"); // legacy compatibility only
 const AFFECT_DIR = join(NIMA_HOME, "affect", "conversations");
 const EMERGENCY_DIR = join(MEMORY_DIR, "emergency_backups");
-const USE_LADYBUG_WRITE = true; // Dual-write to LadybugDB (default: true)
 
 // Content length limits (security - prevent DoS via oversized content)
 const MAX_TEXT_LENGTH = 3000;
@@ -591,9 +586,18 @@ function cleanInputText(text) {
 
   // Remove Sender (untrusted metadata) blocks
   cleaned = cleaned.replace(/Sender \(untrusted metadata\)[^\n]*\n?```json[\s\S]*?```\s*/gi, "");
+  cleaned = cleaned.replace(/^\s*Sender \(untrusted metadata\):?\s*$/gim, "");
+  cleaned = cleaned.replace(/Sender \(untrusted metadata\):\s*/gi, "");
 
   // Remove inbound metadata JSON blocks
   cleaned = cleaned.replace(/```json\s*\{\s*"(?:schema|message_id|sender|label)"[\s\S]*?\}\s*```\s*/g, "");
+
+  // Remove OpenClaw system transport/status wrappers (tool execution noise).
+  // Keep this narrowly scoped to known OpenClaw-generated line shapes so we
+  // do not strip legitimate user/model content that merely starts with "System:".
+  cleaned = cleaned.replace(/^\s*System:\s*\[[^\]]+\]\s*Exec (?:completed|failed)[^\n]*$/gim, "");
+  cleaned = cleaned.replace(/^\s*System:\s*\[[^\]]+\]\s*(?:NIMA|Embedding index|Precognition|AnythingLLM|Command failed:)[^\n]*$/gim, "");
+  cleaned = cleaned.replace(/^\s*System:\s*(?:Result:|Command attempted:|What happened:|Bottom line:|Also saw this runtime warning at startup:|Summary:)\s*$/gim, "");
 
   // Remove HIVE ROUTING blocks
   cleaned = cleaned.replace(/\[HIVE ROUTING[^\]]*\][\s\S]*?━━[^\n]*\n*/gi, "");
@@ -1339,25 +1343,7 @@ finally:
     const nodeIds = trimmed.substring(7).split(',');
     log.debug?.(`[nima-memory] Stored nodes: ${nodeIds.join(', ')}`);
     
-    // DUAL-WRITE: Also write to LadybugDB if enabled
-    if (success && USE_LADYBUG_WRITE && existsSync(LADYBUG_DB)) {
-      try {
-        const ladybugStorePath = join(dirname(fileURLToPath(import.meta.url)), "ladybug_store.py");
-        if (existsSync(ladybugStorePath)) {
-          // Fire and forget (don't await) to speed up response?
-          // No, we should await to ensure data integrity, but use separate breaker
-          await execPython(ladybugStorePath, [tempFile], {
-            timeout: 5000,
-            encoding: "utf-8",
-            breakerId: "store-ladybug"
-          });
-          log.debug?.(`[nima-memory] ✅ Dual-write to LadybugDB successful`);
-        }
-      } catch (lbErr) {
-        // Non-critical: LadybugDB write failed but SQLite succeeded
-        log.warn?.(`[nima-memory] ⚠️ LadybugDB dual-write failed (non-critical): ${lbErr.message}`);
-      }
-    }
+    // Unified SQLite only: legacy Ladybug dual-write disabled
     
     return success;
 
@@ -1543,35 +1529,6 @@ export default function nimaMemoryPlugin(api, config) {
         }
       }
     }, 1000);
-  }
-
-  // ─── Auto-Migration to LadybugDB (if enabled) ───
-  if (config?.database?.auto_migrate === true && config?.database?.backend === "ladybugdb") {
-    setTimeout(async () => {
-      const batchSize = config?.database?.migration_batch_size || 500;
-      log.info?.(`[nima-memory] Starting auto-migration to LadybugDB (batch size: ${batchSize})...`);
-      
-      const migrationScript = join(os.homedir(), ".openclaw", "extensions", "nima-memory", "migrate_to_ladybug.py");
-      
-      try {
-        await execPython("python3", [
-          migrationScript,
-          "--batch-size", String(batchSize),
-          "--auto"
-        ], {
-          timeout: 600000, // 10 minutes max
-          encoding: "utf-8",
-          breakerId: "migration"
-        });
-        
-        log.info?.(`[nima-memory] ✅ Migration completed`);
-        log.info?.(`[nima-memory] Check ${MEMORY_DIR}/migration.log for details`);
-      } catch (err) {
-        log.error?.(`[nima-memory] ❌ Migration failed: ${err.message}`);
-        log.error?.(`[nima-memory] See ${MEMORY_DIR}/migration.log for details`);
-        log.warn?.(`[nima-memory] Falling back to SQLite...`);
-      }
-    }, 2000);
   }
 
   // ─── Single Hook: agent_end ───

@@ -66,7 +66,7 @@ NIMA 3.2.0 represents a complete architectural unification. Everything now flows
 - **Hybrid Retrieval** — Vector + FTS5 + Hebbian + Knowledge Graph in one query
 
 ### What's Gone
-- ❌ Split storage (graph.sqlite + ladybug.lbug)
+- ❌ Split storage and Ladybug-era dual-backend ops
 - ❌ Complex sync jobs between backends
 - ❌ Per-tool memory configs (now shared gateway memory)
 

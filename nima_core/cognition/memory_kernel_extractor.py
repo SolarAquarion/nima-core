@@ -15,7 +15,7 @@ Transforms raw conversation text into structured MemCells:
 
 Pipeline:
   capture → raw text → MemCellExtractor (async/batched) → enriched MemCell
-  → LadybugDB + graph edges auto-created from relationships
+  → unified SQLite memory graph edges auto-created from relationships
 
 Real-time extraction: importance_hint > 0.8
 Batched extraction:   run during dream consolidation for everything else

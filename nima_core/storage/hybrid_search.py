@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """
+DEPRECATED LEGACY MODULE
+------------------------
+This module still contains pre-unified search compatibility logic and should
+not be treated as the primary runtime recall path.
+
 Hybrid Memory Search
 ====================
 Combines keyword (BM25) + semantic (VSA) search for unified recall.

@@ -35,7 +35,7 @@ python3 -c "from graphqlite import Graph; print('   ✅ GraphQLite module availa
 echo ""
 
 # ── uv Environment (Standard) ───────────────────────────────────────────────
-echo "🚀 uv Environment (Standard)"
+echo "🚀 Python Runtime (native or uv)"
 
 if command -v uv &> /dev/null; then
     UV_VERSION=$(uv --version 2>&1)
@@ -67,16 +67,16 @@ if command -v uv &> /dev/null; then
             echo "   ⚠️  GraphQLite not in .venv (optional — SQL fallback remains available)"
         fi
     else
-        echo "   ❌ .venv not found at $REPO_DIR/.venv"
-        echo "      FIX: cd $REPO_DIR && uv venv .venv && uv pip install -e ."
-        echo "      Or run: ./install.sh (fresh) or ./migrate-to-uv.sh (migrate)"
-        ISSUES=$((ISSUES + 1))
+        echo "   ⚠️  .venv not found at $REPO_DIR/.venv"
+        echo "      Native python3 is also supported now; ensure the runtime interpreter can import nima_core, sqlite_vec, and optional graphqlite."
+        echo "      Optional uv setup: cd $REPO_DIR && uv sync"
+        WARNINGS=$((WARNINGS + 1))
     fi
 else
     echo "   ❌ uv not installed"
-    echo "      FIX: curl -LsSf https://astral.sh/uv/install.sh | sh"
-    echo "      Then: ./install.sh or ./migrate-to-uv.sh"
-    ISSUES=$((ISSUES + 1))
+    echo "      FIX: install uv only if you want a project-local managed environment; native python3 also works."
+    echo "      Example: install uv from Astral if you want repo-local isolation."
+    WARNINGS=$((WARNINGS + 1))
 fi
 echo ""
 
@@ -343,7 +343,7 @@ required = {
         "alt_names": ["NIMA Dream Consolidation", "nima-dream", "lilu_dream_consolidation", "dream_consolidation"],
     },
     "nima-embedding-index": {
-        "desc": "rebuilds FAISS/embedding index for fast semantic search",
+        "desc": "backfills sqlite-vec embeddings for fast semantic search",
         "schedule": "0 3 * * *",
         "example": "daily at 3AM",
         "critical": True,

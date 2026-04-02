@@ -227,7 +227,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     Load memories from episodes table (graph.sqlite compatibility).
 
     Alternative table format for systems using raw SQLite episodes storage.
-    Also handles memory_turns table (LadybugDB-style schema).
+    Also handles older memory_turns-style schemas from legacy installs.
 
     Args:
         conn: Database connection
@@ -260,7 +260,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     except sqlite3.OperationalError:
         pass
 
-    # Try memory_turns table (LadybugDB format with integer milliseconds)
+    # Try memory_turns table (legacy format with integer milliseconds)
     try:
         cursor = conn.execute(
             """
@@ -322,7 +322,7 @@ def _normalize_turns(rows, cols) -> List[Dict]:
 
 
 def _normalize_ladybug_turns(conn: sqlite3.Connection, rows, cols) -> List[Dict]:
-    """Normalize LadybugDB-style memory_turns by fetching associated nodes."""
+    """Normalize legacy memory_turns rows by fetching associated nodes."""
     col_idx = {name: i for i, name in enumerate(cols)}
 
     result = []

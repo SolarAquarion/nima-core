@@ -515,7 +515,7 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 |----------|----------|----------|---------|
 | `nima-dream-consolidation` | daily 2AM | **critical** | dream-consolidates memories → insights & patterns |
 | `nima-memory-pruner` | daily 2AM | **critical** | prunes low-value memories to keep DB lean |
-| `nima-embedding-index` | daily 3AM | **critical** | rebuilds FAISS/embedding index for semantic search |
+| `nima-embedding-index` | daily 3AM | **critical** | backfills sqlite-vec embeddings / semantic index |
 | `nima-precognition-miner` | daily 6AM | **critical** | mines patterns → generates precognitions |
 | `nima-precognitive-actions` | every 4h | **critical** | pre-warms context cache for session injection |
 | `nima-delta-scorer` | daily 3:30AM | recommended | scores memory deltas for importance/novelty |
@@ -526,7 +526,7 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 
 Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Replace:
 - `YOUR_NIMA_REPO` → path to your nima-core clone (e.g. `~/.nima/repo`)
-- `YOUR_PYTHON` → path to your venv Python (e.g. `~/.nima/venv/bin/python3`)
+- `YOUR_PYTHON` → path to the Python interpreter you actually run NIMA with (native `python3`, uv-managed `.venv`, or platform-specific equivalent)
 - `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery notifications
 
 > **Windows (Jac-style):** Use forward-slash paths for Python and set `PYTHONPATH` explicitly:
@@ -576,7 +576,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA embedding backfill. Execute: VOYAGE_API_KEY=YOUR_VOYAGE_KEY NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON /path/to/embeddings.py backfill 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
+      "message": "Run NIMA embedding backfill. Execute: VOYAGE_API_KEY=YOUR_VOYAGE_KEY NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON YOUR_NIMA_REPO/openclaw_hooks/nima-memory/embeddings.py backfill 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
@@ -737,7 +737,7 @@ The winning tier is determined by vote across all active precognitions' detected
 
 ## Migrating from NIMA 3.1.x to 3.2.0
 
-If you have existing data from NIMA 3.1.x (LadybugDB era), migrate to the unified database:
+If you have existing data from NIMA 3.1.x (pre-unified-storage era), migrate it into the unified database:
 
 ### Automatic Migration (Recommended)
 
@@ -766,7 +766,7 @@ ls -lh ~/.nima/memory/nima.db
 ~/.nima/memory/backup/
 ├── graph.sqlite.bak          # Pre-migration graph
 ├── embedding_cache.db.bak  # Old embeddings
-└── ladybug.lbug.bak        # LadybugDB (not migrated by design)
+└── ladybug.lbug.bak        # Legacy Ladybug snapshot kept only as an archival backup
 
 # Remove backups after verifying:
 rm -rf ~/.nima/memory/backup/
@@ -778,27 +778,29 @@ rm -rf ~/.nima/memory/backup/
 
 ### Step 1: Python Dependencies
 
+Use the Python interpreter you plan to run in production. Native Python 3.14 is now a validated path, and a project-local uv environment also works well. A dedicated `~/.nima/venv` is no longer required.
+
 ```bash
-# Create virtual environment
-python3 -m venv ~/.nima/venv
-source ~/.nima/venv/bin/activate  # Windows: .\venv\Scripts\activate
+# Native install (validated runtime path on Python 3.14+)
+python3 -m pip install nima-core
 
-# Install NIMA Core
-pip install nima-core
+# Or from a repo checkout with uv-managed dependencies
+uv sync
+uv run python -m pip install -e .
 
-# Or with all extensions
-pip install nima-core[vector,dev]
+# Optional extras
+python3 -m pip install "nima-core[vector,dev]"
 ```
 
 ### Step 2: SQLite Extensions (Critical)
 
 ```bash
 # Required extensions
-pip install sqlite-vec>=0.1.7
-pip install sqlean.py>=3.50.4.5
+python3 -m pip install sqlite-vec>=0.1.7
+python3 -m pip install sqlean.py>=3.50.4.5
 
 # Optional but recommended
-pip install graphqlite  # For graph queries
+python3 -m pip install graphqlite  # For graph queries
 ```
 
 ### Step 3: Node.js Hooks
@@ -835,7 +837,7 @@ ls -lh ~/.nima/memory/nima.db
 
 **Fix**:
 ```bash
-pip install sqlite-vec
+python3 -m pip install sqlite-vec
 python3 -c "import sqlite_vec; print(sqlite_vec.loadable_path())"
 ```
 
@@ -862,8 +864,8 @@ python3 -m nima_core.storage.unified_db --init
 ### Issue: Migration script fails
 
 **Common causes**:
-- Old LadybugDB not accessible
-- Corrupted source data
+- Legacy source files are incomplete or corrupted
+- Migration was pointed at the wrong legacy data directory
 
 **Fix**:
 ```bash

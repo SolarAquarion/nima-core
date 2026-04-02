@@ -383,19 +383,11 @@ class DreamConsolidator:
         narrative: Optional[str],
         verbose: bool,
     ) -> None:
-        """Write run results to DB, state files, markdown journal, and optional DB sync."""
+        """Write run results to DB, state files, and markdown journal."""
         self._save_to_db(conn, new_insights, new_patterns, session)
         self._save_state()
         if narrative:
             save_dream_markdown(narrative, session, self._dreams_dir)
-        try:
-            from nima_core.dream_db_sync import sync_all as dream_sync
-
-            sync_results = dream_sync(verbose=verbose)
-            if verbose:
-                logger.info(f"Dream DB sync: {sync_results}")
-        except Exception as sync_err:
-            logger.warning(f"Dream DB sync failed (non-fatal): {sync_err}")
 
     def _run_darwinism(self, verbose: bool) -> Dict[str, Any]:
         """Run Darwinian memory consolidation; return stats dict."""
@@ -403,15 +395,12 @@ class DreamConsolidator:
         try:
             from nima_core.darwinism import DarwinianEngine
 
-            if str(self.db_path).endswith(".lbug"):
-                darwin = DarwinianEngine(
-                    db_path=str(self.db_path),
-                    skip_llm=False,
-                    dry_run=False,
-                )
-                stats = darwin.run_cycle(seeds=5)
-            elif verbose:
-                logger.info("Darwinism skipped: non-Ladybug DB path")
+            darwin = DarwinianEngine(
+                db_path=str(self.db_path),
+                skip_llm=False,
+                dry_run=False,
+            )
+            stats = darwin.run_cycle(seeds=5)
             if verbose:
                 logger.info(
                     f"Darwinism: {stats['clusters_found']} clusters, "
@@ -882,8 +871,7 @@ class DreamConsolidator:
           5. Calculate top domains and dominant emotion
           6. (Optional) Generate LLM dream narrative
           7. Persist to database and JSON files
-          8. (Optional) Sync to LadybugDB
-          9. (Optional) Run Darwinian memory consolidation
+          8. (Optional) Run Darwinian memory consolidation
 
         Args:
             hours: Lookback window in hours (default: from env or 24)

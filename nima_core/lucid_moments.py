@@ -3,8 +3,7 @@ NIMA Lucid Memory Moments — Proposal #8
 ========================================
 Surface memories unbidden — like consciousness does.
 
-v2.0: Uses unified SQLite (nima.db) instead of legacy split stores or
-LadybugDB Cypher.
+v2.0: Uses unified SQLite (nima.db) instead of legacy split stores.
 
 Usage:
     from nima_core.lucid_moments import LucidMoments
@@ -74,15 +73,22 @@ def _strip_thinking_tags(text: str) -> str:
     """Strip  <think> … </think>  and similar reasoning blocks from LLM output."""
     import re
 
-    text = re.sub(r" <think> .*? </think> ", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(
         r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE
     )
     text = re.sub(
         r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE
     )
-    lines = [ln for ln in text.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     return "\n".join(lines).strip()
+
+
+def _clean_lucid_text(text: str) -> str:
+    """Normalize surfaced lucid text before writing/delivery."""
+    text = _strip_thinking_tags(text or "")
+    text = text.strip()
+    return text
 
 
 def _default_nima_db() -> Path:
@@ -627,13 +633,14 @@ def main() -> None:
     delivered_text: List[str] = []
 
     def capture_or_print(text: str) -> None:
-        delivered_text.append(text)
+        cleaned_text = _clean_lucid_text(text)
+        delivered_text.append(cleaned_text)
         if not args.dry_run:
             pending = os.path.join(nima_home, "memory", "pending_lucid_moment.txt")
             os.makedirs(os.path.dirname(pending), exist_ok=True)
             with open(pending, "w") as f:
-                f.write(text)
-            print(f"✅ Lucid moment written to: {pending}\n\n{text}")
+                f.write(cleaned_text)
+            print(f"✅ Lucid moment written to: {pending}\n\n{cleaned_text}")
 
     lm = LucidMoments(
         db_path=args.db,

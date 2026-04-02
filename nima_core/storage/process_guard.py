@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-LadybugDB Multi-Process Guard
+Legacy Multi-Process Guard
 ==============================
 Prevents database corruption from concurrent gateway processes.
 
 Problem: When multiple OpenClaw gateways run simultaneously, they all
-write to ladybug.lbug → file lock conflicts → corruption → crash cycle.
+legacy multi-process writes could cause file lock conflicts → corruption → crash cycle.
 
 Solution:
 1. PID file tracking — only one gateway can run at a time
