@@ -1,0 +1,205 @@
+{
+  "version": "1.0.0",
+  "lastScanned": 1775255423402,
+  "projectRoot": "/Users/nova/.openclaw/workspace/PROJECTS/nima-core",
+  "techStack": {
+    "languages": [
+      {
+        "name": "Python",
+        "version": null,
+        "confidence": "high",
+        "markers": [
+          "requirements.txt"
+        ]
+      }
+    ],
+    "frameworks": [],
+    "packageManager": "pip",
+    "runtime": null
+  },
+  "build": {
+    "buildCommand": null,
+    "testCommand": null,
+    "lintCommand": null,
+    "devCommand": null,
+    "scripts": {}
+  },
+  "conventions": {
+    "namingStyle": null,
+    "importStyle": null,
+    "testPattern": null,
+    "fileOrganization": null
+  },
+  "structure": {
+    "isMonorepo": false,
+    "workspaces": [],
+    "mainDirectories": [
+      "assets",
+      "docs",
+      "scripts",
+      "tests"
+    ],
+    "gitBranches": {
+      "defaultBranch": "main",
+      "branchingStrategy": null
+    }
+  },
+  "customNotes": [],
+  "directoryMap": {
+    "assets": {
+      "path": "assets",
+      "purpose": "Static assets",
+      "fileCount": 1,
+      "lastAccessed": 1775255423393,
+      "keyFiles": [
+        "banner.png"
+      ]
+    },
+    "config": {
+      "path": "config",
+      "purpose": "Configuration files",
+      "fileCount": 1,
+      "lastAccessed": 1775255423394,
+      "keyFiles": [
+        "gateway_registry.example.json"
+      ]
+    },
+    "docs": {
+      "path": "docs",
+      "purpose": "Documentation",
+      "fileCount": 9,
+      "lastAccessed": 1775255423394,
+      "keyFiles": [
+        "AFFECTIVE_DEPLOYMENT_GUIDE.md",
+        "AFFECTIVE_NEXT_GEN.md",
+        "ARCHETYPES_GUIDE.md",
+        "EMBEDDING_STANDARD.md",
+        "INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md"
+      ]
+    },
+    "nima-openclaw-plugin": {
+      "path": "nima-openclaw-plugin",
+      "purpose": null,
+      "fileCount": 3,
+      "lastAccessed": 1775255423394,
+      "keyFiles": [
+        "index.js",
+        "openclaw.plugin.json",
+        "package.json"
+      ]
+    },
+    "nima_core": {
+      "path": "nima_core",
+      "purpose": null,
+      "fileCount": 21,
+      "lastAccessed": 1775255423394,
+      "keyFiles": [
+        "__init__.py",
+        "cache.py",
+        "config.py",
+        "connection_pool.py",
+        "constants.py"
+      ]
+    },
+    "openclaw_hooks": {
+      "path": "openclaw_hooks",
+      "purpose": null,
+      "fileCount": 0,
+      "lastAccessed": 1775255423394,
+      "keyFiles": []
+    },
+    "scripts": {
+      "path": "scripts",
+      "purpose": "Build/utility scripts",
+      "fileCount": 8,
+      "lastAccessed": 1775255423395,
+      "keyFiles": [
+        "backfill_embeddings.py",
+        "capture.py",
+        "doctor.sh",
+        "init_db.py",
+        "migrate_affective_backfill.py"
+      ]
+    },
+    "storage": {
+      "path": "storage",
+      "purpose": null,
+      "fileCount": 0,
+      "lastAccessed": 1775255423395,
+      "keyFiles": []
+    },
+    "tests": {
+      "path": "tests",
+      "purpose": "Test files",
+      "fileCount": 10,
+      "lastAccessed": 1775255423395,
+      "keyFiles": [
+        "test_affective_core.py",
+        "test_cypher_security.py",
+        "test_embeddings.py",
+        "test_llm_adapter_v2.py",
+        "test_memory_graph.py"
+      ]
+    },
+    "nima-openclaw-plugin/src": {
+      "path": "nima-openclaw-plugin/src",
+      "purpose": "Source code",
+      "fileCount": 3,
+      "lastAccessed": 1775255423395,
+      "keyFiles": [
+        "formatter.js",
+        "message-utils.js",
+        "nima-api.js"
+      ]
+    },
+    "nima_core/api": {
+      "path": "nima_core/api",
+      "purpose": "API routes",
+      "fileCount": 2,
+      "lastAccessed": 1775255423395,
+      "keyFiles": [
+        "__init__.py",
+        "server.py"
+      ]
+    },
+    "openclaw_hooks/utils": {
+      "path": "openclaw_hooks/utils",
+      "purpose": "Utility functions",
+      "fileCount": 1,
+      "lastAccessed": 1775255423395,
+      "keyFiles": [
+        "async-python.js"
+      ]
+    },
+    "storage/data": {
+      "path": "storage/data",
+      "purpose": "Data files",
+      "fileCount": 1,
+      "lastAccessed": 1775255423395,
+      "keyFiles": [
+        "memory_graph.db"
+      ]
+    }
+  },
+  "hotPaths": [
+    {
+      "path": "nima_core/cognition/knowledge_miner.py",
+      "accessCount": 8,
+      "lastAccessed": 1775255689459,
+      "type": "file"
+    },
+    {
+      "path": "nima_core/storage/memory_graph.py",
+      "accessCount": 7,
+      "lastAccessed": 1775255690225,
+      "type": "file"
+    },
+    {
+      "path": "nima_core/storage/unified_db.py",
+      "accessCount": 4,
+      "lastAccessed": 1775255694296,
+      "type": "file"
+    }
+  ],
+  "userDirectives": []
+}

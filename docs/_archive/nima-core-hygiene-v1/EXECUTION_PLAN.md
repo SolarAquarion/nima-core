@@ -46,7 +46,7 @@ Complete final two steps of the NER enhancement mission for nima-core:
 
 **Stella:** Code implementation
 
-1. **Verify test_ner_validation.py exists (deps: 5a706c8f-63f1-491e-887c-8f48fd41e1f3)
+1. **Verify test_ner_validation.py exists (deps: 768bdf4f-86ca-4c26-aa93-d51fbd4939ec)
 - [2] `code` — compiles**
    - Check: `tests/test_ner_validation.py` has 20 test cases
    - Verify: Ground-truth corpus is complete, no missing fields
@@ -70,7 +70,7 @@ Complete final two steps of the NER enhancement mission for nima-core:
    - If: Casing violations found → fix in _get_or_create_entity()
    - If: Audit rows not written → verify _log_ner_extraction() is called
    - Run tests again
-   - Dependency: Step 2 (deps: 55d5da0d-43dd-4f32-992d-a5d835738245)
+   - Dependency: Step 2 (deps: e60ce511-1a9b-4a81-9268-e796d07e5e11)
 - [3] `code` — ### Phase 2: End-to-End Validation (Days 2-4)
 
 **Vera:** Review + Stella: Execution
@@ -91,7 +91,7 @@ Complete final two steps of the NER enhancement mission for nima-core:
      - True positives (entities/relations correctly extracted)
      - False positives (hallucinations, wrong types)
      - False negatives (missed entities/relations)
-   - Document: Which cases failed (deps: 7fb7cf50-97d5-4582-b4d9-e4c602079b58)
+   - Document: Which cases failed (deps: 38d36f83-9753-48ed-95ad-659af2e03ac2)
 - [3] `code` — why
    - Dependency: Step 4
 
@@ -123,5 +123,5 @@ Complete final two steps of the NER enhancement mission for nima-core:
      ```sql
      SELECT COUNT(*) as casing_violations
      FROM entities
-     WHERE extraction_method = 'ner' (deps: d122a528-0737-450f-8045-781c56af142e)
-- [4] `general` — type IN ('Person', 'Organization', 'Location') (deps: 65833bf5-33a1-4776-90ea-9ff862aef552)
+     WHERE extraction_method = 'ner' (deps: 7be79f51-31cb-4e92-9d18-3a6f618a22d5)
+- [4] `general` — type IN ('Person', 'Organization', 'Location') (deps: 8db5392c-aa17-4a81-b860-82481c855d02)
