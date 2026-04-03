@@ -29,7 +29,7 @@ class PrecognitionPredictor:
     def __init__(
         self,
         llm_model: Optional[str] = None,
-        max_tokens: int = 1000,
+        max_tokens: int = 4096,
         timeout: int = 60,
     ):
         self.llm_model = llm_model
@@ -87,10 +87,41 @@ class PrecognitionPredictor:
             + json.dumps(patterns, indent=2)
             + "\n\nReturn ONLY a JSON array. Each item must have:\n"
             "  what (str), who (str|null), when_predicted (ISO timestamp),\n"
-            "  confidence (0-1 float), predicted_affect (dict of Panksepp affects),\n"
-            "  source_pattern (str describing the pattern).\n"
-            "Only predict neutral or positive events. Timestamps within 7 days."
+            "  confidence (0-1 float), source_pattern (str describing the pattern).\n"
+            "Do NOT include predicted_affect.\n"
+            "Return no more than 7 predictions. Only predict neutral or positive events."
         )
+
+    # ── Truncated JSON recovery ──────────────────────────────────────────────
+
+    @staticmethod
+    def _recover_truncated_json(content: str) -> Optional[List[Any]]:
+        """Best-effort parser for a truncated JSON array."""
+        import re
+        # Pull the longest block that looks like a JSON array
+        m = re.search(r'\[.*', content, re.DOTALL)
+        if not m:
+            return None
+        fragment = m.group()
+        # Walk backwards, closing any unclosed objects, until we hit a clean ]
+        depth = 0
+        end = None
+        for i, ch in enumerate(fragment):
+            if ch in ('{', '['):
+                depth += 1
+            elif ch in ('}', ']'):
+                depth -= 1
+                if depth == 0 and ch == ']':
+                    end = i + 1
+        if end:
+            fragment = fragment[:end]
+        else:
+            # Strip trailing junk and close open braces
+            fragment = fragment.rstrip().rstrip(',').rstrip() + (']' if not fragment.rstrip().endswith(']') else '')
+        try:
+            return json.loads(fragment)
+        except json.JSONDecodeError:
+            return None
 
     def _parse_response(
         self, content: str, min_confidence: float
@@ -104,9 +135,12 @@ class PrecognitionPredictor:
 
         try:
             result = json.loads(content)
-        except json.JSONDecodeError as e:
-            logger.error("Failed to parse LLM response as JSON: %s", e)
-            return []
+        except json.JSONDecodeError:
+            # Attempt truncated-JSON recovery: find last complete top-level item
+            result = self._recover_truncated_json(content)
+            if result is None:
+                logger.error("Failed to parse LLM response as JSON (truncated).")
+                return []
 
         # Handle nested response structures
         if isinstance(result, dict):
@@ -143,7 +177,6 @@ class PrecognitionPredictor:
                     "who": p.get("who"),
                     "when_predicted": p.get("when_predicted"),
                     "confidence": confidence,
-                    "predicted_affect": p.get("predicted_affect", {}),
                     "source_pattern": p.get("source_pattern", ""),
                 }
             )

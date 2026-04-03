@@ -272,17 +272,48 @@ def _table_exists(conn: Any, table_name: str) -> bool:
     return row is not None
 
 
+def _column_exists(conn: Any, table_name: str, column_name: str) -> bool:
+    """Check if a column exists in the given table (defensive for older schemas)."""
+    try:
+        for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall():
+            if row[1] == column_name:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _bootstrap_entity_versions(conn: Any) -> None:
     if not _table_exists(conn, "entity_versions"):
         return
+    if not _table_exists(conn, "entities"):
+        return
+
+    # On older schemas the entities table may be missing first_seen/last_seen.
+    # Ensure they exist before bootstrapping version history.
+    needs_migration = False
+    for col in ("first_seen", "last_seen"):
+        if not _column_exists(conn, "entities", col):
+            needs_migration = True
+            break
+    if needs_migration:
+        _migrate_table_columns(conn, "entities", _ENTITY_COLUMN_MIGRATIONS)
+
+    # Pick the correct time-source column based on the actual schema.
+    if _column_exists(conn, "entities", "first_seen"):
+        time_col = "e.first_seen"
+    elif _column_exists(conn, "entities", "last_seen"):
+        time_col = "e.last_seen"
+    else:
+        time_col = "NULL"
 
     rows = conn.execute(
         """SELECT e.id, COALESCE(e.attributes, e.attributes_json),
-                  COALESCE(e.first_seen, e.last_seen, ?) AS valid_from
+                  COALESCE({time_col}, e.last_seen, ?) AS valid_from
            FROM entities e
            WHERE NOT EXISTS (
                SELECT 1 FROM entity_versions ev WHERE ev.entity_id = e.id
-           )""",
+           )""".format(time_col=time_col),
         (_now_ms(),),
     ).fetchall()
 

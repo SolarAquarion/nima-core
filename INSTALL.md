@@ -518,33 +518,33 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 | `nima-embedding-index` | daily 3AM | **critical** | backfills sqlite-vec embeddings / semantic index |
 | `nima-precognition-miner` | daily 6AM | **critical** | mines patterns → generates precognitions |
 | `nima-precognitive-actions` | every 4h | **critical** | pre-warms context cache for session injection |
-| `nima-delta-scorer` | daily 3:30AM | recommended | scores memory deltas for importance/novelty |
 | `nima-deduplication` | weekly Sunday 4AM | recommended | deduplicates near-duplicate memories |
 | `lucid-memory-moments` | 4x/day (10AM/2PM/6PM/8PM) | recommended | spontaneous memory surfacing during active hours |
 
-### Adding All Cron Jobs
+> **Note:** `nima-delta-scorer` was listed in earlier versions but the module does not exist in the current repo. The entry below has been removed.
 
-Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Replace:
-- `YOUR_NIMA_REPO` → path to your nima-core clone (e.g. `~/.nima/repo`)
-- `YOUR_PYTHON` → path to the Python interpreter you actually run NIMA with (native `python3`, uv-managed `.venv`, or platform-specific equivalent)
-- `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery notifications
+### Required placeholders
 
-> **Windows (Jac-style):** Use forward-slash paths for Python and set `PYTHONPATH` explicitly:
-> `C:/Users/YourUser/.openclaw/workspace/.venv/Scripts/python.exe`
+**Replace in every job below:**
+- `YOUR_NIMA_REPO` → absolute path to your `nima-core` checkout (e.g. `/home/user/.nima/repo` or `~/.nima/repo`)
+- `YOUR_PYTHON` → the Python interpreter that has `nima_core` installed. Run `which python3` or `uv run which python` to find yours. If using a venv, use `/path/to/venv/bin/python`.
+- `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery (use the bot to send `/start` if you don't know it)
+
+> **Platform notes:**
+> - **Linux/macOS native Python:** `YOUR_PYTHON` = `python3`
+> - **uv-managed installs:** `YOUR_PYTHON` = `/path/to/nima-core/.venv/bin/python`
+> - **Windows (Jac-style):** Use forward-slash paths, e.g. `C:/Users/YourUser/.openclaw/workspace/.venv/Scripts/python.exe` and set `PYTHONPATH` explicitly in the command string.
 
 ```json
 [
   {
     "id": "nima-dream-consolidation",
-    "agentId": "main",
     "name": "nima-dream-consolidation",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA dream consolidation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -c \"import sys; sys.path.insert(0,'YOUR_NIMA_REPO'); from nima_core.dream_consolidation import consolidate; r=consolidate(hours=24); print(f'Dreams: {r.get(\\\"memories_in\\\",0)} memories, {r.get(\\\"patterns\\\",0)} patterns, {r.get(\\\"insights\\\",0)} insights')\". Report the results.",
+      "message": "Run NIMA dream consolidation:\\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -c \"from nima_core.dream_consolidation import consolidate; r = consolidate(hours=24); print(f'Dreams: {r.get(\\'memories_in\\', 0)} memories, {r.get(\\'patterns\\', 0)} patterns, {r.get(\\'insights\\', 0)} insights')\"\\nReport the results.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 600
     },
@@ -552,15 +552,12 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
   },
   {
     "id": "nima-memory-pruner",
-    "agentId": "main",
     "name": "nima-memory-pruner",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA memory pruning. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.memory_pruner prune --min-age 1 --live. Report the results.",
+      "message": "Run NIMA memory pruning.\nCommand: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.memory_pruner --min-age 1 --live\nIf output says 'Nothing to prune.' output NOTHING and stop. Otherwise report how many memories were pruned, sessions distilled, and ghosts created.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
@@ -568,47 +565,25 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
   },
   {
     "id": "nima-embedding-index",
-    "agentId": "main",
     "name": "nima-embedding-index",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 3 * * *", "tz": "America/New_York" },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA embedding backfill. Execute: VOYAGE_API_KEY=YOUR_VOYAGE_KEY NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON YOUR_NIMA_REPO/openclaw_hooks/nima-memory/embeddings.py backfill 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
+      "message": "Run NIMA embedding backfill:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON YOUR_NIMA_REPO/openclaw_hooks/nima-memory/embeddings.py backfill 64\nIf output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
   },
   {
-    "id": "nima-delta-scorer",
-    "agentId": "main",
-    "name": "nima-delta-scorer",
-    "enabled": true,
-    "schedule": { "kind": "cron", "expr": "30 3 * * *", "tz": "America/New_York" },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
-    "payload": {
-      "kind": "agentTurn",
-      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
-      "model": "anthropic/claude-sonnet-4-6",
-      "timeoutSeconds": 120
-    },
-    "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
-  },
-  {
     "id": "nima-precognition-miner",
-    "agentId": "main",
     "name": "nima-precognition-miner",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 6 * * *", "tz": "America/New_York" },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognition mining. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.precognition mine. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"no_patterns\\\", output NOTHING and stop. Otherwise report how many patterns and precognitions were generated.",
+      "message": "Run NIMA precognition mining:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -c \"from nima_core.precognition import mine; import json; print(json.dumps(mine(), indent=2))\"\nIf the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"no_patterns\\\", output NOTHING and stop. Otherwise report how many patterns and precognitions were generated.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 120
     },
@@ -616,15 +591,12 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
   },
   {
     "id": "nima-precognitive-actions",
-    "agentId": "main",
     "name": "nima-precognitive-actions",
     "enabled": true,
-    "schedule": { "kind": "cron", "expr": "0 */4 * * *", "tz": "America/New_York", "staggerMs": 300000 },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
+    "schedule": { "kind": "cron", "expr": "0 */4 * * *", "tz": "America/New_York" },
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognitive actions preparation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.cognition.precog_actions prepare. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
+      "message": "Run NIMA precognitive actions preparation:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.cognition.precog_actions prepare\nIf the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 60
     },
@@ -632,15 +604,12 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
   },
   {
     "id": "nima-deduplication",
-    "agentId": "main",
     "name": "nima-deduplication",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 4 * * 0", "tz": "America/New_York" },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/nima.db. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
+      "message": "Run NIMA Darwinian deduplication:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db ~/.nima/memory/nima.db\nIf output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
@@ -648,15 +617,12 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
   },
   {
     "id": "lucid-memory-moments",
-    "agentId": "main",
     "name": "lucid-memory-moments",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 10,14,18,20 * * *", "tz": "America/New_York" },
-    "sessionTarget": "isolated",
-    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA lucid memory moments. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.lucid_moments surface. If the output is empty or contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report any memories surfaced.",
+      "message": "Run NIMA lucid memory moments:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.lucid_moments\nIf the output is empty or contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report any lucid memories surfaced and why they were chosen.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 60
     },

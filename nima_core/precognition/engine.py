@@ -137,7 +137,7 @@ class NimaPrecognition:
         if self._predictor is None:
             self._predictor = PrecognitionPredictor(
                 llm_model=self.llm_model,
-                max_tokens=1000,
+                max_tokens=4096,
                 timeout=60,
             )
         return self._predictor
