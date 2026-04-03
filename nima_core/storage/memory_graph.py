@@ -41,6 +41,13 @@ try:
 except ImportError:  # pragma: no cover
     from .migration_manager import run_all_migrations
 
+try:
+    from nima_core.storage import unified_db  # noqa: F401
+
+    HAS_UNIFIED_DB = True
+except ImportError:
+    HAS_UNIFIED_DB = False
+
 DB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 DB_PATH = os.path.join(DB_DIR, "memory_graph.db")
 logger = logging.getLogger("nima.memory_graph")
@@ -372,28 +379,34 @@ class MemoryGraph:
         result: Dict[str, Any],
         latency_ms: int = 0,
     ) -> None:
+        entities = result.get("entities", [])
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO ner_extraction_log
                 (
                     memory_id, text_hash, entities_found, relations_found, model_used,
-                    latency_ms, timestamp, attempted_at, status, entities_added, relations_added
+                    latency_ms, timestamp, attempted_at, status, entities_added, relations_added,
+                    confidence_avg, person_count, org_count, location_count
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     memory_id,
                     hashlib.sha256(text.encode()).hexdigest()[:16],
-                    len(result.get("entities", [])),
+                    len(entities),
                     len(result.get("relations", [])),
                     "nima-ner",
                     latency_ms,
                     _now_iso(),
                     _now_iso(),
                     "success",
-                    len(result.get("entities", [])),
+                    len(entities),
                     len(result.get("relations", [])),
+                    1.0,
+                    sum(1 for e in entities if e.get("type") == "Person"),
+                    sum(1 for e in entities if e.get("type") == "Organization"),
+                    sum(1 for e in entities if e.get("type") == "Location"),
                 ),
             )
             conn.commit()
@@ -420,6 +433,10 @@ class MemoryGraph:
         kind = entity_type.strip().lower()
         if kind in {"person", "agent"}:
             return "person"
+        if kind in {"organization", "org"}:
+            return "organization"
+        if kind in {"location", "place"}:
+            return "location"
         if kind in {"project", "concept"}:
             return "topic"
         if kind in {"emotion"}:
@@ -487,6 +504,52 @@ class MemoryGraph:
         )
 
     def apply_ner_enrichment(self, memory_id: int, result: Dict[str, Any]) -> None:
+        use_unified = os.environ.get("NIMA_USE_UNIFIED_DB_NER", "1") == "1"
+
+        if use_unified and HAS_UNIFIED_DB:
+            self._apply_ner_via_unified_db(memory_id, result)
+            return
+
+        logger.warning(
+            "apply_ner_enrichment: Using deprecated legacy path. "
+            "Set NIMA_USE_UNIFIED_DB_NER=1 to use unified_db."
+        )
+        self._apply_ner_legacy(memory_id, result)
+
+    def _apply_ner_via_unified_db(self, memory_id: int, result: Dict[str, Any]) -> None:
+        from nima_core.storage.unified_db import (
+            get_unified_conn,
+            store_knowledge_extraction,
+        )
+
+        entities = result.get("entities", [])
+        relations = result.get("relations", [])
+        source_type = result.get("source", "episodic")
+
+        text_hash = hashlib.sha256(str(memory_id).encode()).hexdigest()[:16]
+
+        kernel = {
+            "core_fact": None,
+            "memory_type": "episodic",
+            "extraction_method": "ner",
+        }
+
+        unified_conn = get_unified_conn(self.db_path)
+        try:
+            store_knowledge_extraction(
+                conn=unified_conn,
+                memory_id=memory_id,
+                kernel=kernel,
+                entities=entities,
+                relations=relations,
+                extraction_latency_ms=0,
+                source_type=source_type,
+                text_hash=text_hash,
+            )
+        finally:
+            unified_conn.close()
+
+    def _apply_ner_legacy(self, memory_id: int, result: Dict[str, Any]) -> None:
         payload = self._coerce_ner_result(result)
 
         with self._connect() as conn:

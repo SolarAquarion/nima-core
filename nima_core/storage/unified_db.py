@@ -30,6 +30,7 @@ LEGACY NOTE:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -123,6 +124,8 @@ _MEMORY_ENTITY_COLUMN_MIGRATIONS = (
     ("extracted_at", "INTEGER"),
     ("enriched_at", "TEXT DEFAULT NULL"),
 )
+
+_NER_EXTRACTION_LOG_MIGRATIONS = (("source_type", "TEXT DEFAULT 'episodic'"),)
 
 _ENTITY_VERSIONING_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 _SQLITE_NOW_MS_EXPR = "CAST(strftime('%s', 'now') AS INTEGER) * 1000"
@@ -417,6 +420,7 @@ def _create_schema(conn: Any, has_json_changed_fields: bool = True) -> None:
     _migrate_table_columns(conn, "entities", _ENTITY_COLUMN_MIGRATIONS)
     _migrate_table_columns(conn, "edges", _EDGE_COLUMN_MIGRATIONS)
     _migrate_table_columns(conn, "memory_entities", _MEMORY_ENTITY_COLUMN_MIGRATIONS)
+    _migrate_table_columns(conn, "ner_extraction_log", _NER_EXTRACTION_LOG_MIGRATIONS)
 
     conn.executescript("""
         -- Core memory nodes
@@ -717,7 +721,12 @@ def _create_schema(conn: Any, has_json_changed_fields: bool = True) -> None:
             status TEXT,
             error TEXT,
             entities_added INTEGER,
-            relations_added INTEGER
+            relations_added INTEGER,
+            confidence_avg REAL DEFAULT 1.0,
+            person_count INTEGER DEFAULT 0,
+            org_count INTEGER DEFAULT 0,
+            location_count INTEGER DEFAULT 0,
+            source_type TEXT DEFAULT 'episodic'
         );
 
         CREATE TABLE IF NOT EXISTS entity_processing_log (
@@ -865,6 +874,7 @@ def _create_schema(conn: Any, has_json_changed_fields: bool = True) -> None:
     _migrate_table_columns(conn, "entities", _ENTITY_COLUMN_MIGRATIONS)
     _migrate_table_columns(conn, "edges", _EDGE_COLUMN_MIGRATIONS)
     _migrate_table_columns(conn, "memory_entities", _MEMORY_ENTITY_COLUMN_MIGRATIONS)
+    _migrate_table_columns(conn, "ner_extraction_log", _NER_EXTRACTION_LOG_MIGRATIONS)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_memory_entities_enriched ON memory_entities(enriched_at)"
     )
@@ -1364,6 +1374,11 @@ def log_extraction(
     error: Optional[str] = None,
     entities_added: int = 0,
     relations_added: int = 0,
+    confidence_avg: float = 1.0,
+    person_count: int = 0,
+    org_count: int = 0,
+    location_count: int = 0,
+    source_type: str = "episodic",
     conn: Any | None = None,
     db_path: str | Path | None = None,
 ) -> None:
@@ -1387,9 +1402,14 @@ def log_extraction(
                 status,
                 error,
                 entities_added,
-                relations_added
+                relations_added,
+                confidence_avg,
+                person_count,
+                org_count,
+                location_count,
+                source_type
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 memory_id,
@@ -1404,6 +1424,11 @@ def log_extraction(
                 error,
                 entities_added,
                 relations_added,
+                confidence_avg,
+                person_count,
+                org_count,
+                location_count,
+                source_type,
             ),
         )
         if started_transaction:
@@ -2316,6 +2341,8 @@ def store_knowledge_extraction(
     entities: List[Dict[str, Any]],
     relations: List[Dict[str, Any]],
     extraction_latency_ms: int = 0,
+    source_type: str = "episodic",
+    text_hash: str = "",
 ) -> None:
     """Store KnowledgeMiner extraction results to unified DB.
 
@@ -2326,6 +2353,8 @@ def store_knowledge_extraction(
         entities: List of entity dicts with name, type, attributes
         relations: List of relation dicts with source, target, relation
         extraction_latency_ms: Performance metric
+        source_type: Pipeline source type ('episodic', 'dream', 'backfill') for auditing
+        text_hash: Hash of source text for audit trail
     """
     now = int(datetime.now().timestamp() * 1000)
 
@@ -2454,6 +2483,45 @@ def store_knowledge_extraction(
                         now,
                     ),
                 )
+
+    # Log NER extraction for audit (counts, confidence, source_type)
+    text_hash_value = (
+        text_hash or hashlib.sha256(str(memory_id).encode()).hexdigest()[:16]
+    )
+    confidence_vals = [e.get("confidence", 1.0) for e in entities]
+    confidence_avg = (
+        sum(confidence_vals) / len(confidence_vals) if confidence_vals else 1.0
+    )
+    person_count = sum(1 for e in entities if e.get("type") == "Person")
+    org_count = sum(1 for e in entities if e.get("type") == "Organization")
+    location_count = sum(1 for e in entities if e.get("type") == "Location")
+
+    conn.execute(
+        """INSERT INTO ner_extraction_log (
+            memory_id, text_hash, entities_found, relations_found, model_used,
+            latency_ms, timestamp, attempted_at, status, entities_added, relations_added,
+            confidence_avg, person_count, org_count, location_count, source_type
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            memory_id,
+            text_hash_value,
+            len(entities),
+            len(relations),
+            str(kernel_data.get("extraction_method") or "llm"),
+            extraction_latency_ms,
+            now,
+            now,
+            "success",
+            len(entities),
+            len(relations),
+            confidence_avg,
+            person_count,
+            org_count,
+            location_count,
+            source_type,
+        ),
+    )
 
 
 def log_ner_extraction(

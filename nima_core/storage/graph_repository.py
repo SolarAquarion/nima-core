@@ -141,6 +141,10 @@ class GraphRepository:
         error: Optional[str] = None,
         entities_added: int = 0,
         relations_added: int = 0,
+        confidence_avg: float = 1.0,
+        person_count: int = 0,
+        org_count: int = 0,
+        location_count: int = 0,
         conn: Any | None = None,
     ) -> None:
         log_unified_extraction(
@@ -154,6 +158,10 @@ class GraphRepository:
             error=error,
             entities_added=entities_added,
             relations_added=relations_added,
+            confidence_avg=confidence_avg,
+            person_count=person_count,
+            org_count=org_count,
+            location_count=location_count,
             conn=conn,
             db_path=self.db_path,
         )

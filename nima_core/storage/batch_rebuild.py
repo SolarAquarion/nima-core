@@ -275,5 +275,9 @@ class BatchGraphRebuilder:
             status="success",
             entities_added=len(entity_ids),
             relations_added=len(relations),
+            confidence_avg=1.0,
+            person_count=sum(1 for e in entities if e.get("type") == "Person"),
+            org_count=sum(1 for e in entities if e.get("type") == "Organization"),
+            location_count=sum(1 for e in entities if e.get("type") == "Location"),
             conn=conn,
         )

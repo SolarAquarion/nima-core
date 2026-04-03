@@ -59,7 +59,6 @@ from .narrative_generator import generate_dream_narrative, save_dream_markdown
 from .db_operations import (
     open_connection,
     ensure_tables,
-    load_memories,
     load_memories_authoritative,
     load_sqlite_turns,
 )
@@ -471,7 +470,6 @@ class DreamConsolidator:
             from nima_core.storage.unified_db import (
                 get_graph_entity,
                 get_unified_conn,
-                log_extraction,
                 upsert_edge,
             )
 
@@ -584,6 +582,8 @@ class DreamConsolidator:
                             entities=entities_payload,
                             relations=relations_payload,
                             extraction_latency_ms=latency_ms,
+                            source_type="dream",
+                            text_hash=hashlib.sha256(text.encode()).hexdigest()[:16],
                         )
 
                         for relation in relations_payload:
@@ -614,19 +614,6 @@ class DreamConsolidator:
                             WHERE memory_id = ? AND enriched_at IS NULL
                             """,
                             (datetime.now(timezone.utc).isoformat(), memory_id),
-                        )
-
-                        log_extraction(
-                            memory_id=memory_id,
-                            text_hash=hashlib.sha256(text.encode()).hexdigest()[:16],
-                            entities_found=len(result.get("entities", [])),
-                            relations_found=len(result.get("relations", [])),
-                            model_used="nima-ner",
-                            latency_ms=latency_ms,
-                            status="success",
-                            entities_added=len(entities_payload),
-                            relations_added=len(relations_payload),
-                            conn=graph_conn,
                         )
 
                         graph_conn.commit()
