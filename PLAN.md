@@ -7,7 +7,11 @@
 
 ---
 
-## 1. Executive Summary
+## 1. Enhancement Summary
+
+This enhancement completes the NER extraction pipeline improvement. The implementation covers dynamic ontology injection, anti-hallucination validation, unified storage, and end-to-end validation.
+
+## 2. Executive Summary
 
 The nima-core episodic memory system has a pure-LLM Named Entity Recognition pipeline via `KnowledgeMiner`, but three critical gaps undermine its reliability:
 

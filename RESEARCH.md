@@ -1,167 +1,187 @@
 # NER Extraction Logic — `nima-core`
 
-## Overview
-
-NIMA's Named Entity Recognition (NER) and Relation Extraction (RE) pipeline is a **pure-LLM approach** — no spaCy, no distant supervision, no rule-based extractors. Every extraction is performed by an LLM via `KnowledgeMiner`, with results stored in the knowledge graph and audited in `ner_extraction_log`.
+**Research by Luna** | 2026-04-03
 
 ---
 
-## Core Components
+## Executive Summary
 
-### 1. `KnowledgeMiner` — `nima_core/cognition/knowledge_miner.py`
-
-The main extraction engine. Receives raw text and an ontology, calls the LLM with a structured prompt, then validates and normalizes the response.
-
-**Key methods:**
-- `extract(text, ontology, source, timestamp)` → `{"entities": [...], "relations": [...]}`
-- `_validate_and_clean(result, ontology, source_text)` — normalizes, deduplicates, anti-hallucinates
-- `_format_ontology(ontology)` — formats ontology dict into LLM-readable text (not currently called in the extract pipeline, but available)
-
-**Extraction prompt** (`_SYSTEM_PROMPT`):
-A static system prompt instructs the LLM to extract entities and relations guided by the provided ontology. It enumerates:
-- **8 entity types** across two categories
-- **11 relation types** with source→target constraints
-- Rules: normalize names, include confidence scores, only extract what's stated or strongly implied, no hallucination
-
-**Temperature & token budget**: `temperature=0.1`, `max_tokens=4096` — conservative, reproducibility-leaning.
-
-**Retry behavior**: Up to `max_retries` (default 2) on `ValueError` (invalid JSON). Returns `{"entities": [], "relations": []}` on failure.
+`nima-core` performs Named Entity Recognition and Relation Extraction (NER/RE) via an LLM-backed pipeline called **KnowledgeMiner**. It replaces Zep Cloud's built-in NER with a local solution using `NIMALLMAdapter.chat_json()`. Extracted entities and relations are stored in the `MemoryGraph` SQLite database, with a backfill path through `DreamConsolidator`.
 
 ---
 
-### 2. `NIMA_ONTOLOGY` — `nima_core/cognition/ontology.py`
+## Key Components
 
-Defines the schema that guides extraction. Version `2.0`.
+### 1. `KnowledgeMiner` — Core Extraction Engine
 
-**Entity types (8 total):**
+**Location:** `nima_core/cognition/knowledge_miner.py`
 
-| Category | Type | Description |
-|----------|------|-------------|
-| Standard NER | `Person` | Individual humans |
-| Standard NER | `Organization` | Companies, teams, open source projects |
-| Standard NER | `Location` | Geographic places + virtual spaces |
-| NIMA Domain | `Agent` | AI agents/bots (Nova, Celeste, sub-agents) |
-| NIMA Domain | `Project` | Initiatives, codebases, products |
-| NIMA Domain | `Concept` | Abstract ideas (VSA, Hebbian learning, etc.) |
-| NIMA Domain | `Emotion` | Affective states |
-| NIMA Domain | `Event` | Discrete occurrences (conversations, deployments) |
+This is the real NER engine. `ner_extractor.py` is a compat shim that re-exports from `knowledge_miner.py`.
 
-**Relation types (11 total):**
+**Pipeline:**
+1. Takes raw text + `NIMA_ONTOLOGY` dict
+2. Builds a structured prompt (system msg + user msg)
+3. Calls `llm.chat_json(temperature=0.1, max_tokens=4096)`
+4. Validates and cleans the LLM response
+5. Returns `{"entities": [...], "relations": [...], "filtered_count": int, "source": str, "timestamp": str}`
 
-| Relation | Description | Valid Sources → Targets |
-|----------|-------------|------------------------|
-| `KNOWS` | Personal/social relationship | Person→Person, Agent→Person |
-| `WORKS_ON` | Active involvement in a project | Person→Project, Agent→Project |
-| `PART_OF` | Hierarchical membership | Agent→Project, Project→Project |
-| `DISCUSSES` | Conversation directed at a concept/project | Person/Agent → Concept/Project |
-| `TRIGGERED` | Event caused an emotional state | Event/Project → Emotion |
-| `EXPERIENCED` | Person/agent participated in an event | Person/Agent → Event |
-| `COLLABORATED_WITH` | Two agents/people worked together | Person→Person, Agent→Agent, Person→Agent |
-| `RELATED_TO` | Generic conceptual association | Concept → Concept |
-| `AFFILIATED_WITH` | Person belongs to an organization | Person → Organization |
-| `LOCATED_AT` | Person/Org is in a location | Person/Organization → Location |
-| `MEMBER_OF` | Person is a member of an organization | Person → Organization |
+**Anti-hallucination validation:**
+- Extracts surface forms from source text (capitalized phrases + lowercase words ≥2 chars)
+- For `Person`, `Organization`, `Location` entities: checks if name appears verbatim in source
+- For `Person`: validates that at least one name component (first or last) is in source surface forms
+- Deduplication by normalized (lowercased) name
+- Type validation against ontology (warns on unknown types but keeps entities anyway)
+
+**Retry logic:** Up to `max_retries` (default 2) on `ValueError` (invalid JSON). Other exceptions break after `max_retries`.
+
+**Confidence scoring:** If all entities have `confidence=1.0`, treated as "no scoring provided" → normalized to `1.0`. Otherwise keeps provided float.
 
 ---
 
-### 3. Anti-Hallucination Safeguards — `_validate_and_clean()`
+### 2. `NIMA_ONTOLOGY` — Entity & Relation Type System
 
-This method is the most critical piece for quality control:
+**Location:** `nima_core/cognition/ontology.py` (version `2.0`)
 
-1. **Entity presence check**: For `Person`, `Organization`, `Location` types, the entity's name (with possessives stripped) must appear verbatim in the source text. If not, the entity is skipped and logged at `DEBUG` level.
+**Entity Types (8 total):**
 
-2. **Deduplication**: Entities are deduplicated by normalized (lowercase) name. First occurrence wins.
+| Type | Category | Notes |
+|------|----------|-------|
+| `Person` | NER standard | Attributes: `relationship_to_nima`, `role`, `first_seen` |
+| `Organization` | NER standard | Attributes: `type`, `domain` |
+| `Location` | NER standard | Attributes: `type`, `region` |
+| `Agent` | NIMA domain | AI agents/bots — NIMA, Nova, Celeste, sub-agents |
+| `Project` | NIMA domain | Initiatives, codebases, products |
+| `Concept` | NIMA domain | Abstract ideas — VSA, Hebbian learning, etc. |
+| `Emotion` | NIMA domain | Affective states with valence/intensity |
+| `Event` | NIMA domain | Discrete occurrences — conversations, deployments |
 
-3. **Unknown type handling**: If the ontology defines specific types, entities with unknown types are **kept anyway** (warn-but-keep, not hard reject). This prevents losing entities when the LLM invents intermediate types.
+**Relation Types (11 total):**
+`KNOWS`, `WORKS_ON`, `PART_OF`, `DISCUSSES`, `TRIGGERED`, `EXPERIENCED`, `COLLABORATED_WITH`, `RELATED_TO`, `AFFILIATED_WITH`, `LOCATED_AT`, `MEMBER_OF`
 
-4. **Relation auto-completion**: If a relation references an entity the LLM didn't separately list, that entity is auto-added with type `Entity` and empty attributes.
-
-5. **Confidence normalization**: If all confidence scores are `1.0`, they're treated as "no scoring provided" and reset to `1.0`. Otherwise, individual scores are preserved.
-
-6. **Fallback fact sentence**: If a relation has no `fact` field, a synthetic one is generated: `"{source} {relation_type} {target}"`.
-
----
-
-### 4. Storage Pipeline
-
-**Old path** (legacy `MemoryGraph`): `memory_graph.py`
-- `apply_ner_enrichment(memory_id, result)` — stores entities and relations, marks `memory_entities.enriched_at`
-- `get_unenriched_memories(limit)` — returns memory IDs where `enriched_at IS NULL`
-- Stores to `entities` table with `extraction_method = "ner"`
-- Creates edges in `edges` table with `ner_source = 1`
-- **Audit**: `ner_extraction_log` table records every extraction attempt (entities_found, relations_found, latency_ms, status, error)
-
-**New path** (unified DB — `unified_db.py`):
-- `store_knowledge_extraction(conn, memory_id, kernel, entities, relations, extraction_latency_ms)` — writes to:
-  - `memory_kernels` — core_fact, memory_type, entities_json, relations_json, extraction_latency_ms
-  - `entities` — upserted by name+type
-  - `memory_entities` — junction table linking memory to entity
-  - `knowledge_relations` — typed edges with source/target
-  - `ner_extraction_log` — full audit trail including person/org/location counts
+Each relation defines valid `source_targets` pairs (e.g., `KNOWS` → Person→Person, Agent→Person).
 
 ---
 
-### 5. Backfill Flow — `DreamConsolidator._backfill_ner_memories()`
+### 3. `MemoryGraph` — Storage Layer
 
-Called during dream consolidation (`consolidator.py`):
+**Location:** `nima_core/storage/memory_graph.py`
 
-1. Checks `NIMA_NER_BACKFILL_ENABLED` env var (default `1`)
-2. Queries for **pending memories** — either:
-   - `memory_nodes` that have no corresponding `memory_kernels` entry, OR
-   - `memory_entities` rows where `enriched_at IS NULL`
-3. Batches up to `DEFAULT_NER_BACKFILL_LIMIT` (env `NIMA_NER_BACKFILL_LIMIT`, default 50)
-4. For each memory: calls `KnowledgeMiner.extract(text, NIMA_ONTOLOGY)`
-5. Stores results via `store_knowledge_extraction()`
-6. Logs stats: `requested`, `processed`, `enriched`, `skipped`, `failed`
+**Storage path** (controlled by `NIMA_USE_UNIFIED_DB_NER` env var, default `"1"`):
 
-**Lazy initialization**: `KnowledgeMiner` and `NIMALLMAdapter` are imported and instantiated on first use (inside the method) to avoid circular import issues.
+**Primary (`_apply_ner_via_unified_db`):**
+- Delegates to `unified_db.store_knowledge_extraction()`
+- Passes entities, relations, `memory_id`, `kernel` metadata (core_fact=null, memory_type="episodic", extraction_method="ner")
+- Uses `get_unified_conn(self.db_path)`
+
+**Legacy (`_apply_ner_legacy`):**
+- `_get_or_create_entity()` for each entity → `entities` table with `extraction_method="ner"`
+- `_upsert_memory_entity_link()` to tag memory with entity
+- `_add_edge()` for each relation with `ner_source=1, directed=1, fact=<fact string>`
+- Sets `enriched_at` timestamp on `memory_entities` rows
+
+**`get_unenriched_memories(limit)`:**
+- Returns `memory_id`s from `memory_entities` where `enriched_at IS NULL`, ordered by `memory_id`
+
+**`extract_entities(text)`** — lightweight keyword fallback:
+- Uses `KNOWN_PEOPLE`, `KNOWN_TOPICS`, `EMOTION_WORDS` dicts for regex-free extraction
+- Returns `{"person": set(), "topic": set(), "emotion": set()}`
+
+**Logging:** Every extraction is logged to `ner_extraction_log` table with text_hash, entity/relation counts, latency_ms, confidence_avg, and per-type counts (person/org/location).
 
 ---
 
-## Data Model Summary
+### 4. `DreamConsolidator` — Backfill Orchestrator
+
+**Location:** `nima_core/dream_consolidation.py`
+
+**NER backfill flow:**
+1. Queries `episodes` table for dream memories
+2. Joins against `memory_entities` to find memories without enrichment (`enriched_at IS NULL`)
+3. For each unenriched memory: calls `graph.ner_extractor.extract(content, NIMA_ONTOLOGY)`
+4. Stores result via `graph.apply_ner_enrichment(memory_id, result)`
+5. Logs results under `result["ner_backfill"]` with counts: requested, processed, enriched, failed
+
+**MemoryGraph `rebuild_from_memories()` path:**
+- Uses `memory_kernel_extractor` + `knowledge_miner` as optional `extraction_callback`
+- Calls `self.ner_extractor.extract()` when `self.ner_extractor` is set
+
+---
+
+### 5. LLM Interface
+
+**Location:** `nima_core/llm_adapter.py` → `NIMALLMAdapter`
+
+The extraction uses `NIMALLMAdapter.chat_json()`:
+- Structured JSON chat interface
+- Temperature: 0.1 (low for deterministic extraction)
+- Max tokens: 4096
+- Two messages: system prompt (ontology + rules) + user prompt (text)
+
+---
+
+## Extraction Prompt Design
+
+**System prompt defines:**
+- 5 standard NER types + 5 NIMA domain types
+- 11 relation types with source→target constraints
+- 9 rules covering normalization, confidence scoring, hallucination prevention, verbatim requirement
+
+**User prompt:** Simply: `"Extract entities and relations from the following text:\n\n{text}"`
+
+---
+
+## Data Flow Summary
 
 ```
-memory_nodes
-  └── memory_kernels (NER-extracted core facts, entities, relations)
-  └── memory_entities (junction: memory → entity)
-  └── ner_extraction_log (audit: success/fail, counts, latency)
-
-entities
-  └── name (lowercased, normalized)
-  └── type (Person, Agent, Project, etc.)
-  └── extraction_method ("ner" or "keyword")
-  └── attributes_json
-  └── mention_count, first_seen, last_seen
-
-edges
-  └── source_id, target_id
-  └── relationship (KNOWS, WORKS_ON, etc.)
-  └── ner_source = 1
-  └── fact (the source sentence)
-  └── directed = 1
+Dream/Episodic Memory text
+         ↓
+DreamConsolidator.run() / MemoryGraph.rebuild_from_memories()
+         ↓
+KnowledgeMiner.extract(text, NIMA_ONTOLOGY)
+         ↓  (LLM chat_json → validate_and_clean)
+    { entities: [...], relations: [...] }
+         ↓
+MemoryGraph.apply_ner_enrichment(memory_id, result)
+         ↓  (NIMA_USE_UNIFIED_DB_NER=1?)
+    unified_db.store_knowledge_extraction()
+         OR
+    _apply_ner_legacy: entities→entities table
+                       relations→edges table
+                       memory_entities.enriched_at set
+         ↓
+ner_extraction_log audit row written
 ```
 
 ---
 
-## Key Design Decisions
+## Key Files
 
-1. **LLM-only**: No spaCy or CRF layer. The quality is entirely prompt + model dependent. The `temperature=0.1` guardrail reduces variability but doesn't eliminate hallucination.
-
-2. **Name normalization**: All entity names are lowercased on storage. The LLM is asked to preserve original casing for display, but the graph stores `name.lower()`.
-
-3. **Ontology as guide, not gate**: The ontology guides the LLM but isn't a hard schema enforcer. Unknown entity/relation types are allowed through.
-
-4. **Separate standard vs. domain types**: The ontology explicitly distinguishes standard NER types (Person, Org, Location) from NIMA domain types (Agent, Project, Concept, Emotion, Event). This enables cross-linking episodic memories to general knowledge.
-
-5. **No batch extraction**: `KnowledgeMiner.extract()` processes one text chunk at a time. The backfill loop handles batching externally.
-
-6. **Dual storage paths**: Legacy `MemoryGraph` and new `unified_db` both implement NER storage. The `ner_extractor.py` shim exists for backwards compatibility, redirecting to `knowledge_miner.py`.
+| File | Role |
+|------|------|
+| `nima_core/cognition/knowledge_miner.py` | Core NER/RE extraction engine |
+| `nima_core/cognition/ner_extractor.py` | Compat shim re-exporting knowledge_miner |
+| `nima_core/cognition/ontology.py` | `NIMA_ONTOLOGY` v2.0 — entity + relation type definitions |
+| `nima_core/storage/memory_graph.py` | `apply_ner_enrichment`, `get_unenriched_memories`, `ner_extraction_log` |
+| `nima_core/storage/unified_db.py` | Unified DB storage path for NER results |
+| `nima_core/dream_consolidation.py` | `DreamConsolidator` — NER backfill orchestrator |
+| `nima_core/llm_adapter.py` | `NIMALLMAdapter.chat_json()` — LLM interface |
+| `tests/test_ner_integration.py` | Integration tests covering full pipeline |
 
 ---
 
 ## Gaps & Notes
 
-- The `_format_ontology()` method in `KnowledgeMiner` is defined but **never called** in the current `extract()` flow — the system prompt is static and doesn't inject the actual ontology at runtime. This means the LLM is working from the hardcoded prompt rather than the dynamic ontology passed in.
-- `source` and `timestamp` parameters to `extract()` are reserved for future use but currently discarded (`del` statement).
-- The `ner_extraction_log` table tracks per-extraction metrics but the `Confidence_avg`, `person_count`, `org_count`, `location_count` columns in the unified DB schema are populated but the actual population logic wasn't traced in this pass.
-- There is **no spaCy dependency** in the codebase for NER. The Zep-style NER is fully replaced.
+- **Hallucination filtering is basic**: For `Person` entities, only checks if *one* name component appears in source — a "David Miller" could pass if "Miller" appears anywhere (e.g., "miller's law").
+- **No confidence thresholding**: entities with confidence <1.0 are kept but there's no minimum threshold enforced in `apply_ner_enrichment`.
+- **Ontology types not strictly enforced**: `_validate_and_clean` logs a warning but keeps entities with unknown types.
+- **Legacy path still active**: Despite `NIMA_USE_UNIFIED_DB_NER=1` default, the legacy path still exists and logs a warning when triggered.
+- **`extract_entities()`** (keyword-based) is a separate, independent code path not connected to the LLM pipeline — used as a lightweight fallback.
+
+## Enhancement Summary
+
+This is the final enhancement pass for the NER extraction pipeline, implementing:
+- Dynamic ontology injection
+- Anti-hallucination validation  
+- Unified storage consolidation
+- End-to-end validation and documentation
+

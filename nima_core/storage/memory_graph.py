@@ -84,6 +84,7 @@ class NEREnrichmentWorker:
         extractor = self.graph.ner_extractor or KnowledgeMiner(
             llm_client=NIMALLMAdapter()
         )
+        use_unified = os.environ.get("NIMA_USE_UNIFIED_DB_NER", "1") == "1"
         while not self._stop.is_set():
             try:
                 memory_id, text = self._queue.get(timeout=0.25)
@@ -94,7 +95,10 @@ class NEREnrichmentWorker:
             try:
                 result = extractor.extract(text, NIMA_ONTOLOGY)
                 latency_ms = int((time.perf_counter() - started) * 1000)
-                self.graph._log_ner_extraction(memory_id, text, result, latency_ms)
+                # Only log to legacy table when NOT using unified path
+                # When unified path is enabled, store_knowledge_extraction handles logging
+                if not use_unified:
+                    self.graph._log_ner_extraction(memory_id, text, result, latency_ms)
                 self.graph.apply_ner_enrichment(memory_id, result)
             except Exception as exc:  # pragma: no cover
                 logger.warning(
@@ -378,6 +382,7 @@ class MemoryGraph:
         text: str,
         result: Dict[str, Any],
         latency_ms: int = 0,
+        source_type: str = "episodic",
     ) -> None:
         entities = result.get("entities", [])
         with self._connect() as conn:
@@ -387,9 +392,9 @@ class MemoryGraph:
                 (
                     memory_id, text_hash, entities_found, relations_found, model_used,
                     latency_ms, timestamp, attempted_at, status, entities_added, relations_added,
-                    confidence_avg, person_count, org_count, location_count
+                    confidence_avg, person_count, org_count, location_count, source_type
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     memory_id,
@@ -407,6 +412,7 @@ class MemoryGraph:
                     sum(1 for e in entities if e.get("type") == "Person"),
                     sum(1 for e in entities if e.get("type") == "Organization"),
                     sum(1 for e in entities if e.get("type") == "Location"),
+                    source_type,
                 ),
             )
             conn.commit()

@@ -1,54 +1,127 @@
 # Execution Plan
 
-**Subtasks:** 5
+**Subtasks:** 6
 
-- [0] `code` — # MISSION.md — Robust NER Extraction for nima-core Episodic Memory
+- [0] `code` — # NER Enhancement Mission — Steps 5-6
+## End-to-End Pipeline Validation & Documentation
 
-**Project:** nima-core Episodic Memory NER Pipeline  
-**Mission ID:** `be92a3df-6814-42d5-aca6-8e7e383fed0f`  
-**Phase:** 2 of NER Extraction Implementation  
-**Date:** 2026-04-03
-
----
-
-## 1. Executive Summary
-
-The nima-core episodic memory system has a pure-LLM Named Entity Recognition pipeline via `KnowledgeMiner`, but three critical gaps undermine its reliability:
-
-1. **Static system prompt bypasses the dynamic ontology** — `_format_ontology()` is defined but never called; the LLM works from hardcoded text rather than the actual `NIMA_ONTOLOGY` schema
-2. **Standard NER types (Person, Organization, Location) are under-enforced** — the anti-hallucination check validates name presence but doesn't cross-reference against a surface-form dictionary or casing authority
-3. **Dual storage paths create divergence risk** — legacy `MemoryGraph` (deps: none)
-- [1] `code` — new `unified_db` both write NER results; they can diverge on entity counts, relation types, (deps: 7635a95b-0e28-4544-8449-57e3a283322e)
-- [2] `code` — audit completeness
-
-This mission corrects all three gaps, then validates the full pipeline end-to-end.
+**Status:** Ready for Execution  
+**Created:** 2026-04-03  
+**Duration:** 3-5 working days  
+**Team:** Stella (code) + Vera (review) + Celeste (ops)
 
 ---
 
-## 2. Agent Assignments
+## Executive Summary
 
-| Agent | Role | Scope |
-|-------|------|-------|
-| **Stella ⭐** | Implementation | All code changes — `KnowledgeMiner`, `DreamConsolidator`, schema migration |
-| **Vera 🔍** | Review & Validation | Code review, pipeline audit, correctness checks |
-| **Celeste ✨** | Ops & Deploy | Deploy, migration scripting, rollback plan |
+Complete final two steps of the NER enhancement mission for nima-core:
+
+- **Step 5 (Validation):** Run 20 pre-labeled test memories through the full pipeline, verify ≥90% entity precision & ≥80% recall, confirm audit schema row counts match extractions, validate lowercase normalization, detect hallucinations
+- **Step 6 (Documentation):** Write comprehensive NER_PIPELINE.md spec, replace inline docs with verified accurate reference documentation
+
+**Success Criteria:**
+- Entity precision ≥ 90%, recall ≥ 80% on ground-truth corpus
+- Zero casing violations (Person/Org/Location must be lowercased in storage)
+- Zero hallucinations (entities not appearing verbatim in source text)
+- ner_extraction_log row counts match memory_kernels join
+- NER_PIPELINE.md complete (deps: none)
+- [1] `code` — accurate with 10+ sections
 
 ---
 
-## 3. Execution Order & Dependencies
+## Agent Assignments
 
-### Step 1 — Fix `KnowledgeMiner.extract()` to use dynamic ontology *(Stella)*
-- **File:** `nima_core/cognition/knowledge_miner.py`
-- **Action:** In `extract()`, call `self._format_ontology(ontology)` (deps: 13f0dea5-14ab-4ed5-afe6-0fb9119fd04e)
-- [3] `general` — inject its output into the LLM prompt (replace or augment the static `_SYSTEM_PROMPT` text)
-- **Action:** Stop discarding `source` (deps: 3be2a155-9e6f-4d5f-ad93-7c98294d0cdf)
-- [4] `code` — `timestamp` params — pass `source` into the extraction context so provenance is preserved
-- **Verification:** Unit test that the same ontology passed to `extract()` is reflected in the LLM prompt sent
-- **Depends on:** None
-- **Risk level:** Medium — changes prompt behavior; start with a marginal improvement (append formatted ontology), don't replace the static prompt wholesale
+| Agent | Role | Tasks | Skills |
+|-------|------|-------|--------|
+| **Stella ⭐** | Code Implementation | Run validation tests, fix bugs, verify storage flows | coding-agent (Claude Code), pytest, SQLite debugging |
+| **Vera 🔍** | QA & Review | Audit test results, compare extracted ↔ ground truth, verify metrics | manual review, precision/recall calculation, data quality |
+| **Celeste ✨** | Ops & Deployment | Monitor backfill runs, verify audit schema, document findings | ops, monitoring, database queries |
+| **Luna 🌙** | Research & Docs | Research phase already complete, available for clarification | documentation, synthesis |
 
-### Step 2 — Strengthen anti-hallucination for Person/Org/Location *(Stella)*
-- **File:** `nima_core/cognition/knowledge_miner.py` (`_validate_and_clean`)
-- **Action:** Add a surface-form extraction pre-pass: run a simple regex/token pass over `source_text` to build a set of capitalized noun phrases, then only allow Person/Org/Location entities whose canonical name appears in that set
-- **Action:** For Person entities, validate that at least one name component (first or last) appears in source text
-- **Action:** Log every entity that fails the presence check at `INFO` level (not just DEBUG), (deps: 8b1e6fe0-2fbb-4866-b1d4-1b6657c58a5e)
+---
+
+## Execution Order & Dependencies
+
+### Phase 1: Validation Infrastructure (Days 1-2)
+
+**Stella:** Code implementation
+
+1. **Verify test_ner_validation.py exists (deps: 5a706c8f-63f1-491e-887c-8f48fd41e1f3)
+- [2] `code` — compiles**
+   - Check: `tests/test_ner_validation.py` has 20 test cases
+   - Verify: Ground-truth corpus is complete, no missing fields
+   - Run: `pytest tests/test_ner_validation.py::test_ground_truth_corpus_has_20_cases -v`
+   - Dependency: None
+
+2. **Run unit tests on core components**
+   - Test: KnowledgeMiner._validate_and_clean() lowercases NER types
+   - Test: MemoryGraph.apply_ner_enrichment() writes audit row
+   - Test: ner_extraction_log schema has all required columns
+   - Commands:
+     ```bash
+     pytest tests/test_ner_validation.py::test_memory_graph_apply_ner_normalizes_entity_names -v
+     pytest tests/test_ner_validation.py::test_memory_graph_apply_ner_enrichment_writes_ner_extraction_log -v
+     pytest tests/test_ner_validation.py::test_unified_db_ner_extraction_log_schema -v
+     ```
+   - Dependency: Step 1
+
+3. **Fix any schema mismatches**
+   - If: Columns missing in ner_extraction_log → add via migration
+   - If: Casing violations found → fix in _get_or_create_entity()
+   - If: Audit rows not written → verify _log_ner_extraction() is called
+   - Run tests again
+   - Dependency: Step 2 (deps: 55d5da0d-43dd-4f32-992d-a5d835738245)
+- [3] `code` — ### Phase 2: End-to-End Validation (Days 2-4)
+
+**Vera:** Review + Stella: Execution
+
+4. **Run full 20-case ground-truth evaluation**
+   - Command: `python tests/test_ner_validation.py` (standalone runner)
+   - Expected output: Entity precision ≥ 90%, recall ≥ 80%
+   - Time: ~2-5 minutes (real LLM calls)
+   - Capture: Full output (per-case breakdown, aggregate metrics, violations)
+   - Dependency: Phase 1 complete
+
+5. **Analyze per-case results**
+   - Vera: Review each case
+     - Case 1-6: Basic entity extraction + relation discovery
+     - Case 7-12: Complex multi-agent scenarios
+     - Case 13-20: Edge cases (empty text, multiple relations, mixed types)
+   - Metrics to validate:
+     - True positives (entities/relations correctly extracted)
+     - False positives (hallucinations, wrong types)
+     - False negatives (missed entities/relations)
+   - Document: Which cases failed (deps: 7fb7cf50-97d5-4582-b4d9-e4c602079b58)
+- [3] `code` — why
+   - Dependency: Step 4
+
+6. **Verify audit schema row counts**
+   - Query execution:
+     ```sql
+     -- Match ner_extraction_log ↔ memory_kernels
+     SELECT
+       COUNT(*) as total_kernels,
+       SUM(CASE WHEN EXISTS (
+         SELECT 1 FROM ner_extraction_log nel 
+         WHERE nel.memory_id = mk.memory_id
+       ) THEN 1 ELSE 0 END) as kernels_with_audit_rows
+     FROM memory_kernels mk;
+     
+     -- Verify entity counts
+     SELECT
+       SUM(entities_found) as total_entities_found,
+       COUNT(DISTINCT memory_id) as memories_extracted
+     FROM ner_extraction_log
+     WHERE status = 'success';
+     ```
+   - Expected: Row counts match extraction results
+   - Document: Any mismatches
+   - Dependency: Step 4
+
+7. **Validate casing normalization**
+   - Query:
+     ```sql
+     SELECT COUNT(*) as casing_violations
+     FROM entities
+     WHERE extraction_method = 'ner' (deps: d122a528-0737-450f-8045-781c56af142e)
+- [4] `general` — type IN ('Person', 'Organization', 'Location') (deps: 65833bf5-33a1-4776-90ea-9ff862aef552)

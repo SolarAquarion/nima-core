@@ -184,7 +184,13 @@ class KnowledgeMiner:
         logger.error(
             f"NER extraction failed after {self.max_retries + 1} attempts: {last_error}"
         )
-        return {"entities": [], "relations": []}
+        return {
+            "entities": [],
+            "relations": [],
+            "filtered_count": 0,
+            "source": source,
+            "timestamp": timestamp,
+        }
 
     def _format_ontology(self, ontology: Dict[str, Any]) -> str:
         """Format ontology dict into readable text for the LLM prompt."""
