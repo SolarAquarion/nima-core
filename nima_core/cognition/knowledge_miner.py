@@ -7,9 +7,10 @@ entities and relations from text chunks, guided by the graph's ontology.
 """
 
 import logging
+import re
 from importlib import import_module
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 logger = logging.getLogger("mirofish.ner_extractor")
 
@@ -26,6 +27,7 @@ class KnowledgeEntity:
     name: str
     entity_type: str
     attributes: Dict[str, Any] = field(default_factory=dict)
+    confidence: float = 1.0
 
 
 @dataclass
@@ -46,21 +48,46 @@ class KnowledgeExtractionResult:
 _SYSTEM_PROMPT = """You are a Named Entity Recognition and Relation Extraction system.
 Given a text and an ontology (entity types + relation types), extract all entities and relations.
 
-ONTOLOGY:
-{ontology_description}
+STANDARD NER TYPES:
+- Person: Individual humans (first/last name, handles like @username)
+- Organization: Companies, teams, open source projects, institutions
+- Location: Cities, countries, venues, virtual spaces (e.g., GitHub, Slack)
+
+DOMAIN TYPES (NIMA-specific):
+- Agent: AI agents or bots (NIMA, Nova, Celeste, sub-agents, hive members)
+- Project: Named initiatives, codebases, products
+- Concept: Abstract technical or philosophical ideas
+- Emotion: Affective states (excitement, frustration, pride, etc.)
+- Event: Discrete occurrences (conversations, deployments, meetings)
+
+RELATION TYPES:
+- KNOWS: Personal/social relationship between people or agents
+- WORKS_ON: Active involvement in a project
+- PART_OF: Hierarchical membership
+- DISCUSSES: Conversation directed at a concept or project
+- TRIGGERED: Event caused an emotional state
+- EXPERIENCED: Person/agent participated in an event
+- COLLABORATED_WITH: Two agents/people worked together
+- AFFILIATED_WITH: Person belongs to an organization
+- LOCATED_AT: Person/Organization is located in a location
+- MEMBER_OF: Person is a member of an organization
+- RELATED_TO: Generic conceptual association
 
 RULES:
-1. Only extract entity types and relation types defined in the ontology.
-2. Normalize entity names: strip whitespace, use canonical form (e.g., "Jack Ma" not "ma jack").
-3. Each entity must have: name, type (from ontology), and optional attributes.
-4. Each relation must have: source entity name, target entity name, type (from ontology), and a fact sentence describing the relationship.
-5. If no entities or relations are found, return empty lists.
-6. Be precise — only extract what is explicitly stated or strongly implied in the text.
+1. Extract BOTH standard NER types (Person, Organization, Location) AND domain types
+2. Normalize entity names: strip whitespace, lowercase for storage
+3. Extract Person entities as they appear (preserve original casing for display)
+4. Include confidence score (0.0-1.0) for each entity - use lower confidence for uncertain extractions
+5. If all confidence scores are 1.0, set all to 1.0 (means no scoring was provided)
+6. Each entity must have: name, type, optional attributes, confidence
+7. Each relation must have: source entity name, target entity name, type, fact sentence
+8. Only extract what is explicitly stated or strongly implied in the text
+9. Entity must appear verbatim in source text - do NOT hallucinate
 
 Return ONLY valid JSON in this exact format:
 {{
   "entities": [
-    {{"name": "...", "type": "...", "attributes": {{"key": "value"}}}}
+    {{"name": "...", "type": "...", "attributes": {{"key": "value"}}, "confidence": 0.95}}
   ],
   "relations": [
     {{"source": "...", "target": "...", "type": "...", "fact": "..."}}
@@ -99,19 +126,27 @@ class KnowledgeMiner:
             timestamp: Optional ISO timestamp — stored in extraction metadata
 
         Returns:
-            Dict with 'entities' and 'relations' lists:
+            Dict with 'entities' and 'relations' lists, plus metadata:
             {
                 "entities": [{"name": str, "type": str, "attributes": dict}],
-                "relations": [{"source": str, "target": str, "type": str, "fact": str}]
+                "relations": [{"source": str, "target": str, "type": str, "fact": str}],
+                "filtered_count": int,  # entities removed by anti-hallucination check
+                "source": str,  # provenance preserved
+                "timestamp": str,  # provenance preserved
             }
         """
-        del source  # reserved for future metadata enrichment
-        del timestamp  # reserved for future metadata enrichment
         if not text or not text.strip():
-            return {"entities": [], "relations": []}
+            return {
+                "entities": [],
+                "relations": [],
+                "filtered_count": 0,
+                "source": source,
+                "timestamp": timestamp,
+            }
 
-        ontology_desc = self._format_ontology(ontology)
-        system_msg = _SYSTEM_PROMPT.format(ontology_description=ontology_desc)
+        # Format ontology into the prompt (append to system prompt)
+        formatted_ontology = self._format_ontology(ontology)
+        system_msg = _SYSTEM_PROMPT + "\n\n" + formatted_ontology
         user_msg = _USER_PROMPT.format(text=text.strip())
 
         messages = [
@@ -124,10 +159,16 @@ class KnowledgeMiner:
             try:
                 result = self.llm.chat_json(
                     messages=messages,
-                    temperature=0.1,  # Low temp for extraction precision
+                    temperature=0.1,
                     max_tokens=4096,
                 )
-                return self._validate_and_clean(result, ontology)
+                return self._validate_and_clean(
+                    result,
+                    ontology,
+                    source_text=text.strip(),
+                    source=source,
+                    timestamp=timestamp,
+                )
 
             except ValueError as e:
                 last_error = e
@@ -143,7 +184,13 @@ class KnowledgeMiner:
         logger.error(
             f"NER extraction failed after {self.max_retries + 1} attempts: {last_error}"
         )
-        return {"entities": [], "relations": []}
+        return {
+            "entities": [],
+            "relations": [],
+            "filtered_count": 0,
+            "source": source,
+            "timestamp": timestamp,
+        }
 
     def _format_ontology(self, ontology: Dict[str, Any]) -> str:
         """Format ontology dict into readable text for the LLM prompt."""
@@ -198,12 +245,84 @@ class KnowledgeMiner:
 
         return "\n".join(parts)
 
+    def _extract_surface_forms(self, text: str) -> Set[str]:
+        """Extract capitalized noun phrases and names from source text.
+
+        This builds a surface-form dictionary for anti-hallucination validation.
+        Only entities whose canonical name appears verbatim in source text will be allowed.
+
+        Args:
+            text: Source text to extract surface forms from
+
+        Returns:
+            Set of lowercase surface forms found in the text
+        """
+        if not text:
+            return set()
+
+        text_lower = text.lower()
+        surface_forms: Set[str] = set()
+
+        # Extract capitalized words (potential names, organizations, locations)
+        # Match: "David", "NIMA", "San Francisco", "GitHub", etc.
+        capitalized_pattern = r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b"
+        for match in re.finditer(capitalized_pattern, text):
+            surface_forms.add(match.group(0).lower())
+
+        # Also extract all-lowercase words that appear in the text
+        # (handles cases where LLM might lowercase for storage)
+        word_pattern = r"\b[a-z]{2,}\b"
+        for match in re.finditer(word_pattern, text_lower):
+            surface_forms.add(match.group(0))
+
+        return surface_forms
+
+    def _validate_person_name_in_source(
+        self, name: str, source_surface_forms: Set[str]
+    ) -> bool:
+        """Validate that at least one name component (first or last) appears in source text.
+
+        Args:
+            name: Full person name
+            source_surface_forms: Set of surface forms extracted from source
+
+        Returns:
+            True if at least one name component appears in source
+        """
+        name_parts = name.strip().split()
+        if not name_parts:
+            return False
+
+        # Check first name
+        first_name = name_parts[0].lower()
+        if first_name in source_surface_forms:
+            return True
+
+        # Check last name (if exists)
+        if len(name_parts) > 1:
+            last_name = name_parts[-1].lower()
+            if last_name in source_surface_forms:
+                return True
+
+        return False
+
     def _validate_and_clean(
-        self, result: Dict[str, Any], ontology: Dict[str, Any]
+        self,
+        result: Dict[str, Any],
+        ontology: Dict[str, Any],
+        source_text: str = "",
+        source: Optional[str] = None,
+        timestamp: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Validate and normalize LLM output."""
+        """Validate and normalize LLM output, with anti-hallucination filtering and metadata preservation."""
         entities = result.get("entities", [])
         relations = result.get("relations", [])
+
+        source_surface_forms: Set[str] = set()
+        if source_text:
+            source_surface_forms = self._extract_surface_forms(source_text)
+
+        source_lower = source_text.lower() if source_text else ""
 
         # Get valid type names from ontology
         valid_entity_types = set()
@@ -223,6 +342,7 @@ class KnowledgeMiner:
         # Clean entities
         cleaned_entities = []
         seen_names = set()
+        all_confidence_one = True
         for entity in entities:
             if not isinstance(entity, dict):
                 continue
@@ -230,6 +350,38 @@ class KnowledgeMiner:
             etype = str(entity.get("type", "Entity")).strip()
             if not name:
                 continue
+
+            # Get confidence score (guard against non-numeric values)
+            try:
+                confidence = float(entity.get("confidence", 1.0))
+            except (TypeError, ValueError):
+                confidence = 1.0
+            confidence = max(0.0, min(1.0, confidence))
+            if confidence < 1.0:
+                all_confidence_one = False
+
+            # Skip hallucinated entities - must appear in source text
+            # Only for NER types (Person, Organization, Location)
+            if source_lower and etype in ("Person", "Organization", "Location"):
+                name_for_check = name.lower().strip()
+                # Handle possessives (David's -> david)
+                name_for_check = name_for_check.replace("'s", "").replace("'", "")
+
+                if name_for_check and name_for_check not in source_lower:
+                    logger.info(
+                        f"Filtered hallucinated entity: {name} ({etype}) not in source text"
+                    )
+                    continue
+
+                # For Person entities, validate that at least one name component appears
+                if etype == "Person" and source_surface_forms:
+                    if not self._validate_person_name_in_source(
+                        name, source_surface_forms
+                    ):
+                        logger.info(
+                            f"Filtered hallucinated Person: {name} - no name component in source"
+                        )
+                        continue
 
             # Deduplicate by normalized name
             name_lower = name.lower()
@@ -243,11 +395,16 @@ class KnowledgeMiner:
                     f"Entity '{name}' has type '{etype}' not in ontology, keeping anyway"
                 )
 
+            # If all confidences are 1.0, treat as "no scoring provided"
+            if all_confidence_one:
+                confidence = 1.0
+
             cleaned_entities.append(
                 {
                     "name": name,
                     "type": etype,
                     "attributes": entity.get("attributes", {}),
+                    "confidence": confidence,
                 }
             )
 
@@ -257,25 +414,25 @@ class KnowledgeMiner:
         for relation in relations:
             if not isinstance(relation, dict):
                 continue
-            source = str(relation.get("source", "")).strip()
+            relation_source = str(relation.get("source", "")).strip()
             target = str(relation.get("target", "")).strip()
             rtype = str(relation.get("type", "RELATED_TO")).strip()
             fact = str(relation.get("fact", "")).strip()
 
-            if not source or not target:
+            if not relation_source or not target:
                 continue
 
             # Ensure source and target entities exist
             # (they might not if LLM hallucinated a relation without the entity)
-            if source.lower() not in entity_names_lower:
+            if relation_source.lower() not in entity_names_lower:
                 cleaned_entities.append(
                     {
-                        "name": source,
+                        "name": relation_source,
                         "type": "Entity",
                         "attributes": {},
                     }
                 )
-                entity_names_lower.add(source.lower())
+                entity_names_lower.add(relation_source.lower())
 
             if target.lower() not in entity_names_lower:
                 cleaned_entities.append(
@@ -289,14 +446,19 @@ class KnowledgeMiner:
 
             cleaned_relations.append(
                 {
-                    "source": source,
+                    "source": relation_source,
                     "target": target,
                     "type": rtype,
-                    "fact": fact or f"{source} {rtype} {target}",
+                    "fact": fact or f"{relation_source} {rtype} {target}",
                 }
             )
+
+        filtered_count = len(entities) - len(cleaned_entities)
 
         return {
             "entities": cleaned_entities,
             "relations": cleaned_relations,
+            "filtered_count": filtered_count,
+            "source": source,
+            "timestamp": timestamp,
         }

@@ -12,7 +12,7 @@ import logging
 import queue
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from nima_core.storage.unified_db import (
     get_graph_entity,
@@ -89,16 +89,21 @@ class IncrementalEnricher:
             entities_added = self._apply_entities(memory_id, result)
             relations_added = self._apply_relations(result)
 
+            entities = result.get("entities", [])
             log_extraction(
                 memory_id=memory_id,
                 text_hash=text_hash,
-                entities_found=len(result.get("entities", [])),
+                entities_found=len(entities),
                 relations_found=len(result.get("relations", [])),
                 model_used="nima-ner",
                 latency_ms=latency_ms,
                 status="success",
                 entities_added=entities_added,
                 relations_added=relations_added,
+                confidence_avg=self._compute_avg_confidence(entities),
+                person_count=sum(1 for e in entities if e.get("type") == "Person"),
+                org_count=sum(1 for e in entities if e.get("type") == "Organization"),
+                location_count=sum(1 for e in entities if e.get("type") == "Location"),
                 db_path=self.db_path,
             )
 
@@ -122,6 +127,10 @@ class IncrementalEnricher:
                 error=str(exc)[:200],
                 entities_added=0,
                 relations_added=0,
+                confidence_avg=1.0,
+                person_count=0,
+                org_count=0,
+                location_count=0,
                 db_path=self.db_path,
             )
 
@@ -157,6 +166,13 @@ class IncrementalEnricher:
                     count += 1
 
         return count
+
+    def _compute_avg_confidence(self, entities: List[Dict[str, Any]]) -> float:
+        if not entities:
+            return 1.0
+        confidences = [e.get("confidence", 1.0) for e in entities]
+        avg = sum(confidences) / len(confidences)
+        return round(avg, 3)
 
     def _apply_relations(self, result: Dict[str, Any]) -> int:
         relations = result.get("relations", [])
