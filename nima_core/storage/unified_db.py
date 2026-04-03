@@ -125,7 +125,13 @@ _MEMORY_ENTITY_COLUMN_MIGRATIONS = (
     ("enriched_at", "TEXT DEFAULT NULL"),
 )
 
-_NER_EXTRACTION_LOG_MIGRATIONS = (("source_type", "TEXT DEFAULT 'episodic'"),)
+_NER_EXTRACTION_LOG_MIGRATIONS = (
+    ("confidence_avg", "REAL DEFAULT 1.0"),
+    ("person_count", "INTEGER DEFAULT 0"),
+    ("org_count", "INTEGER DEFAULT 0"),
+    ("location_count", "INTEGER DEFAULT 0"),
+    ("source_type", "TEXT DEFAULT 'episodic'"),
+)
 
 _ENTITY_VERSIONING_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
 _SQLITE_NOW_MS_EXPR = "CAST(strftime('%s', 'now') AS INTEGER) * 1000"

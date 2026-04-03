@@ -351,8 +351,11 @@ class KnowledgeMiner:
             if not name:
                 continue
 
-            # Get confidence score
-            confidence = float(entity.get("confidence", 1.0))
+            # Get confidence score (guard against non-numeric values)
+            try:
+                confidence = float(entity.get("confidence", 1.0))
+            except (TypeError, ValueError):
+                confidence = 1.0
             if confidence < 1.0:
                 all_confidence_one = False
 
@@ -415,7 +418,7 @@ class KnowledgeMiner:
             rtype = str(relation.get("type", "RELATED_TO")).strip()
             fact = str(relation.get("fact", "")).strip()
 
-            if not source or not target:
+            if not relation_source or not target:
                 continue
 
             # Ensure source and target entities exist
@@ -428,7 +431,7 @@ class KnowledgeMiner:
                         "attributes": {},
                     }
                 )
-                entity_names_lower.add(source.lower())
+                entity_names_lower.add(relation_source.lower())
 
             if target.lower() not in entity_names_lower:
                 cleaned_entities.append(
@@ -442,10 +445,10 @@ class KnowledgeMiner:
 
             cleaned_relations.append(
                 {
-                    "source": source,
+                    "source": relation_source,
                     "target": target,
                     "type": rtype,
-                    "fact": fact or f"{source} {rtype} {target}",
+                    "fact": fact or f"{relation_source} {rtype} {target}",
                 }
             )
 

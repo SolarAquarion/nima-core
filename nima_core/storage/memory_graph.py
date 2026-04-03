@@ -99,7 +99,11 @@ class NEREnrichmentWorker:
                 # When unified path is enabled, store_knowledge_extraction handles logging
                 if not use_unified:
                     self.graph._log_ner_extraction(memory_id, text, result, latency_ms)
-                self.graph.apply_ner_enrichment(memory_id, result)
+                # Pass source text and latency for accurate audit logging
+                result["_source_text"] = text
+                self.graph.apply_ner_enrichment(
+                    memory_id, result, extraction_latency_ms=latency_ms
+                )
             except Exception as exc:  # pragma: no cover
                 logger.warning(
                     "NER enrichment failed for memory %s: %s", memory_id, exc
@@ -509,11 +513,18 @@ class MemoryGraph:
             extraction_callback=extraction_callback if self.ner_extractor else None,
         )
 
-    def apply_ner_enrichment(self, memory_id: int, result: Dict[str, Any]) -> None:
+    def apply_ner_enrichment(
+        self,
+        memory_id: int,
+        result: Dict[str, Any],
+        extraction_latency_ms: int = 0,
+    ) -> None:
         use_unified = os.environ.get("NIMA_USE_UNIFIED_DB_NER", "1") == "1"
 
         if use_unified and HAS_UNIFIED_DB:
-            self._apply_ner_via_unified_db(memory_id, result)
+            self._apply_ner_via_unified_db(
+                memory_id, result, extraction_latency_ms=extraction_latency_ms
+            )
             return
 
         logger.warning(
@@ -522,7 +533,12 @@ class MemoryGraph:
         )
         self._apply_ner_legacy(memory_id, result)
 
-    def _apply_ner_via_unified_db(self, memory_id: int, result: Dict[str, Any]) -> None:
+    def _apply_ner_via_unified_db(
+        self,
+        memory_id: int,
+        result: Dict[str, Any],
+        extraction_latency_ms: int = 0,
+    ) -> None:
         from nima_core.storage.unified_db import (
             get_unified_conn,
             store_knowledge_extraction,
@@ -532,7 +548,12 @@ class MemoryGraph:
         relations = result.get("relations", [])
         source_type = result.get("source", "episodic")
 
-        text_hash = hashlib.sha256(str(memory_id).encode()).hexdigest()[:16]
+        # Hash the source text when available; fall back to memory_id
+        source_text = result.get("_source_text", "")
+        if source_text:
+            text_hash = hashlib.sha256(source_text.encode()).hexdigest()[:16]
+        else:
+            text_hash = hashlib.sha256(str(memory_id).encode()).hexdigest()[:16]
 
         kernel = {
             "core_fact": None,
@@ -548,10 +569,19 @@ class MemoryGraph:
                 kernel=kernel,
                 entities=entities,
                 relations=relations,
-                extraction_latency_ms=0,
+                extraction_latency_ms=extraction_latency_ms,
                 source_type=source_type,
                 text_hash=text_hash,
             )
+            unified_conn.execute(
+                """
+                UPDATE memory_entities
+                SET enriched_at = datetime('now')
+                WHERE memory_id = ? AND enriched_at IS NULL
+                """,
+                (memory_id,),
+            )
+            unified_conn.commit()
         finally:
             unified_conn.close()
 
