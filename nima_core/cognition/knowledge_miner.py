@@ -356,6 +356,7 @@ class KnowledgeMiner:
                 confidence = float(entity.get("confidence", 1.0))
             except (TypeError, ValueError):
                 confidence = 1.0
+            confidence = max(0.0, min(1.0, confidence))
             if confidence < 1.0:
                 all_confidence_one = False
 
