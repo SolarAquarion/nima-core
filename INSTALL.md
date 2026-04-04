@@ -453,7 +453,7 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 ### Adding All Cron Jobs
 
 Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Replace:
-- `YOUR_NIMA_REPO` → path to your nima-core clone (e.g. `~/.nima/repo`)
+- `YOUR_NIMA_REPO` → path to your nima-core clone (e.g. `~/.openclaw/workspace/nima-core`)
 - `YOUR_PYTHON` → path to your venv Python (e.g. `~/.nima/venv/bin/python3`)
 - `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery notifications
 
@@ -625,7 +625,7 @@ At session start (before_agent_start hook):
 python3 -m nima_core.cognition.precog_actions status
 
 # Run manually
-PYTHONPATH=~/.nima/repo python3 -m nima_core.cognition.precog_actions prepare
+PYTHONPATH=~/.openclaw/workspace/nima-core python3 -m nima_core.cognition.precog_actions prepare
 
 # Get the context string that gets injected at session start
 python3 -m nima_core.cognition.precog_actions context

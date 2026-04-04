@@ -281,8 +281,11 @@ class LLMClient:
         )
 
     def _clean_response(self, response: str) -> str:
-        """Clean JSON response by removing markdown fences."""
+        """Clean JSON response by removing markdown fences and thinking blocks."""
         cleaned = response.strip()
+        # Strip <think> blocks (MiniMax M2.7)
+        cleaned = re.sub(r'<think>.*?</think>', '', cleaned, flags=re.DOTALL)
+        # Strip markdown code fences
         cleaned = re.sub(r"^```(?:json)?\s*\n?", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\n?```\s*$", "", cleaned)
         return cleaned.strip()

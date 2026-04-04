@@ -283,12 +283,21 @@ class LucidMoments:
         recently_surfaced = set(str(i) for i in state.get("surfaced_ids", [])[-50:])
 
         try:
+            # Filter out dream distillation summaries - they have timestamps from
+            # when consolidation ran but contain old content. Use text content to
+            # exclude them and get genuine recent memories.
             rows = src.execute(
                 """
                 SELECT id, text, timestamp, layer, COALESCE(uncertainty, 0.5) as uncertainty, last_consolidated
                 FROM memory_nodes
                 WHERE is_ghost = 0
                   AND layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
+                  AND text NOT LIKE '%[Episodic distillation%'
+                  AND text NOT LIKE '%Session February%'
+                  AND text NOT LIKE '%Session January%'
+                  AND text NOT LIKE '%Session March%'
+                  AND text NOT LIKE '%Session April%'
+                ORDER BY timestamp DESC
                 LIMIT 3000
                 """
             ).fetchall()

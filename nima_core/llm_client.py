@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 APPLICATION_JSON = "application/json"
 
 
+def _strip_thinking(text: str) -> str:
+    """Strip <think> blocks from LLM responses (MiniMax M2.7)."""
+    import re
+    return re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL).strip()
+
+
 def load_nima_env():
     """Load ~/.nima/.env — delegates to config._load_nima_dotenv (single implementation)."""
     from nima_core.config import _load_nima_dotenv
@@ -162,6 +168,8 @@ def llm_complete(prompt: str, model: Optional[str] = None, max_tokens: int = 200
             if isinstance(value, list):
                 value = _find_text_block(value)
             text = value.strip() if isinstance(value, str) else str(value)
+            # Strip  thinking blocks from MiniMax responses
+            text = _strip_thinking(text)
             return text if text and len(text) > 5 else None
     except urllib.error.HTTPError as e:
         logger.warning("LLM HTTP %d from %s (%s) — %s", e.code, config["provider"], config["endpoint"], e.read().decode()[:200] if hasattr(e, "read") else str(e))

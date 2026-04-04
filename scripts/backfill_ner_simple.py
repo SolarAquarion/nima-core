@@ -342,7 +342,7 @@ def get_all_unenriched_ids(conn: sqlite3.Connection) -> List[int]:
         SELECT mn.id
         FROM memory_nodes mn
         WHERE mn.id NOT IN (
-            SELECT DISTINCT me.memory_idx FROM memory_entities me
+            SELECT DISTINCT me.memory_id FROM memory_entities me
         )
         AND mn.text IS NOT NULL
         AND mn.text != ''
@@ -428,8 +428,8 @@ def store_entities(
 
                 conn.execute(
                     """INSERT OR IGNORE INTO memory_entities
-                       (memory_idx, entity_id, role, enriched_at)
-                       VALUES (?, ?, ?, ?)""",
+                       (memory_id, entity_id, role, enriched_at)
+                       VALUES (?, ?, ?, ?)"""
                     (memory_id, entity_id, entity_type.lower(), now),
                 )
 
@@ -457,6 +457,20 @@ def backfill(
 
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
+
+    # Register json_changed_fields UDF (needed by entity_versions triggers)
+    def _json_changed_fields(old, new):
+        if old is None or new is None:
+            return '[]'
+        try:
+            old_d = json.loads(old) if isinstance(old, str) else old
+            new_d = json.loads(new) if isinstance(new, str) else new
+        except (json.JSONDecodeError, TypeError):
+            return '[]'
+        all_keys = set(list(old_d.keys()) + list(new_d.keys()))
+        changed = [k for k in all_keys if old_d.get(k) != new_d.get(k)]
+        return json.dumps(changed)
+    conn.create_function('json_changed_fields', 2, _json_changed_fields)
 
     # Materialize stable worklist upfront to avoid offset pagination bug
     all_ids = get_all_unenriched_ids(conn)

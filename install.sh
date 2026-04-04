@@ -7,8 +7,7 @@
 # - v3.3.3: 5 MEDIUM fixes (path traversal, type hints, timeouts, error messages, retry logic)
 #
 # Usage:
-#   ./install.sh                    # Install to ~/.nima/repo (prompts for backend)
-#   ./install.sh --target /custom/path  # Custom install path
+#   ./install.sh                    # Install to ~/.openclaw/workspace/nima-core
 #   ./install.sh --update           # Update existing installation
 #   ./install.sh --sqlite           # Non-interactive: use SQLite (default)
 #   ./install.sh --no-interactive   # Skip all prompts (defaults apply)
@@ -16,7 +15,7 @@
 set -e
 
 # Defaults
-TARGET_DIR="${HOME}/.nima/repo"
+TARGET_DIR="${HOME}/.openclaw/workspace/nima-core"
 NIMA_HOME="${NIMA_HOME:-$HOME/.nima}"
 UPDATE_MODE=false
 BRANCH="release/v4.0.0"
