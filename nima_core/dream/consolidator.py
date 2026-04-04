@@ -356,7 +356,13 @@ class DreamConsolidator:
     def _build_memory_text_lookup(self, memories: list) -> Dict[int, str]:
         lookup: Dict[int, str] = {}
 
-        for index, memory in enumerate(memories):
+        for memory in memories:
+            memory_id = memory.get("id")
+            if isinstance(memory_id, str) and memory_id.isdigit():
+                memory_id = int(memory_id)
+            if not isinstance(memory_id, int):
+                continue
+
             text = str(
                 memory.get("text")
                 or memory.get("summary")
@@ -365,16 +371,8 @@ class DreamConsolidator:
                 or memory.get("context")
                 or ""
             ).strip()
-            if not text:
-                continue
-
-            lookup.setdefault(index, text)
-
-            memory_id = memory.get("id")
-            if isinstance(memory_id, int):
-                lookup.setdefault(memory_id, text)
-            elif isinstance(memory_id, str) and memory_id.isdigit():
-                lookup.setdefault(int(memory_id), text)
+            if text:
+                lookup[memory_id] = text
 
         return lookup
 
@@ -399,9 +397,8 @@ class DreamConsolidator:
             return stats
 
         try:
-            from nima_core.cognition.knowledge_miner import KnowledgeMiner
+            from nima_core.cognition.ner_extractor import NERExtractor
             from nima_core.cognition.ontology import NIMA_ONTOLOGY
-            from nima_core.llm_adapter import NIMALLMAdapter
             from nima_core.storage.memory_graph import MemoryGraph
 
             graph = MemoryGraph(db_path=str(self.memory_graph_path))
@@ -412,7 +409,7 @@ class DreamConsolidator:
 
             memory_lookup = self._build_memory_text_lookup(memories)
             if self._knowledge_miner is None:
-                self._knowledge_miner = KnowledgeMiner(llm_client=NIMALLMAdapter())
+                self._knowledge_miner = NERExtractor()
 
             for memory_id in pending:
                 text = memory_lookup.get(memory_id, "").strip()
@@ -599,7 +596,7 @@ class DreamConsolidator:
         # SOMNI delegation: uncertainty-gated three-phase consolidation
         from nima_core.config import SOMNI_ENABLED
 
-        if SOMNI_ENABLED:
+        if SOMNI_ENABLED and not getattr(self, '_somni_fallback', False):
             try:
                 from nima_core.dream.somni_consolidator import SOMNIConsolidator
                 from nima_core.dream.uncertainty_scorer import UncertaintyScorer
@@ -614,6 +611,9 @@ class DreamConsolidator:
                     "SOMNI consolidation failed, falling back to linear: %s", e
                 )
                 # Fall through to existing pipeline
+            finally:
+                # Reset so future runs can re-attempt SOMNI
+                self._somni_fallback = False
 
         if not self.db_path.exists():
             summary = f"Database not found: {self.db_path}"

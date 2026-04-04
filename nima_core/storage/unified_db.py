@@ -134,6 +134,11 @@ _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("memory_type", "TEXT"),
     ("relationships", "TEXT"),
     ("entities", "TEXT"),
+    # SOMNI-NIMA uncertainty-gated consolidation columns
+    ("uncertainty", "REAL DEFAULT 0.5"),
+    ("consolidation_epoch", "INTEGER DEFAULT 0"),
+    ("last_consolidated", "INTEGER"),
+    ("neighbor_mean_sim", "REAL"),
 )
 
 
@@ -198,7 +203,11 @@ def _create_schema(conn: Any) -> None:
             importance_hint REAL,
             memory_type TEXT,
             relationships TEXT,   -- JSON cache of extracted relationships
-            entities TEXT         -- JSON cache of extracted entities
+            entities TEXT,        -- JSON cache of extracted entities
+            uncertainty REAL,               -- SOMNI: uncertainty score (0.0-1.0)
+            consolidation_epoch INTEGER DEFAULT 0,  -- SOMNI: consolidation pass count
+            last_consolidated INTEGER,       -- SOMNI: epoch ms of last consolidation
+            neighbor_mean_sim REAL           -- SOMNI: mean similarity to neighbors
         );
 
         -- Semantic edges between memories

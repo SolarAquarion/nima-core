@@ -151,7 +151,24 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     since_iso = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     since_ms = int(datetime.now(timezone.utc).timestamp() * 1000) - (hours * 3600 * 1000)
     
-    # Try ISO format first (traditional nima schema)
+    # Try memory_nodes (v4 unified schema) with fe_score
+    try:
+        rows = conn.execute("""
+            SELECT id, text, summary, who, timestamp,
+                   fe_score AS importance, layer, themes, memory_type
+            FROM memory_nodes
+            WHERE CAST(timestamp AS INTEGER) >= ?
+              AND COALESCE(fe_score, 0) >= ?
+              AND (is_ghost IS NULL OR is_ghost = 0)
+            ORDER BY fe_score DESC, timestamp DESC
+            LIMIT ?
+        """, (since_ms, MIN_IMPORTANCE, MAX_MEMORIES)).fetchall()
+        if rows:
+            return [dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        pass
+
+    # Fallback: legacy 'memories' table with ISO timestamps
     try:
         rows = conn.execute("""
             SELECT id, text, summary, who, timestamp, importance,
@@ -165,25 +182,11 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
         """, (since_iso, MIN_IMPORTANCE, MAX_MEMORIES)).fetchall()
         if rows:
             return [dict(r) for r in rows]
-    except sqlite3.OperationalError:
-        pass
-    
-    # Try integer milliseconds format
-    try:
-        rows = conn.execute("""
-            SELECT id, text, summary, who, timestamp, importance,
-                   layer, themes, memory_type
-            FROM memories
-            WHERE CAST(timestamp AS INTEGER) >= ?
-              AND importance >= ?
-              AND (is_ghost IS NULL OR is_ghost = 0)
-            ORDER BY importance DESC, timestamp DESC
-            LIMIT ?
-        """, (since_ms, MIN_IMPORTANCE, MAX_MEMORIES)).fetchall()
-        return [dict(r) for r in rows]
     except sqlite3.OperationalError as e:
         logger.warning(f"Could not load memories: {e}")
         return []
+
+    return []
 
 
 def _detect_timestamp_format(conn: sqlite3.Connection, table: str) -> str:

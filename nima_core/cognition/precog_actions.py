@@ -30,18 +30,18 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from nima_core.config import NIMA_HOME, OPENCLAW_WORKSPACE, OPENCLAW_CONFIG
+from nima_core.config import NIMA_HOME, NIMA_DB_PATH, OPENCLAW_WORKSPACE, OPENCLAW_CONFIG
 
 logger = logging.getLogger(__name__)
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 # (env var reads consolidated into nima_core/config.py)
 PREP_DIR = NIMA_HOME / "precog_prep"
-PRECOG_DB = NIMA_HOME / "memory" / "precognitions.sqlite"
+PRECOG_DB = NIMA_DB_PATH
 PREP_TTL = 3600 * 4  # 4 hours before prep goes stale
 WORKSPACE = OPENCLAW_WORKSPACE
 MIN_PRECOG_COUNT = 1
-MIN_PRECOG_CONFIDENCE = 0.6
+MIN_PRECOG_CONFIDENCE = 0.4
 MIN_ACTIONABLE_CATEGORIES = 1
 # OPENCLAW_CONFIG imported from nima_core.config above
 
@@ -668,21 +668,20 @@ def get_active_precognitions() -> List[Dict]:
     if not PRECOG_DB.exists():
         return []
 
+    import sqlite3
     try:
-        import sqlite3
-        conn = sqlite3.connect(str(PRECOG_DB))
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute("""
-            SELECT what AS prediction_text, confidence, when_predicted, who AS participants
-            FROM precognitions
-            WHERE status = 'active' OR status = 'pending'
-            ORDER BY confidence DESC
-            LIMIT 5
-        """).fetchall()
-        conn.close()
-        return [dict(r) for r in rows]
-    except (ValueError, KeyError, RuntimeError) as e:
-        logger.warning("Operation failed, returning empty list: %s", e)
+        with sqlite3.connect(str(PRECOG_DB)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT what AS prediction_text, confidence, when_predicted, who AS participants
+                FROM precognitions
+                WHERE status = 'active' OR status = 'pending'
+                ORDER BY confidence DESC
+                LIMIT 5
+            """).fetchall()
+            return [dict(r) for r in rows]
+    except sqlite3.Error as e:
+        logger.warning("Precognitions query failed (table may not exist yet): %s", e)
         return []
 
 

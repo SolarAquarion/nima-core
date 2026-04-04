@@ -12,8 +12,37 @@ Deprecated aliases (still read for backward compat, emit no warnings):
   LILU_WORKSPACE -> use OPENCLAW_WORKSPACE
 """
 
+import logging
 import os
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+# ── Load ~/.nima/.env BEFORE reading any env vars ─────────────────────────────
+def _load_nima_dotenv() -> None:
+    """Parse ~/.nima/.env and inject into os.environ (no-op if missing/unreadable)."""
+    env_path = Path.home() / ".nima" / ".env"
+    if not env_path.exists():
+        return
+    try:
+        with env_path.open() as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
+                # Only set if not already in environment (explicit env takes priority)
+                if key not in os.environ:
+                    os.environ[key] = val
+    except OSError as exc:
+        logger.debug("Failed to read %s: %s", env_path, exc)
+
+
+_load_nima_dotenv()
 
 
 # ── Safe env-var helpers ──────────────────────────────────────────────────────

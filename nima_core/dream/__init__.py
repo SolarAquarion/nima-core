@@ -266,8 +266,9 @@ def _cmd_run(dc: "DreamConsolidator", hours: int, verbose: bool) -> None:
     if result.get("insight_details"):
         print(f"\n💡 Insights ({len(result['insight_details'])}):")
         for ins in result["insight_details"][:6]:
-            domains = ", ".join(ins["domains"]) if isinstance(ins["domains"], list) else ins["domains"]
-            print(f"   [{ins['type']}] [{domains}] {ins['content']}")
+            domains = ins.get("domains", [])
+            domains = ", ".join(domains) if isinstance(domains, list) else str(domains)
+            print(f"   [{ins.get('type', '?')}] [{domains}] {ins.get('content', '')}")
 
     if result.get("narrative"):
         print(f"\n✨ Dream narrative:\n   {result['narrative'][:300]}…")
