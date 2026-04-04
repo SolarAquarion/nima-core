@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from nima_core.config import get_db_path
+from nima_core.config import get_db_path, ANTHROPIC_API_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -432,7 +432,7 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
 
     @staticmethod
     def _resolve_api_key() -> Optional[str]:
-        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        key = ANTHROPIC_API_KEY.strip()
         if key:
             return key
         try:

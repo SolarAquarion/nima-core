@@ -143,32 +143,28 @@ NIMA_TRACKED_FILES: str = os.environ.get(
 )
 
 
-# ── Storage backend ───────────────────────────────────────────────────────────
-# Canonical var: NIMA_DB_BACKEND (values: "sqlite" | "ladybug")
-# Deprecated aliases (read for backward compat, no warnings emitted):
-#   NIMA_STORE            — previous canonical name
-#   NIMA_LADYBUG_ENABLED  — Knox legacy; "true" maps to "ladybug"
-def _resolve_db_backend() -> str:
-    """Resolve NIMA_DB_BACKEND with fallback chain for deprecated aliases."""
-    val = os.environ.get("NIMA_DB_BACKEND", "").lower().strip()
-    if val in ("sqlite", "ladybug"):
-        return val
-    # Fallback 1: NIMA_STORE
-    val = os.environ.get("NIMA_STORE", "").lower().strip()
-    if val in ("sqlite", "ladybug"):
-        return val
-    # Fallback 2: NIMA_LADYBUG_ENABLED (Knox legacy)
-    if os.environ.get("NIMA_LADYBUG_ENABLED", "").lower().strip() == "true":
-        return "ladybug"
-    return "sqlite"
+# ── API server ───────────────────────────────────────────────────────────
+NIMA_API_PORT: int = _get_env_int("NIMA_API_PORT", 8766)
+NIMA_API_HOST: str = os.environ.get("NIMA_API_HOST", "127.0.0.1")
 
-
-NIMA_DB_BACKEND: str = _resolve_db_backend()
-NIMA_USE_LADYBUG: bool = NIMA_DB_BACKEND == "ladybug"
-
-# LadybugDB path (used when NIMA_DB_BACKEND=ladybug)
-NIMA_LADYBUG_DB: Path = Path(
+# ── NER / memory graph ──────────────────────────────────────────────────
+NER_ENABLED: bool = os.environ.get("NER_ENABLED", "") == "1"
+NIMA_NER_BACKFILL_LIMIT: int = _get_env_int("NIMA_NER_BACKFILL_LIMIT", 50)
+NIMA_NER_BACKFILL_ENABLED: bool = os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1") == "1"
+NIMA_MEMORY_GRAPH_PATH: Path = Path(
     os.path.expanduser(
-        os.environ.get("NIMA_LADYBUG_DB", str(NIMA_HOME / "memory" / "ladybug.lbug"))
+        os.environ.get(
+            "NIMA_MEMORY_GRAPH_PATH",
+            str(NIMA_HOME / "memory" / "memory_graph.db"),
+        )
     )
 )
+
+# ── Delta scorer ─────────────────────────────────────────────────────────
+DELTA_DECAY_RATE: float = _get_env_float("DELTA_DECAY_RATE", 0.01)
+DELTA_GHOST_THRESH: float = _get_env_float("DELTA_GHOST_THRESH", 0.05)
+DELTA_BATCH_SIZE: int = _get_env_int("DELTA_BATCH_SIZE", 500)
+DELTA_DRY_RUN: bool = os.environ.get("DELTA_DRY_RUN", "0").strip() == "1"
+
+# ── Session key ──────────────────────────────────────────────────────────
+OPENCLAW_SESSION_KEY: str = os.environ.get("OPENCLAW_SESSION_KEY", "cron")

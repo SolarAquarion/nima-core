@@ -424,11 +424,10 @@ if __name__ == "__main__":
     import shutil
 
     parser = argparse.ArgumentParser(description="Hebbian Graph Updater")
+    from nima_core.config import NIMA_DB_PATH as _cfg_db
     parser.add_argument(
         "--db",
-        default=os.path.expanduser(
-            os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db")
-        ),
+        default=str(_cfg_db),
         help="Path to memory graph SQLite DB (default: $NIMA_DB_PATH or ~/.nima/memory/nima.db)",
     )
     parser.add_argument("--test", action="store_true", help="Run self-tests")

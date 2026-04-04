@@ -183,9 +183,8 @@ class MemCellExtractor:
         """
         self._model = model
         self._api_key = api_key or self._resolve_api_key()
-        self._db_path = db_path or os.environ.get(
-            "NIMA_DB_PATH", str(Path.home() / ".nima" / "memory" / "nima.db")
-        )
+        from nima_core.config import NIMA_DB_PATH
+        self._db_path = db_path or str(NIMA_DB_PATH)
         self._available = bool(self._api_key)
         if not self._available:
             logger.warning(
@@ -539,8 +538,9 @@ class MemCellExtractor:
 
     @staticmethod
     def _resolve_api_key() -> Optional[str]:
-        """Resolve Anthropic API key: env → doppler → None."""
-        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        """Resolve Anthropic API key: config → doppler → None."""
+        from nima_core.config import ANTHROPIC_API_KEY
+        key = ANTHROPIC_API_KEY.strip()
         if key:
             return key
         try:

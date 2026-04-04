@@ -23,27 +23,25 @@ CLI:
     python3 -m nima_core.memory_git diff
 """
 
-import os
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Optional
 
-# --- Configuration via environment variables ---
-NIMA_WORKSPACE = Path(os.environ.get(
-    "NIMA_WORKSPACE",
-    os.path.expanduser("~/.openclaw/workspace")
-))
+from nima_core.config import (
+    NIMA_MEMORY_DIR as _CFG_MEMORY_DIR,
+    NIMA_TRACKED_FILES,
+    OPENCLAW_WORKSPACE,
+)
 
-NIMA_MEMORY_DIR = Path(os.environ.get(
-    "NIMA_MEMORY_DIR",
-    str(NIMA_WORKSPACE / "memory")
-))
+# --- Configuration via environment variables ---
+NIMA_WORKSPACE = OPENCLAW_WORKSPACE
+
+NIMA_MEMORY_DIR = _CFG_MEMORY_DIR
 
 # Comma-separated list of top-level files to track
-_TRACKED_FILES_ENV = os.environ.get("NIMA_TRACKED_FILES", "MEMORY.md,LILU_STATUS.md")
-TRACKED_TOP_LEVEL = [f.strip() for f in _TRACKED_FILES_ENV.split(",") if f.strip()]
+TRACKED_TOP_LEVEL = [f.strip() for f in NIMA_TRACKED_FILES.split(",") if f.strip()]
 
 # Source → emoji for commit messages (part of NIMA identity)
 SOURCE_EMOJI = {

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from nima_core.config import NIMA_HOME
 from nima_core.connection_pool import get_pool
 
 logger = logging.getLogger(__name__)
@@ -56,8 +57,7 @@ class ProtocolStore:
     def __init__(self, db_path: Optional[str] = None):
         """Initialize ProtocolStore with SQLite path, creating DB if needed."""
         if db_path is None:
-            nima_home = os.environ.get("NIMA_HOME", NIMA_HOME_DEFAULT)
-            db_path = str(Path(nima_home) / "memory" / "protocols.db")
+            db_path = str(NIMA_HOME / "memory" / "protocols.db")
 
         self.db_path = db_path
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)

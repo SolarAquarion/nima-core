@@ -2,17 +2,37 @@
 
 from __future__ import annotations
 
-import os
 import struct
 from pathlib import Path
 from typing import Any
 
-import sqlite_vec
-import sqlean
-import sqlean.extensions as _sqlean_ext
+import logging
+import sqlite3 as _stdlib_sqlite3
 
-_NIMA_HOME = Path(os.environ.get("NIMA_HOME", Path.home() / ".nima"))
-_DB_PATH = _NIMA_HOME / "memory" / "nima.db"
+try:
+    import sqlean
+    import sqlean.extensions as _sqlean_ext
+
+    _HAS_SQLEAN = True
+except ImportError:
+    sqlean = None  # type: ignore[assignment]
+    _sqlean_ext = None  # type: ignore[assignment]
+    _HAS_SQLEAN = False
+
+try:
+    import sqlite_vec
+
+    _HAS_SQLITE_VEC = True
+except ImportError:
+    sqlite_vec = None  # type: ignore[assignment]
+    _HAS_SQLITE_VEC = False
+
+from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH
+
+_log = logging.getLogger(__name__)
+
+_NIMA_HOME = _CFG_NIMA_HOME
+_DB_PATH = _CFG_DB_PATH
 _ALLOWED_TABLES = frozenset(
     {
         "memory_nodes",
@@ -31,6 +51,7 @@ _ALLOWED_TABLES = frozenset(
         "profiles",
         "tool_call_memories",
         "memories_vec",
+        "dream_vectors",
     }
 )
 
@@ -49,19 +70,38 @@ def _validate_table_name(table: str) -> str:
 
 
 def _db_path() -> Path:
-    return Path(os.environ.get("NIMA_DB_PATH", str(_DB_PATH)))
+    return _DB_PATH
 
 
 def get_unified_conn(db_path: str | Path | None = None) -> Any:
-    """Return a sqlean connection with all NIMA extensions loaded."""
+    """Return a database connection with NIMA extensions loaded when available.
+
+    Falls back to stdlib ``sqlite3`` when *sqlean* is not installed and skips
+    vector-table loading when *sqlite_vec* is absent.
+    """
     path = Path(db_path) if db_path else _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    _sqlean_ext.enable_all()
-    connect = getattr(sqlean, "connect")
-    conn = connect(str(path))
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
+
+    if _HAS_SQLEAN:
+        _sqlean_ext.enable_all()
+        connect = getattr(sqlean, "connect")
+        conn = connect(str(path))
+    else:
+        _log.warning(
+            "sqlean not available — falling back to stdlib sqlite3 "
+            "(FTS tokenizers and other extensions will be limited)"
+        )
+        conn = _stdlib_sqlite3.connect(str(path))
+
+    if _HAS_SQLITE_VEC:
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+    else:
+        _log.warning(
+            "sqlite_vec not available — vector similarity search disabled"
+        )
+
     _create_schema(conn)
     return conn
 
@@ -149,14 +189,14 @@ def _create_schema(conn: Any) -> None:
             updated_at INTEGER  -- Unix epoch
         );
 
-        -- Hebbian edge weights
+        -- Hebbian edge weights (matches hebbian_updater.py canonical schema)
         CREATE TABLE IF NOT EXISTS hebbian_edges (
-            id INTEGER PRIMARY KEY,
-            source_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
-            target_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
-            weight REAL DEFAULT 1.0,
-            co_occurrences INTEGER DEFAULT 1,
-            last_updated INTEGER  -- Unix epoch
+            node_a         INTEGER NOT NULL,
+            node_b         INTEGER NOT NULL,
+            weight         REAL    NOT NULL DEFAULT 0.0,
+            co_activations INTEGER NOT NULL DEFAULT 0,
+            last_updated   TEXT,
+            PRIMARY KEY (node_a, node_b)
         );
 
         -- Embedding cache
@@ -267,6 +307,13 @@ def _create_schema(conn: Any) -> None:
             created_at INTEGER  -- Unix epoch
         );
 
+        -- Dream VSA vectors (AC-12)
+        CREATE TABLE IF NOT EXISTS dream_vectors (
+            session_id TEXT PRIMARY KEY,
+            vector BLOB NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
         -- Indexes
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_layer ON memory_nodes(layer);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_timestamp ON memory_nodes(timestamp);
@@ -280,11 +327,63 @@ def _create_schema(conn: Any) -> None:
 
     # Vector table — created separately (sqlite-vec syntax)
     # memory_id corresponds to memory_nodes(id), enforced by application
-    conn.execute("""
-        CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
-        USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768])
-    """)
+    if _HAS_SQLITE_VEC:
+        conn.execute("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
+            USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768])
+        """)
     conn.commit()
+
+
+def insert_memory_vec(conn: Any, memory_id: int, embedding_blob: bytes) -> None:
+    """Insert or update the vector index entry for a memory node.
+
+    Called at store time so that every memory with an embedding gets a
+    corresponding row in the ``memories_vec`` virtual table.  Silently
+    no-ops when *sqlite_vec* is not installed.
+    """
+    if not _HAS_SQLITE_VEC:
+        return
+    conn.execute(
+        "INSERT OR REPLACE INTO memories_vec (memory_id, embedding) VALUES (?, ?)",
+        (memory_id, embedding_blob),
+    )
+
+
+def query_dream_vectors(
+    conn: Any,
+    query_vec: list[float],
+    top_k: int = 5,
+) -> list[dict]:
+    """Find dream sessions most similar to *query_vec* via cosine similarity (AC-12).
+
+    Returns a list of ``{"session_id": str, "similarity": float, "created_at": int}``
+    ordered by descending similarity.
+    """
+    rows = conn.execute(
+        "SELECT session_id, vector, created_at FROM dream_vectors ORDER BY created_at DESC LIMIT 100"
+    ).fetchall()
+    if not rows:
+        return []
+
+    scored: list[tuple[float, str, int]] = []
+    q_dot = sum(x * x for x in query_vec) ** 0.5
+    if q_dot == 0:
+        return []
+
+    for session_id, blob, created_at in rows:
+        n = len(blob) // 4
+        vec = list(struct.unpack(f"{n}f", blob))
+        dot = sum(a * b for a, b in zip(query_vec, vec))
+        norm_v = sum(x * x for x in vec) ** 0.5
+        sim = dot / (q_dot * norm_v) if norm_v > 0 else 0.0
+        scored.append((sim, session_id, created_at))
+
+    scored.sort(key=lambda t: -t[0])
+    return [
+        {"session_id": sid, "similarity": round(sim, 4), "created_at": ts}
+        for sim, sid, ts in scored[:top_k]
+    ]
 
 
 def unified_retrieve(

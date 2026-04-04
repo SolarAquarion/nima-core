@@ -852,6 +852,32 @@ export default function nimaRecallLivePlugin(api, config) {
       } catch (e) {
         // Silent fail - don't break recall if precog fails
       }
+
+      // Inject precognitive prep context (AC-10) and response modulation (AC-11)
+      try {
+        const enrichScript = join(__dirname, "query_enrichments.py");
+        if (existsSync(enrichScript)) {
+          const enrichRaw = await execPython(enrichScript, [], {
+            timeout: 5000,
+            breakerId: "recall-enrich"
+          });
+          const trimmed = enrichRaw.trim();
+          if (trimmed) {
+            const enriched = JSON.parse(trimmed);
+            if (enriched.prep) {
+              formatted = enriched.prep + "\n" + formatted;
+            }
+            if (enriched.mod) {
+              formatted = formatted + "\n" + enriched.mod;
+            }
+          }
+        }
+      } catch (e) {
+        // Silent fail - graceful degradation for prep/modulation
+        if (DEBUG_RECALL) {
+          console.error(`[nima-recall-live] Prep/modulation enrichment failed: ${e.message}`);
+        }
+      }
       
       // Debug: ALWAYS write to file to trace execution
       const debugPath = join(os.homedir(), ".nima", "recall_trace.log");

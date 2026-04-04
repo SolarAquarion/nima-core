@@ -24,7 +24,6 @@ Usage:
 
 from __future__ import annotations
 
-import os
 import json
 import logging
 import sqlite3
@@ -34,24 +33,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from nima_core.config import NIMA_DB_PATH, VOYAGE_API_KEY
 from nima_core.llm_config import resolve_llm_config
 
 logger = logging.getLogger(__name__)
 
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
-    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-    db_env = os.environ.get("NIMA_DB_PATH")
-    if db_env:
-        p = Path(db_env).expanduser()
-        if p.exists():
-            return p
-    # Prefer unified nima.db if it exists (post-migration)
-    nima_db = nima_home / "memory" / "nima.db"
-    if nima_db.exists():
-        return nima_db
-    # Default to nima.db (unified post-migration DB)
-    return nima_home / "memory" / "nima.db"
+    """Resolve the active SQLite DB path from config."""
+    return NIMA_DB_PATH
 
 
 class NimaPrecognition:
@@ -97,7 +86,7 @@ class NimaPrecognition:
         self.llm_base_url = llm_config.base_url
         self.llm_api_key = llm_config.api_key
         self.llm_model = llm_config.model
-        self.voyage_api_key = voyage_api_key or os.environ.get("VOYAGE_API_KEY", "")  # kept for compat, unused
+        self.voyage_api_key = voyage_api_key or VOYAGE_API_KEY  # kept for compat, unused
         self.lookback_days = lookback_days
         self.min_memory_count = max(1, int(min_memory_count))
         self.min_pattern_count = max(1, int(min_pattern_count))
@@ -422,11 +411,15 @@ class NimaPrecognition:
     # ── Injection ─────────────────────────────────────────────────────────────
 
     def get_relevant(self, task: str, top_k: int = 3) -> List[Dict]:
-        """Retrieve precognitions most relevant to the given task string."""
+        """Retrieve precognitions most relevant to the given task string.
+
+        Uses cosine similarity against stored embeddings when available (AC-13),
+        falling back to bag-of-words overlap for precognitions without embeddings.
+        """
         conn = self._get_conn()
         now = datetime.now().isoformat()
         rows = conn.execute(
-            """SELECT id, what, who, confidence, predicted_affect, source_pattern
+            """SELECT id, what, who, confidence, predicted_affect, source_pattern, embedding
                FROM precognitions
                WHERE status = 'pending' AND (expires_at IS NULL OR expires_at > ?)
                ORDER BY confidence DESC LIMIT 20""",
@@ -436,13 +429,35 @@ class NimaPrecognition:
         if not rows:
             return []
 
+        # Try to embed the task for cosine similarity (AC-13)
+        task_embedding = None
+        try:
+            from nima_core.embeddings import embed, cosine_similarity, bytes_to_embedding
+
+            task_embedding = embed(task)
+        except Exception:
+            pass
+
         task_words = set(task.lower().split())
         scored = []
         for row in rows:
-            rid, what, who, conf, affect, pattern = row
-            what_words = set(what.lower().split())
-            overlap = len(task_words & what_words) / max(len(task_words), 1)
-            score = 0.5 * conf + 0.5 * overlap
+            rid, what, who, conf, affect, pattern, emb_blob = row
+
+            # Cosine similarity when both embeddings are available
+            if task_embedding is not None and emb_blob:
+                try:
+                    precog_emb = bytes_to_embedding(emb_blob)
+                    relevance = cosine_similarity(task_embedding, precog_emb)
+                except Exception:
+                    # Fallback to bag-of-words
+                    what_words = set(what.lower().split())
+                    relevance = len(task_words & what_words) / max(len(task_words), 1)
+            else:
+                # Fallback to bag-of-words for precogs without embeddings
+                what_words = set(what.lower().split())
+                relevance = len(task_words & what_words) / max(len(task_words), 1)
+
+            score = 0.5 * conf + 0.5 * relevance
             scored.append(
                 (score, {"id": rid, "what": what, "who": who, "confidence": conf})
             )

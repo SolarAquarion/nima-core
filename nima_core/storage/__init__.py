@@ -56,7 +56,6 @@ Typical import::
 
 from .hebbian_updater import HebbianGraphUpdater
 from .protocol_store  import ProtocolStore, seed_protocols
-from .ladybug_guard   import ladybug_open_safe, ladybug_health_check, get_recovery_history
 from .memory_graph import MemoryGraph
 from .memory_manager import MemoryManager, MemoryLimits
 
@@ -84,10 +83,6 @@ __all__ = [
     # Protocol governance
     "ProtocolStore",
     "seed_protocols",
-    # Ladybug safety
-    "ladybug_open_safe",
-    "ladybug_health_check",
-    "get_recovery_history",
     # Memory architecture (forward-ported from lilu_core)
     "HyperbolicSemanticMemory",
     "build_default_hierarchy",

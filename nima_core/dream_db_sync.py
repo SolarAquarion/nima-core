@@ -3,25 +3,19 @@
 Dream Database Sync
 ===================
 Persists dream consolidation outputs (insights, patterns, dream runs)
-to both LadybugDB and SQLite so they're searchable and queryable.
+to SQLite so they're searchable and queryable.
 
 The dream engine writes to JSON files. This module reads those outputs
-and syncs them into the databases.
+and syncs them into the database.
 
 Can be called:
   1. After each dream cycle (from dream_consolidation.py)
   2. Standalone to backfill historical dream data
   3. From cron for periodic sync
 
-CRITICAL: LadybugDB requires `conn.execute("LOAD VECTOR")` before any
-SET/CREATE/DELETE on tables with FLOAT[512] columns (like MemoryNode).
-Without it → SIGSEGV crash. This is handled in _get_ladybug_conn().
-
 Part of nima-core — Living Memory Ecology
 """
 
-import os
-import sys
 import json
 import sqlite3
 import logging
@@ -32,60 +26,22 @@ from typing import Dict, List
 logger = logging.getLogger("nima.dream_db_sync")
 
 
-# --- Security: Escape function for Cypher queries ---
-def _escape_cypher(s: str) -> str:
-    """Escape strings for safe use in Cypher queries.
-
-    LadybugDB (Kùzu) does NOT support parameterized Cypher queries,
-    so string escaping is the only defense against injection.
-
-    Backslashes MUST be escaped before single quotes to avoid
-    double-escaping (e.g. \\' becoming \\\\' instead of \\').
-
-    Must be applied to ALL user-controlled or external data before
-    embedding in Cypher query strings.
-
-    Args:
-        s: String to escape
-
-    Returns:
-        Escaped string safe for Cypher string literals
-    """
-    if not isinstance(s, str):
-        s = str(s)
-
-    # Remove null bytes (can terminate strings in some contexts)
-    s = s.replace("\x00", "")
-
-    # Escape backslashes first (order matters!)
-    s = s.replace("\\", "\\\\")
-
-    # Escape single quotes
-    s = s.replace("'", "\\'")
-
-    # Escape newlines and tabs to prevent query breaking
-    s = s.replace("\n", "\\n")
-    s = s.replace("\r", "\\r")
-    s = s.replace("\t", "\\t")
-
-    # Escape Cypher comment markers to prevent comment injection
-    s = s.replace("//", "\\/\\/")
-    s = s.replace("/*", "\\/\\*")
-    s = s.replace("*/", "\\*\\/")
-
-    return s
-
-
-# --- Config (all overridable via env vars) ---
-NIMA_HOME = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
-NIMA_WORKSPACE = os.environ.get(
-    "NIMA_WORKSPACE",
-    os.environ.get("OPENCLAW_WORKSPACE", os.path.expanduser("~/.openclaw/workspace")),
+# --- Config (from nima_core.config) ---
+from nima_core.config import (
+    NIMA_BOT_NAME,
+    NIMA_DB_PATH,
+    NIMA_DREAMS_DIR,
+    NIMA_HOME as _CFG_NIMA_HOME,
+    NIMA_MEMORY_DIR as _CFG_MEMORY_DIR,
+    OPENCLAW_WORKSPACE,
 )
-BOT_NAME = os.environ.get("NIMA_BOT_NAME", "")
+
+NIMA_HOME = str(_CFG_NIMA_HOME)
+NIMA_WORKSPACE = str(OPENCLAW_WORKSPACE)
+BOT_NAME = NIMA_BOT_NAME
 
 # Data paths
-DREAMS_DIR = Path(os.environ.get("NIMA_DREAMS_DIR", ""))
+DREAMS_DIR = NIMA_DREAMS_DIR
 if not DREAMS_DIR.name:
     # Try common locations
     for candidate in [
@@ -103,71 +59,13 @@ INSIGHTS_FILE = DREAMS_DIR / "insights.json"
 PATTERNS_FILE = DREAMS_DIR / "patterns.json"
 DREAM_LOG_FILE = DREAMS_DIR / "dream_log.json"
 
-SQLITE_DB = Path(
-    os.environ.get(
-        "NIMA_DB_PATH",
-        os.environ.get("NIMA_SQLITE_DB", os.path.join(NIMA_HOME, "memory", "nima.db")),
-    )
-)
-LADYBUG_DB = Path(
-    os.environ.get("NIMA_LADYBUG_DB", os.path.join(NIMA_HOME, "memory", "ladybug.lbug"))
-)
+SQLITE_DB = NIMA_DB_PATH
 
 # Memory/pruner state files
-MEMORY_DIR = Path(
-    os.environ.get("NIMA_MEMORY_DIR", os.path.join(NIMA_WORKSPACE, "memory"))
-)
+MEMORY_DIR = _CFG_MEMORY_DIR
 SUPPRESSION_REGISTRY = MEMORY_DIR / "suppression_registry.json"
 PRUNER_LOG = MEMORY_DIR / "pruner_log.json"
 LUCID_STATE = MEMORY_DIR / "lucid_moments_state.json"
-
-
-def _get_ladybug_conn():
-    """
-    Get LadybugDB connection with LOAD VECTOR extension.
-
-    CRITICAL: LOAD VECTOR must be called before any SET/CREATE/DELETE
-    on tables with FLOAT[512] columns (like MemoryNode). Without it,
-    mutations cause SIGSEGV (segfault) in the Kùzu engine.
-    """
-    try:
-        import real_ladybug as lb
-    except ImportError:
-        # Try venv fallback
-        venv_paths = [
-            os.path.join(NIMA_WORKSPACE, ".venv", "lib", f"python{v}", "site-packages")
-            for v in ["3.11", "3.12", "3.13", "3.14"]
-        ]
-        for vp in venv_paths:
-            if os.path.exists(vp) and vp not in sys.path:
-                sys.path.insert(0, vp)
-                try:
-                    import real_ladybug as lb
-
-                    break
-                except ImportError:
-                    continue
-        else:
-            logger.warning("real_ladybug not available")
-            return None
-
-    if not LADYBUG_DB.exists():
-        return None
-
-    try:
-        db = lb.Database(str(LADYBUG_DB))
-        conn = lb.Connection(db)
-        try:
-            conn.execute("LOAD VECTOR")
-        except (OSError, RuntimeError) as e:
-            logger.debug(
-                "DB operation skipped (Extension may not exist yet (read-only is fine)): %s",
-                e,
-            )
-        return conn
-    except RuntimeError as e:
-        logger.warning(f"LadybugDB connection failed: {e}")
-        return None
 
 
 def _get_sqlite_conn():
@@ -450,249 +348,6 @@ def sync_pruner_to_sqlite(conn: sqlite3.Connection) -> Dict:
 
 
 # ==============================================================================
-# LadybugDB Sync Functions
-# ==============================================================================
-
-
-def sync_insights_to_ladybug(conn, insights: List[Dict]) -> int:
-    """Sync insights to LadybugDB as InsightNode nodes."""
-    count = 0
-    for ins in insights:
-        try:
-            # SECURITY: Escape all external data before embedding in Cypher
-            insight_id = _escape_cypher(ins.get("id", ""))
-
-            # Check if exists — use id (primary key in schema, not insight_id)
-            r = conn.execute(
-                f"MATCH (n:InsightNode) WHERE n.id = '{insight_id}' RETURN count(n) AS cnt"
-            )
-            if r.has_next() and r.get_next()[0] > 0:
-                continue
-
-            # SECURITY: Escape all fields properly
-            content = _escape_cypher(ins.get("content", ""))[:2000]
-            domains = _escape_cypher(json.dumps(ins.get("domains", [])))
-            sources = _escape_cypher(json.dumps(ins.get("sources", [])))
-            ins_type = _escape_cypher(ins.get("type", ""))
-            timestamp = ins.get("timestamp", 0)
-            # Coerce timestamp to int for INT64 column
-            try:
-                timestamp = int(timestamp) if timestamp else 0
-            except (ValueError, TypeError):
-                timestamp = 0
-            confidence = float(ins.get("confidence", 0.5))
-            importance = float(ins.get("importance", 0.5))
-
-            conn.execute(f"""
-                CREATE (n:InsightNode {{
-                    id: '{insight_id}',
-                    content: '{content}',
-                    type: '{ins_type}',
-                    confidence: {confidence},
-                    sources: '{sources}',
-                    domains: '{domains}',
-                    timestamp: {timestamp},
-                    importance: {importance},
-                    validated: false
-                }})
-            """)
-            count += 1
-        except Exception as e:
-            logger.error(f"LadybugDB insight insert failed: {e}")
-    return count
-
-
-def sync_patterns_to_ladybug(conn, patterns: List[Dict]) -> int:
-    """Sync patterns to LadybugDB as PatternNode nodes."""
-    count = 0
-
-    # Ensure PatternNode table exists
-    try:
-        conn.execute("""
-            CREATE NODE TABLE IF NOT EXISTS PatternNode (
-                id STRING,
-                name STRING,
-                description STRING,
-                occurrences INT64,
-                domains STRING,
-                examples STRING,
-                first_seen STRING,
-                last_seen STRING,
-                strength DOUBLE,
-                PRIMARY KEY (id)
-            )
-        """)
-    except (OSError, RuntimeError) as e:
-        logger.debug("Sync operation failed silently: %s", e)
-    for pat in patterns:
-        try:
-            # SECURITY: Escape all external data before embedding in Cypher
-            pat_id = _escape_cypher(pat.get("id", ""))
-
-            try:
-                r = conn.execute(
-                    f"MATCH (n:PatternNode) WHERE n.id = '{pat_id}' RETURN count(n) AS cnt"
-                )
-                if r.has_next() and r.get_next()[0] > 0:
-                    # SECURITY: Escape update fields
-                    occurrences = int(pat.get("occurrences", 1))
-                    last_seen = _escape_cypher(pat.get("last_seen", ""))
-                    strength = float(pat.get("strength", 0.5))
-
-                    conn.execute(f"""
-                        MATCH (n:PatternNode) WHERE n.id = '{pat_id}'
-                        SET n.occurrences = {occurrences},
-                            n.last_seen = '{last_seen}',
-                            n.strength = {strength}
-                    """)
-                    count += 1
-                    continue
-            except (OSError, RuntimeError) as e:
-                logger.debug(
-                    "DB operation skipped (SECURITY: Escape all fields for CREATE): %s",
-                    e,
-                )
-            name = _escape_cypher(pat.get("name", ""))
-            desc = _escape_cypher(pat.get("description", ""))[:2000]
-            domains = _escape_cypher(json.dumps(pat.get("domains", [])))
-            examples = _escape_cypher(json.dumps(pat.get("examples", [])))
-            first_seen = _escape_cypher(pat.get("first_seen", ""))
-            last_seen = _escape_cypher(pat.get("last_seen", ""))
-            occurrences = int(pat.get("occurrences", 1))
-            strength = float(pat.get("strength", 0.5))
-
-            conn.execute(f"""
-                CREATE (n:PatternNode {{
-                    id: '{pat_id}',
-                    name: '{name}',
-                    description: '{desc}',
-                    occurrences: {occurrences},
-                    domains: '{domains}',
-                    examples: '{examples}',
-                    first_seen: '{first_seen}',
-                    last_seen: '{last_seen}',
-                    strength: {strength}
-                }})
-            """)
-            count += 1
-        except Exception as e:
-            logger.error(f"LadybugDB pattern insert failed: {e}")
-    return count
-
-
-def sync_dream_narratives_to_ladybug(conn, dream_files: List[Path]) -> int:
-    """Sync dream narrative markdown files as DreamNode in LadybugDB."""
-    count = 0
-
-    try:
-        conn.execute("""
-            CREATE NODE TABLE IF NOT EXISTS DreamNode (
-                id STRING,
-                date STRING,
-                narrative STRING,
-                source_count INT64,
-                created_at STRING,
-                PRIMARY KEY (id)
-            )
-        """)
-    except (OSError, RuntimeError) as e:
-        logger.debug("Sync operation failed silently: %s", e)
-    for dream_file in dream_files:
-        try:
-            # SECURITY: Escape filename-derived IDs
-            date_str = _escape_cypher(dream_file.stem)
-            dream_id = _escape_cypher(f"dream_{date_str}")
-
-            try:
-                r = conn.execute(
-                    f"MATCH (n:DreamNode) WHERE n.id = '{dream_id}' RETURN count(n) AS cnt"
-                )
-                if r.get_next()[0] > 0:
-                    continue
-            except (OSError, RuntimeError) as e:
-                logger.debug(
-                    "DB operation skipped (SECURITY: Escape all external content): %s",
-                    e,
-                )
-            content = dream_file.read_text()
-            narrative = content.split("## Source Memories")[0].strip()
-            narrative = _escape_cypher(narrative)[:2000]
-            source_count = content.count("- [")
-            created_at = _escape_cypher(datetime.now().isoformat())
-
-            conn.execute(f"""
-                CREATE (n:DreamNode {{
-                    id: '{dream_id}',
-                    date: '{date_str}',
-                    narrative: '{narrative}',
-                    source_count: {source_count},
-                    created_at: '{created_at}'
-                }})
-            """)
-            count += 1
-        except Exception as e:
-            logger.error(f"LadybugDB dream insert failed for {dream_file}: {e}")
-    return count
-
-
-def sync_pruner_to_ladybug(conn) -> Dict:
-    """
-    Sync suppression registry → LadybugDB ghost marks on MemoryNodes.
-
-    CRITICAL: The connection MUST have LOAD VECTOR called first.
-    This is handled by _get_ladybug_conn().
-
-    The suppression registry format is a dict keyed by string node IDs:
-        {"1234": {"suppressed_at": "...", "reason": "distilled", ...}}
-    Extract IDs via: [int(k) for k in registry.keys() if k.isdigit()]
-
-    Ghost-marking is batched in groups of 200 to avoid query size limits.
-    """
-    results = {"ghosted": 0}
-    if not conn:
-        return results
-
-    try:
-        if not SUPPRESSION_REGISTRY.exists():
-            return results
-
-        registry = json.loads(SUPPRESSION_REGISTRY.read_text())
-        suppressed_ids = [int(k) for k in registry.keys() if k.isdigit()]
-        if not suppressed_ids:
-            return results
-
-        total_ghosted = 0
-        batch_size = 200
-        for i in range(0, len(suppressed_ids), batch_size):
-            batch = suppressed_ids[i : i + batch_size]
-            ids_str = "[" + ",".join(str(x) for x in batch) + "]"
-            try:
-                # Count actual non-ghost nodes before marking, to avoid overcounting
-                count_rows = list(
-                    conn.execute(f"""
-                    MATCH (n:MemoryNode)
-                    WHERE n.id IN {ids_str} AND n.is_ghost = false
-                    RETURN count(n)
-                """)
-                )
-                actual_count = int(count_rows[0][0]) if count_rows else 0
-                conn.execute(f"""
-                    MATCH (n:MemoryNode)
-                    WHERE n.id IN {ids_str} AND n.is_ghost = false
-                    SET n.is_ghost = true, n.dismissal_count = n.dismissal_count + 1
-                """)
-                total_ghosted += actual_count
-            except Exception as batch_err:
-                logger.error(f"Ghost batch {i // batch_size} failed: {batch_err}")
-        results["ghosted"] = total_ghosted
-        logger.info(f"Synced {total_ghosted} suppressed IDs to LadybugDB ghost marks")
-    except Exception as e:
-        logger.error(f"Failed to sync pruner to LadybugDB: {e}")
-
-    return results
-
-
-# ==============================================================================
 # Main Orchestrator
 # ==============================================================================
 
@@ -712,7 +367,6 @@ def sync_all(verbose: bool = True) -> Dict:
             "pruner_runs": 0,
             "lucid_moments": 0,
         },
-        "ladybug": {"insights": 0, "patterns": 0, "dreams": 0, "ghosted": 0},
     }
 
     # Load source data
@@ -776,35 +430,6 @@ def sync_all(verbose: bool = True) -> Dict:
             sqlite_conn.close()
     elif verbose:
         logger.info("⚠️ SQLite not available")
-
-    # Sync to LadybugDB
-    lb_conn = _get_ladybug_conn()
-    if lb_conn:
-        try:
-            results["ladybug"]["insights"] = sync_insights_to_ladybug(lb_conn, insights)
-            results["ladybug"]["patterns"] = sync_patterns_to_ladybug(lb_conn, patterns)
-            results["ladybug"]["dreams"] = sync_dream_narratives_to_ladybug(
-                lb_conn, dream_files
-            )
-            pruner_lb = sync_pruner_to_ladybug(lb_conn)
-            results["ladybug"].update(pruner_lb)
-
-            if verbose:
-                lb = results["ladybug"]
-                print(
-                    f"✅ LadybugDB: {lb['insights']} insights, {lb['patterns']} patterns, "
-                    f"{lb['dreams']} dreams, {lb['ghosted']} ghosted"
-                )
-        except Exception as e:
-            if verbose:
-                logger.info(f"⚠️ LadybugDB sync error: {e}")
-        finally:
-            try:
-                lb_conn.close()
-            except (OSError, RuntimeError) as e:
-                logger.debug("Sync operation failed silently: %s", e)
-    elif verbose:
-        logger.info("⚠️ LadybugDB not available")
 
     # Auto-commit memory changes after sync completes
     try:

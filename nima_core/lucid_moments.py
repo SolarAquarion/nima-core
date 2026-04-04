@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from nima_core.config import NIMA_BOT_NAME, NIMA_DB_PATH, NIMA_HOME, OPENCLAW_SESSION_KEY
 from nima_core.llm_config import resolve_llm_config
 
 logger = logging.getLogger(__name__)
@@ -55,17 +56,8 @@ def _strip_thinking_tags(text: str) -> str:
 
 
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
-    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-    db_env = os.environ.get("NIMA_DB_PATH")
-    if db_env:
-        p = Path(db_env).expanduser()
-        if p.exists():
-            return p
-    nima_db = nima_home / "memory" / "nima.db"
-    if nima_db.exists():
-        return nima_db
-    return nima_home / "memory" / "nima.db"
+    """Resolve the active SQLite DB path from config."""
+    return NIMA_DB_PATH
 
 
 class LucidMoments:
@@ -418,7 +410,7 @@ class LucidMoments:
                     (
                         memory_id,
                         now_ts,
-                        os.environ.get("NIMA_BOT_NAME", "nova"),
+                        NIMA_BOT_NAME,
                     ),
                 )
             conn.commit()
@@ -504,8 +496,8 @@ def main() -> None:
     parser.add_argument("--session-key", default=None)
     args = parser.parse_args()
 
-    nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
-    session_key = args.session_key or os.environ.get("OPENCLAW_SESSION_KEY", "cron")
+    nima_home = str(NIMA_HOME)
+    session_key = args.session_key or OPENCLAW_SESSION_KEY
 
     delivered_text: List[str] = []
 

@@ -1,8 +1,21 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Optional
+
+from nima_core.config import (
+    NIMA_LLM_BASE_URL,
+    NIMA_LLM_BASE,
+    NIMA_LLM_PROVIDER,
+    NIMA_LLM_API_KEY,
+    NIMA_LLM_KEY,
+    NIMA_LLM_MODEL,
+    NIMA_DISTILL_MODEL,
+    OPENAI_API_KEY,
+    ANTHROPIC_API_KEY,
+    ANTHROPIC_BASE_URL,
+    OPENAI_BASE_URL,
+)
 
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
@@ -48,33 +61,33 @@ def resolve_llm_config(
     model: Optional[str] = None,
     base_url: Optional[str] = None,
 ) -> LLMConfig:
-    env_base = _clean(os.environ.get("NIMA_LLM_BASE_URL")) or _clean(os.environ.get("NIMA_LLM_BASE"))
+    env_base = _clean(NIMA_LLM_BASE_URL) or _clean(NIMA_LLM_BASE)
     resolved_base_url = _clean(base_url) or env_base
 
-    resolved_provider = _clean(provider) or _clean(os.environ.get("NIMA_LLM_PROVIDER"))
+    resolved_provider = _clean(provider) or _clean(NIMA_LLM_PROVIDER)
     if not resolved_provider:
         resolved_provider = _infer_provider(resolved_base_url) or "openai"
     resolved_provider = resolved_provider.lower()
     if resolved_provider in {"openai-compatible", "generic"}:
         resolved_provider = "openai"
 
-    resolved_api_key = _clean(api_key) or _clean(os.environ.get("NIMA_LLM_API_KEY")) or _clean(os.environ.get("NIMA_LLM_KEY"))
+    resolved_api_key = _clean(api_key) or _clean(NIMA_LLM_API_KEY) or _clean(NIMA_LLM_KEY)
     if not resolved_api_key:
         if resolved_provider == "openai":
-            resolved_api_key = _clean(os.environ.get("OPENAI_API_KEY"))
+            resolved_api_key = _clean(OPENAI_API_KEY)
         elif resolved_provider == "anthropic":
-            resolved_api_key = _clean(os.environ.get("ANTHROPIC_API_KEY"))
+            resolved_api_key = _clean(ANTHROPIC_API_KEY)
 
     if not resolved_base_url:
         if resolved_provider == "anthropic":
-            resolved_base_url = _clean(os.environ.get("ANTHROPIC_BASE_URL")) or DEFAULT_ANTHROPIC_BASE_URL
+            resolved_base_url = _clean(ANTHROPIC_BASE_URL) or DEFAULT_ANTHROPIC_BASE_URL
         else:
-            resolved_base_url = _clean(os.environ.get("OPENAI_BASE_URL")) or DEFAULT_OPENAI_BASE_URL
+            resolved_base_url = _clean(OPENAI_BASE_URL) or DEFAULT_OPENAI_BASE_URL
 
     resolved_model = (
         _clean(model)
-        or _clean(os.environ.get("NIMA_LLM_MODEL"))
-        or (_clean(os.environ.get("NIMA_DISTILL_MODEL")) if resolved_provider == "anthropic" else "")
+        or _clean(NIMA_LLM_MODEL)
+        or (_clean(NIMA_DISTILL_MODEL) if resolved_provider == "anthropic" else "")
         or _default_model(resolved_provider)
     )
 

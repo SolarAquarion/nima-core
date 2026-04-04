@@ -47,7 +47,7 @@ __all__ = [
     "MEMORY_STORE_MS",
     "get_pool",
 ]
-# Memory pruner (optional - may fail if ladybug not available)
+# Memory pruner (optional)
 try:
     from .memory_pruner import run_pruner, status as pruner_status
     __all__.extend(["run_pruner", "pruner_status"])

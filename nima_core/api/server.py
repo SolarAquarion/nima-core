@@ -7,7 +7,7 @@ Runs on port 8766. Called exclusively by the OpenClaw plugin.
 
 Endpoints:
   POST /retrieve          — query memories (hebbian_rrf default)
-  POST /memorize          — persist conversation turn to LadybugDB/graph.sqlite
+  POST /memorize          — persist conversation turn to SQLite
   GET  /profile/{user_id} — return structured user profile (or best-effort from graph)
   GET  /health            — liveness check
 
@@ -42,11 +42,11 @@ if str(_recall_hook_dir) not in sys.path:
     sys.path.insert(0, str(_recall_hook_dir))
 
 from nima_core.config import (  # noqa: E402
+    NIMA_API_HOST,
+    NIMA_API_PORT,
     NIMA_DB_PATH,
     NIMA_HOME,
-    NIMA_LADYBUG_DB,
     NIMA_LOG_LEVEL,
-    NIMA_USE_LADYBUG,
 )
 
 # ── Logging ────────────────────────────────────────────────────────────────────
@@ -149,17 +149,17 @@ class ProfileResponse(BaseModel):
 @app.post("/retrieve", response_model=RetrieveResponse)
 async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
     """
-    Query NIMA memory using existing ladybug_recall / lazy_recall logic.
+    Query NIMA memory using existing recall logic.
     Wraps the existing hybrid_search (vector + FTS5 + Hebbian) layer.
     """
     t0 = time.monotonic()
 
     try:
-        from ladybug_recall import lazy_recall  # compat shim (now uses Ollama)
+        from nima_core.cognition.rrf_retriever import RRFRetriever
 
-        raw_results: List[Dict[str, Any]] = lazy_recall(
+        retriever = RRFRetriever(db_path=str(NIMA_DB_PATH))
+        raw_results: List[Dict[str, Any]] = retriever.retrieve(
             req.query,
-            query_embedding=None,  # let lazy_recall own embedding to avoid double timeout
             top_k=req.topK,
         )
 
@@ -201,7 +201,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         )
 
     except ImportError as exc:
-        logger.error("retrieve: ladybug_recall import failed: %s", exc)
+        logger.error("retrieve: recall import failed: %s", exc)
         raise HTTPException(status_code=503, detail=f"Memory backend unavailable: {exc}")
     except Exception as exc:
         logger.error("retrieve: unexpected error: %s", exc, exc_info=True)
@@ -213,7 +213,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
 @app.post("/memorize", response_model=MemorizeResponse)
 async def memorize(req: MemorizeRequest) -> MemorizeResponse:
     """
-    Persist a conversation turn to graph.sqlite (and LadybugDB if enabled).
+    Persist a conversation turn to graph.sqlite.
     Reuses the same storage logic as the nima-memory plugin.
     """
     t0 = time.monotonic()
@@ -302,7 +302,6 @@ async def get_profile(user_id: str) -> ProfileResponse:
 async def health() -> Dict[str, Any]:
     """Liveness check with storage status."""
     graph_ok = NIMA_DB_PATH.exists()
-    ladybug_ok = NIMA_LADYBUG_DB.exists() if NIMA_USE_LADYBUG else None
 
     return {
         "ok": True,
@@ -310,8 +309,6 @@ async def health() -> Dict[str, Any]:
         "storage": {
             "graph_sqlite": str(NIMA_DB_PATH),
             "graph_exists": graph_ok,
-            "ladybug_lbug": str(NIMA_LADYBUG_DB) if NIMA_USE_LADYBUG else None,
-            "ladybug_exists": ladybug_ok,
         },
     }
 
@@ -319,7 +316,7 @@ async def health() -> Dict[str, Any]:
 # ── Internal helpers ───────────────────────────────────────────────────────────
 
 def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
-    """Convert ladybug_recall result dict to MemoryResult schema."""
+    """Convert recall result dict to MemoryResult schema."""
     return MemoryResult(
         turn_id=str(r.get("turn_id", "")),
         timestamp=int(r.get("timestamp", 0)),
@@ -690,8 +687,8 @@ def _load_profile_from_db(db_path: str, user_id: str) -> Optional[Dict[str, Any]
 # ── Entrypoint ─────────────────────────────────────────────────────────────────
 
 def main() -> None:
-    port = int(os.environ.get("NIMA_API_PORT", "8766"))
-    host = os.environ.get("NIMA_API_HOST", "127.0.0.1")
+    port = NIMA_API_PORT
+    host = NIMA_API_HOST
     logger.info("NIMA API starting on %s:%d", host, port)
     uvicorn.run(app, host=host, port=port, log_level="warning")
 

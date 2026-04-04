@@ -283,10 +283,8 @@ if (typeof process !== 'undefined' && !process.env.NIMA_TEST_MODE) {
 const NIMA_HOME = join(os.homedir(), ".nima");
 const MEMORY_DIR = join(NIMA_HOME, "memory");
 const GRAPH_DB = join(MEMORY_DIR, "graph.sqlite");
-const LADYBUG_DB = join(MEMORY_DIR, "ladybug.lbug");
 const AFFECT_DIR = join(NIMA_HOME, "affect", "conversations");
 const EMERGENCY_DIR = join(MEMORY_DIR, "emergency_backups");
-const USE_LADYBUG_WRITE = true; // Dual-write to LadybugDB (default: true)
 
 // Content length limits (security - prevent DoS via oversized content)
 const MAX_TEXT_LENGTH = 3000;
@@ -1235,79 +1233,13 @@ async function _storeMemoryInternal(record) {
   try {
     writeFileSync(tempFile, JSON.stringify(data), "utf-8");
 
-    // Python script reads from temp file (no injection risk)
-    const storeSQL = `
-import sqlite3, json, sys
-
-# Read data from temp file
-data_file = sys.argv[1] if len(sys.argv) > 1 else None
-if not data_file:
-    print("error:no_data_file", file=sys.stderr)
-    sys.exit(1)
-
-try:
-    with open(data_file, 'r') as f:
-        data = json.load(f)
-
-    db = sqlite3.connect(data['db_path'], timeout=5.0)
-    db.execute("PRAGMA journal_mode=WAL")
-
-    # BEGIN TRANSACTION - all or nothing (atomicity fix)
-    db.execute("BEGIN TRANSACTION")
-
-    # Insert input node
-    cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'input', ?, ?, ?, ?, ?, ?, ?, ?)",
-        (data['timestamp'], data['input']['text'], data['input']['summary'], data['input']['who'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
-    )
-    input_id = cur.lastrowid
-
-    # Insert contemplation node
-    cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'contemplation', ?, ?, 'self', ?, ?, ?, ?, ?)",
-        (data['timestamp'], data['contemplation']['text'], data['contemplation']['summary'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
-    )
-    contemp_id = cur.lastrowid
-
-    # Insert output node
-    cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'output', ?, ?, 'self', ?, ?, ?, ?, ?)",
-        (data['timestamp'], data['output']['text'], data['output']['summary'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
-    )
-    output_id = cur.lastrowid
-
-    # Create edges: input → contemplation → output (temporal flow)
-    db.execute("INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'triggered', 1.0)", (input_id, contemp_id))
-    db.execute("INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'produced', 1.0)", (contemp_id, output_id))
-    db.execute("INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'responded_to', 1.0)", (output_id, input_id))
-
-    # Create turn group
-    db.execute(
-        "INSERT INTO memory_turns (turn_id, input_node_id, contemplation_node_id, output_node_id, timestamp, affect_json) VALUES (?, ?, ?, ?, ?, ?)",
-        (data['turn_id'], input_id, contemp_id, output_id, data['timestamp'], data['affect_json'])
-    )
-
-    # COMMIT TRANSACTION - make all changes permanent
-    db.commit()
-    print(f"stored:{input_id},{contemp_id},{output_id}")
-
-except Exception as e:
-    print(f"error:{str(e)}", file=sys.stderr)
-    sys.exit(1)
-finally:
-    try:
-        db.close()
-    except:
-        pass
-`;
+    // Unified store script: SQLite + memories_vec + embeddings
+    const unifiedStorePath = join(dirname(fileURLToPath(import.meta.url)), "unified_store.py");
 
     // AUDIT FIX: Add retry logic for transient failures (Issue #3)
     const result = await retryWithBackoff(
-      async () => execPython("python3", ["-c", storeSQL, tempFile], {
-        timeout: 10000,
+      async () => execPython(unifiedStorePath, [tempFile], {
+        timeout: 15000,
         encoding: "utf-8",
         breakerId: "store-memory"
       }),
@@ -1338,26 +1270,6 @@ finally:
     success = true;
     const nodeIds = trimmed.substring(7).split(',');
     log.debug?.(`[nima-memory] Stored nodes: ${nodeIds.join(', ')}`);
-    
-    // DUAL-WRITE: Also write to LadybugDB if enabled
-    if (success && USE_LADYBUG_WRITE && existsSync(LADYBUG_DB)) {
-      try {
-        const ladybugStorePath = join(dirname(fileURLToPath(import.meta.url)), "ladybug_store.py");
-        if (existsSync(ladybugStorePath)) {
-          // Fire and forget (don't await) to speed up response?
-          // No, we should await to ensure data integrity, but use separate breaker
-          await execPython(ladybugStorePath, [tempFile], {
-            timeout: 5000,
-            encoding: "utf-8",
-            breakerId: "store-ladybug"
-          });
-          log.debug?.(`[nima-memory] ✅ Dual-write to LadybugDB successful`);
-        }
-      } catch (lbErr) {
-        // Non-critical: LadybugDB write failed but SQLite succeeded
-        log.warn?.(`[nima-memory] ⚠️ LadybugDB dual-write failed (non-critical): ${lbErr.message}`);
-      }
-    }
     
     return success;
 
@@ -1545,34 +1457,6 @@ export default function nimaMemoryPlugin(api, config) {
     }, 1000);
   }
 
-  // ─── Auto-Migration to LadybugDB (if enabled) ───
-  if (config?.database?.auto_migrate === true && config?.database?.backend === "ladybugdb") {
-    setTimeout(async () => {
-      const batchSize = config?.database?.migration_batch_size || 500;
-      log.info?.(`[nima-memory] Starting auto-migration to LadybugDB (batch size: ${batchSize})...`);
-      
-      const migrationScript = join(os.homedir(), ".openclaw", "extensions", "nima-memory", "migrate_to_ladybug.py");
-      
-      try {
-        await execPython("python3", [
-          migrationScript,
-          "--batch-size", String(batchSize),
-          "--auto"
-        ], {
-          timeout: 600000, // 10 minutes max
-          encoding: "utf-8",
-          breakerId: "migration"
-        });
-        
-        log.info?.(`[nima-memory] ✅ Migration completed`);
-        log.info?.(`[nima-memory] Check ${MEMORY_DIR}/migration.log for details`);
-      } catch (err) {
-        log.error?.(`[nima-memory] ❌ Migration failed: ${err.message}`);
-        log.error?.(`[nima-memory] See ${MEMORY_DIR}/migration.log for details`);
-        log.warn?.(`[nima-memory] Falling back to SQLite...`);
-      }
-    }, 2000);
-  }
 
   // ─── Single Hook: agent_end ───
   api.on("agent_end", async (event, ctx) => {

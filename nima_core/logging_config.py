@@ -1,10 +1,11 @@
 """NIMA logging configuration - singleton logger with file + console handlers."""
 
 import logging
-import os
 import sys
 from pathlib import Path
 from threading import Lock
+
+from nima_core.config import NIMA_DATA_DIR, NIMA_LOG_LEVEL
 
 
 class NIMALogger:
@@ -30,11 +31,7 @@ class NIMALogger:
     def _initialize(self):
         """Initialize the logger configuration."""
         # Determine log directory
-        nima_data_dir = os.environ.get('NIMA_DATA_DIR')
-        if nima_data_dir:
-            log_dir = Path(nima_data_dir) / 'logs'
-        else:
-            log_dir = Path.home() / '.nima' / 'logs'
+        log_dir = NIMA_DATA_DIR / 'logs'
         
         # Create log directory if it doesn't exist
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -43,8 +40,7 @@ class NIMALogger:
         self._loggers = {}
         
         # Get log level from environment variable
-        default_level = os.environ.get('NIMA_LOG_LEVEL', 'INFO').upper()
-        self._default_level = getattr(logging, default_level, logging.INFO)
+        self._default_level = getattr(logging, NIMA_LOG_LEVEL, logging.INFO)
     
     def get_logger(self, name: str, level: str = None) -> logging.Logger:
         """

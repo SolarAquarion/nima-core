@@ -35,6 +35,8 @@ logger = logging.getLogger("nima.darwinism")
 # ---------------------------------------------------------------------------
 from nima_core.config import (  # noqa: E402
     NIMA_HOME,
+    NIMA_LLM_API_KEY,
+    OPENAI_API_KEY,
     DARWIN_THRESHOLD,
     DARWIN_MAX_CLUSTER,
     DARWIN_MIN_TEXT,
@@ -65,17 +67,8 @@ except ImportError:
 
 
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path (nima.db preferred, graph.sqlite fallback)."""
-    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-    db_env = os.environ.get("NIMA_DB_PATH")
-    if db_env:
-        p = Path(db_env).expanduser()
-        if p.exists():
-            return p
-    nima_db = nima_home / "memory" / "nima.db"
-    if nima_db.exists():
-        return nima_db
-    return nima_home / "memory" / "nima.db"
+    """Resolve the active SQLite DB path from config."""
+    return NIMA_DB_PATH
 
 
 def _cosine_similarity(a: bytes, b: bytes) -> float:
@@ -108,7 +101,7 @@ def get_llm_api_key() -> Optional[str]:
     if not key and "ollama" in LLM_ENDPOINT.lower():
         key = os.environ.get("OLLAMA_API_KEY")
     if not key and "openai.com" in LLM_ENDPOINT:
-        key = os.environ.get("NIMA_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        key = NIMA_LLM_API_KEY or OPENAI_API_KEY
     if key:
         return key
     try:

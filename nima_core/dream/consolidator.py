@@ -32,7 +32,6 @@ Author: Lilu / nima-core
 
 from __future__ import annotations
 
-import os
 import json
 import hashlib
 import sqlite3
@@ -43,6 +42,19 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter, deque
 from typing import Dict, List, Optional, Union
+
+from nima_core.config import (
+    NIMA_BOT_NAME,
+    NIMA_DATA_DIR,
+    NIMA_DB_PATH,
+    NIMA_MAX_INSIGHTS,
+    NIMA_MAX_PATTERNS,
+    NIMA_MAX_DREAM_LOG,
+    NIMA_DREAM_HOURS,
+    NIMA_MEMORY_GRAPH_PATH,
+    NIMA_NER_BACKFILL_ENABLED,
+    NIMA_NER_BACKFILL_LIMIT,
+)
 
 from .models import Insight, Pattern, DreamSession, _utcnow, _now_str, _atomic_write_json
 from .domain_classifier import classify_domain, DOMAINS
@@ -66,14 +78,13 @@ logger = logging.getLogger(__name__)
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
 def _base_dir() -> Path:
-    """Get base data directory from environment or default to ~/.nima"""
-    return Path(os.environ.get("NIMA_DATA_DIR", Path.home() / ".nima"))
+    """Get base data directory from config."""
+    return NIMA_DATA_DIR
 
 
 def _default_db() -> Path:
-    """Get default database path from environment or default location"""
-    return Path(os.environ.get("NIMA_DB_PATH",
-                               _base_dir() / "memory" / "nima.sqlite"))
+    """Get default database path from config."""
+    return NIMA_DB_PATH
 
 
 def _dreams_dir() -> Path:
@@ -85,11 +96,11 @@ def _dreams_dir() -> Path:
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-MAX_INSIGHTS    = int(os.environ.get("NIMA_MAX_INSIGHTS", 500))
-MAX_PATTERNS    = int(os.environ.get("NIMA_MAX_PATTERNS", 200))
-MAX_DREAM_LOG   = int(os.environ.get("NIMA_MAX_DREAM_LOG", 100))
-DEFAULT_HOURS   = int(os.environ.get("NIMA_DREAM_HOURS", 24))
-DEFAULT_NER_BACKFILL_LIMIT = int(os.environ.get("NIMA_NER_BACKFILL_LIMIT", 50))
+MAX_INSIGHTS    = NIMA_MAX_INSIGHTS
+MAX_PATTERNS    = NIMA_MAX_PATTERNS
+MAX_DREAM_LOG   = NIMA_MAX_DREAM_LOG
+DEFAULT_HOURS   = NIMA_DREAM_HOURS
+DEFAULT_NER_BACKFILL_LIMIT = NIMA_NER_BACKFILL_LIMIT
 
 
 # ── DreamConsolidator ─────────────────────────────────────────────────────────
@@ -130,15 +141,11 @@ class DreamConsolidator:
             data_dir: Base data directory (default: from env or ~/.nima)
         """
         self.db_path  = Path(db_path or _default_db()).expanduser()
-        self.bot_name = bot_name or os.environ.get("NIMA_BOT_NAME", "bot")
+        self.bot_name = bot_name or NIMA_BOT_NAME
         self.dry_run  = dry_run
         self.data_dir = Path(data_dir or _base_dir()).expanduser()
         self.memory_graph_path = Path(
-            memory_graph_path
-            or os.environ.get(
-                "NIMA_MEMORY_GRAPH_PATH",
-                self.data_dir / "memory" / "memory_graph.db",
-            )
+            memory_graph_path or NIMA_MEMORY_GRAPH_PATH
         ).expanduser()
 
         # State files
@@ -331,15 +338,12 @@ class DreamConsolidator:
         stats = {"clusters_found": 0, "ghosted": 0}
         try:
             from nima_core.darwinism import DarwinianEngine
-            if str(self.db_path).endswith(".lbug"):
-                darwin = DarwinianEngine(
-                    db_path=str(self.db_path),
-                    skip_llm=False,
-                    dry_run=False,
-                )
-                stats = darwin.run_cycle(seeds=5)
-            elif verbose:
-                logger.info("Darwinism skipped: non-Ladybug DB path")
+            darwin = DarwinianEngine(
+                db_path=str(self.db_path),
+                skip_llm=False,
+                dry_run=False,
+            )
+            stats = darwin.run_cycle(seeds=5)
             if verbose:
                 logger.info(
                     f"Darwinism: {stats['clusters_found']} clusters, "
@@ -383,7 +387,7 @@ class DreamConsolidator:
             "failed": 0,
         }
 
-        if self.dry_run or os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1") != "1":
+        if self.dry_run or not NIMA_NER_BACKFILL_ENABLED:
             return stats
 
         if not self.memory_graph_path.exists():
@@ -606,8 +610,25 @@ class DreamConsolidator:
                 }
 
             # 2. VSA dream vector (optional, requires numpy)
-            # NOTE: dream_vector is computed for future use (pattern anchoring, etc.)
             _dream_vector = self._blend_vsa_vector(memories, verbose)
+
+            # Persist dream vector for later querying (AC-12)
+            if _dream_vector is not None and not self.dry_run:
+                try:
+                    import struct as _struct
+
+                    if isinstance(_dream_vector, bytes):
+                        vector_blob = _dream_vector
+                    else:
+                        vector_blob = _struct.pack(f"{len(_dream_vector)}f", *_dream_vector)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO dream_vectors (session_id, vector, created_at) VALUES (?, ?, ?)",
+                        (session_id, vector_blob, int(time.time())),
+                    )
+                    if verbose:
+                        logger.info("Dream vector stored for session %s", session_id)
+                except Exception as exc:
+                    logger.debug("Failed to store dream vector: %s", exc)
 
             # 3–4. Pattern detection + insight generation
             new_patterns, new_insights = self._detect_patterns_and_insights(memories, verbose)

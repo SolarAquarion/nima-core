@@ -161,9 +161,9 @@ def _get_hmac_key() -> bytes:
         HMAC key as bytes
     """
     # Try environment variable first
-    env_key = os.environ.get('NIMA_HMAC_KEY')
-    if env_key:
-        return env_key.encode('utf-8')
+    from nima_core.config import NIMA_HMAC_KEY
+    if NIMA_HMAC_KEY:
+        return NIMA_HMAC_KEY.encode('utf-8')
 
     # Fall back to a default key (NOT SECURE - for backward compatibility only)
     # WARNING: This provides minimal security - attacker can read this source code

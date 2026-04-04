@@ -1,18 +1,16 @@
 """
 NIMA Hive Mind — Proposal #7: Memory Entanglement
 ==================================================
-Share memory context across agents and capture their results back to LadybugDB.
+Share memory context across agents and capture their results back to SQLite.
 
 Two core functions:
 1. Context injection  — before spawning a sub-agent, inject relevant memories
 2. Result capture     — after a sub-agent finishes, persist its output as memory
 
-Optional: Redis-based HiveBus for real-time agent-to-agent messaging.
-
 Usage:
     from nima_core.hive_mind import HiveMind
 
-    hive = HiveMind(db_path="~/.nima/memory/ladybug.lbug")
+    hive = HiveMind(db_path="~/.nima/memory/nima.db")
 
     # 1. Build enriched task for sub-agent
     enriched_task = hive.build_agent_context(
@@ -30,117 +28,6 @@ Usage:
         model="gpt-4o",
         importance=0.8,
     )
-
-
-SECURITY: Cypher Injection Defense
-===================================
-
-LadybugDB (Kùzu) does NOT support parameterized Cypher queries. This means
-string escaping is the ONLY defense against Cypher injection attacks.
-
-Injection Risks
----------------
-User-controlled data flows into Cypher queries through several paths:
-  - Search keywords from task strings (via build_agent_context → query_memories)
-  - Memory layer names (via HiveMind.__init__ memory_types_to_query parameter)
-  - Agent labels, model names, and result summaries (via capture_agent_result)
-
-An attacker controlling these inputs could potentially:
-  - Exfiltrate sensitive memory data using comment injection
-  - Modify or delete memory nodes using query termination
-  - Cause DoS through malformed queries or excessive resource consumption
-
-Defense-in-Depth Strategy
---------------------------
-This module implements multiple security layers:
-
-1. **String Escaping (_escape function)**
-   Escapes ALL special characters that could break out of string literals:
-   - Null bytes (\\x00) — removed entirely (can terminate strings)
-   - Backslashes (\\) — escaped to \\\\ (MUST be first to prevent double-escaping)
-   - Single quotes (') — escaped to \\' (Cypher string delimiter)
-   - Newlines/tabs (\\n, \\r, \\t) — escaped to prevent query breaking
-   - Comment markers (//, /*, */) — escaped to prevent comment injection
-
-2. **Whitelist Validation (_validate_and_escape_layers)**
-   Memory layer names are validated against a whitelist of known types:
-   - Preferred: whitelist check (contemplation, episodic, semantic, etc.)
-   - Fallback: regex validation ([a-zA-Z][a-zA-Z0-9_]{0,31})
-   - Always: escaping applied even after validation (defense-in-depth)
-
-3. **Input Type Validation**
-   Numeric parameters are validated before interpolation:
-   - get_swarm_status(hours) — validated as int in range [0, 8760]
-   - Calculated values (cutoff_ms) — validated as positive integers
-
-Attack Vectors Mitigated
--------------------------
-✅ Null byte injection:          "test\\x00'; DROP TABLE--"
-✅ Comment injection:            "test// OR 1=1"
-✅ Multi-line comment injection: "test/* OR 1=1 */"
-✅ Quote escape:                 "test\\' OR 1=1--"
-✅ Backslash escape:             "test\\\\\\\\ OR 1=1"
-✅ Newline breaking:             "test\\nMATCH (n) DELETE n"
-✅ Layer name injection:         ["episodic', true); DELETE--"]
-✅ Unicode normalization:        Handled via NFC normalization in _escape()
-
-Safe Query Construction Examples
----------------------------------
-✅ CORRECT — Use _escape() for ALL user-controlled strings:
-
-    keyword = _escape(user_input)
-    query = f"MATCH (n) WHERE n.text CONTAINS '{keyword}' RETURN n"
-
-✅ CORRECT — Validate and escape layer names at initialization:
-
-    layers = _validate_and_escape_layers(user_layers)
-    layers_str = "[" + ",".join(f"'{layer}'" for layer in layers) + "]"
-    query = f"MATCH (n) WHERE n.layer IN {layers_str} RETURN n"
-
-✅ CORRECT — Validate integers before interpolation:
-
-    hours_validated = int(hours)
-    if hours_validated < 0 or hours_validated > 8760:
-        raise ValueError("hours must be in range [0, 8760]")
-    cutoff_ms = int((time.time() - hours_validated * 3600) * 1000)
-    query = f"MATCH (n) WHERE n.timestamp > {cutoff_ms} RETURN n"
-
-❌ UNSAFE — Never interpolate user input without escaping:
-
-    # VULNERABLE to injection!
-    query = f"MATCH (n) WHERE n.text CONTAINS '{user_input}' RETURN n"
-
-❌ UNSAFE — Never trust "sanitized" input without validation:
-
-    # VULNERABLE — no validation of layer names!
-    query = f"MATCH (n) WHERE n.layer = '{layer_name}' RETURN n"
-
-Guidelines for Future Development
-----------------------------------
-When adding new Cypher queries to this module:
-
-1. **Identify all user-controlled inputs** — task strings, agent labels, model
-   names, memory layers, any data derived from external sources.
-
-2. **Apply _escape() to ALL string literals** — even if you think the input is
-   "safe". Defense-in-depth requires escaping at the point of use.
-
-3. **Use whitelist validation for enums** — if the value should be from a
-   known set (like memory layers), validate against that set first.
-
-4. **Validate numeric types explicitly** — use int() cast and range checks
-   before interpolating into queries, even for "obviously numeric" values.
-
-5. **Never concatenate raw user input** — always escape first, validate first,
-   or use both (defense-in-depth).
-
-6. **Test with malicious inputs** — see tests/test_cypher_security.py for
-   examples of injection attempts that should be blocked.
-
-7. **Add security test cases** — when adding new query paths, add corresponding
-   security tests to verify injection attempts are blocked.
-
-For questions or to report security issues, see SECURITY.md.
 """
 
 import json
@@ -150,19 +37,11 @@ import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional
 
 from nima_core.config import get_db_path
 
 logger = logging.getLogger(__name__)
-
-try:
-    import real_ladybug as lb
-
-    HAS_LADYBUG = True
-except ImportError:
-    lb = None
-    HAS_LADYBUG = False
 
 
 # ── Stop words for keyword extraction ─────────────────────────────────────────
@@ -252,105 +131,6 @@ def _extract_keywords(text: str, top_n: int = 5) -> List[str]:
     ]
 
 
-def _escape(s: str) -> str:
-    """Escape strings for safe use in Cypher queries.
-
-    LadybugDB (Kùzu) does NOT support parameterized Cypher queries,
-    so string escaping is the only defense against injection.
-
-    Backslashes MUST be escaped before single quotes to avoid
-    double-escaping (e.g. \\' becoming \\\\' instead of \\').
-
-    Must be applied to ALL user-controlled or external data before
-    embedding in Cypher query strings.
-
-    Args:
-        s: String to escape
-
-    Returns:
-        Escaped string safe for Cypher string literals
-    """
-    if not isinstance(s, str):
-        s = str(s)
-
-    # Remove null bytes (can terminate strings in some contexts)
-    s = s.replace("\x00", "")
-
-    # Escape backslashes first (order matters!)
-    s = s.replace("\\", "\\\\")
-
-    # Escape single quotes
-    s = s.replace("'", "\\'")
-
-    # Escape newlines and tabs to prevent query breaking
-    s = s.replace("\n", "\\n")
-    s = s.replace("\r", "\\r")
-    s = s.replace("\t", "\\t")
-
-    # Escape Cypher comment markers to prevent comment injection
-    s = s.replace("//", "\\/\\/")
-    s = s.replace("/*", "\\/\\*")
-    s = s.replace("*/", "\\*\\/")
-
-    return s
-
-
-def _validate_and_escape_layers(layers: List[str]) -> List[str]:
-    """Validate and escape memory layer names for safe Cypher query construction.
-
-    Memory layer names are user-controlled via HiveMind.__init__() and must
-    be validated before embedding in Cypher queries. This function implements
-    defense-in-depth: whitelist validation + regex validation + escaping.
-
-    Args:
-        layers: List of memory layer names to validate and escape
-
-    Returns:
-        List of validated and escaped layer names safe for Cypher
-
-    Raises:
-        ValueError: If any layer name is invalid or potentially malicious
-    """
-    # Whitelist of known valid memory layer types
-    VALID_LAYERS = {
-        "contemplation",
-        "episodic",
-        "semantic",
-        "legacy_vsa",
-        "procedural",
-        "working",
-        "sensory",
-    }
-
-    validated_layers = []
-    for layer in layers:
-        if not isinstance(layer, str):
-            raise ValueError(f"Layer name must be string, got {type(layer).__name__}")
-
-        # Remove null bytes and whitespace
-        layer = layer.replace("\x00", "").strip()
-
-        if not layer:
-            raise ValueError("Layer name cannot be empty")
-
-        # Whitelist check (preferred)
-        if layer in VALID_LAYERS:
-            validated_layers.append(layer)
-            continue
-
-        # Fallback: validate against alphanumeric + underscore pattern
-        if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$", layer):
-            raise ValueError(
-                f"Invalid layer name '{layer}': must start with letter, "
-                f"contain only alphanumeric/underscore, max 32 chars"
-            )
-
-        # Apply escaping as defense-in-depth (even though validated)
-        validated_layers.append(_escape(layer))
-
-    return validated_layers
-
-
 class HiveMind:
     """
     Memory Entanglement — inject memory context into sub-agents and capture results.
@@ -369,8 +149,7 @@ class HiveMind:
     ):
         """
         Args:
-            db_path:                 LadybugDB path (.lbug). If None, context injection
-                                     returns empty (graceful degradation).
+            db_path:                 SQLite DB path. If None, uses default NIMA_DB_PATH.
             agent_name:              Name of the orchestrating agent (used in capture).
             max_context_memories:    Max memories to inject per task.
             memory_types_to_query:   Memory layers to search. Defaults to
@@ -379,133 +158,69 @@ class HiveMind:
         self.db_path = str(Path(db_path).expanduser()) if db_path else None
         self.agent_name = agent_name
         self.max_context_memories = max_context_memories
-
-        # Validate and store memory layer types
-        layers_input = memory_types_to_query or [
+        self.memory_types_to_query = memory_types_to_query or [
             "contemplation",
             "episodic",
             "semantic",
             "legacy_vsa",
         ]
-        self.memory_types_to_query = _validate_and_escape_layers(layers_input)
 
     # ── Context Injection ─────────────────────────────────────────────────────
 
     def query_memories(self, keywords: List[str], top_k: int = 10) -> List[Dict]:
-        """Query LadybugDB for memories relevant to the given keywords."""
-        if not self.db_path:
-            return []
-        if not Path(self.db_path).exists():
-            logger.warning(f"LadybugDB not found: {self.db_path}")
+        """Query SQLite for memories relevant to the given keywords."""
+        from nima_core.config import NIMA_DB_PATH
+
+        sqlite_path = self.db_path or str(NIMA_DB_PATH)
+        if not os.path.exists(sqlite_path):
+            logger.warning("DB not found: %s", sqlite_path)
             return []
 
         memories: List[Dict] = []
-        seen_ids = set()
+        seen_ids: set = set()
 
-        # Build layer filter string for Cypher
-        # Note: layers are already validated and escaped in __init__
-        layers_str = (
-            "[" + ",".join(f"'{layer}'" for layer in self.memory_types_to_query) + "]"
-        )
-
-        # Try LadybugDB first
-        if HAS_LADYBUG and lb is not None:
-            try:
-                db = lb.Database(self.db_path)
-                conn = lb.Connection(db)
+        try:
+            conn = sqlite3.connect(sqlite_path)
+            for kw in keywords[:3]:
+                # Sanitize keyword for SQLite FTS5
+                kw_safe = kw.replace("'", "").replace('"', "")[:50]
+                if not kw_safe:
+                    continue
                 try:
-                    conn.execute("LOAD VECTOR")
-                except Exception as exc:
-                    logger.debug(
-                        f"LOAD VECTOR not available: {exc}"
-                    )  # LOAD VECTOR may not be available in all versions
-
-                # Strategy: per-keyword scans (no OR support in all LadybugDB versions)
-                for kw in keywords[:3]:
-                    # SECURITY: Properly escape keyword to prevent Cypher injection
-                    kw_escaped = _escape(kw[:50])
-                    try:
-                        rows = conn.execute(
-                            f"""MATCH (n:MemoryNode)
-                                WHERE n.is_ghost = false
-                                  AND n.layer IN {layers_str}
-                                  AND (n.text CONTAINS '{kw_escaped}' OR n.summary CONTAINS '{kw_escaped}')
-                                RETURN n.id, n.text, n.summary, n.who, n.timestamp, n.importance, n.layer
-                                LIMIT 5"""
+                    rows = conn.execute(
+                        """SELECT id, text, summary, who, timestamp
+                           FROM memory_nodes
+                           WHERE id IN (
+                               SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?
+                           ) LIMIT 5""",
+                        (kw_safe,),
+                    ).fetchall()
+                    for row in rows:
+                        rid = int(row[0])
+                        if rid in seen_ids:
+                            continue
+                        seen_ids.add(rid)
+                        memories.append(
+                            {
+                                "id": rid,
+                                "text": str(row[1] or ""),
+                                "summary": str(row[2] or ""),
+                                "who": str(row[3] or ""),
+                                "timestamp": float(row[4] or 0)
+                                if row[4]
+                                else 0,
+                                "importance": 0.5,
+                                "layer": "unknown",
+                            }
                         )
-                        for row in rows:
-                            row_any = cast(Any, row)
-                            rid = int(row_any[0])
-                            if rid in seen_ids:
-                                continue
-                            seen_ids.add(rid)
-                            memories.append(
-                                {
-                                    "id": rid,
-                                    "text": str(row_any[1] or ""),
-                                    "summary": str(row_any[2] or ""),
-                                    "who": str(row_any[3] or ""),
-                                    "timestamp": float(row_any[4] or 0),
-                                    "importance": float(row_any[5] or 0.5),
-                                    "layer": str(row_any[6] or ""),
-                                }
-                            )
-                    except Exception as e:
-                        logger.debug(f"Keyword query failed for '{kw}': {e}")
-                        continue
-
-                conn.close()
-            except Exception as e:
-                logger.warning(f"LadybugDB query failed: {e}")
-
-        # SQLite fallback if no results from LadybugDB
-        if not memories:
-            from nima_core.config import NIMA_DB_PATH
-
-            sqlite_path = str(NIMA_DB_PATH)
-            if os.path.exists(sqlite_path):
-                try:
-                    conn = sqlite3.connect(sqlite_path)
-                    for kw in keywords[:3]:
-                        # Sanitize keyword for SQLite FTS5
-                        kw_safe = kw.replace("'", "").replace('"', "")[:50]
-                        if not kw_safe:
-                            continue
-                        try:
-                            rows = conn.execute(
-                                """SELECT id, text, summary, who, timestamp 
-                                   FROM memory_nodes 
-                                   WHERE id IN (
-                                       SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?
-                                   ) LIMIT 5""",
-                                (kw_safe,),
-                            ).fetchall()
-                            for row in rows:
-                                rid = int(row[0])
-                                if rid in seen_ids:
-                                    continue
-                                seen_ids.add(rid)
-                                memories.append(
-                                    {
-                                        "id": rid,
-                                        "text": str(row[1] or ""),
-                                        "summary": str(row[2] or ""),
-                                        "who": str(row[3] or ""),
-                                        "timestamp": float(row[4] or 0)
-                                        if row[4]
-                                        else 0,
-                                        "importance": 0.5,
-                                        "layer": "unknown",
-                                    }
-                                )
-                        except sqlite3.Error as e:
-                            logger.debug(
-                                f"SQLite FTS query failed for '{kw_safe}': {e}"
-                            )
-                            continue
-                    conn.close()
-                except Exception as e:
-                    logger.warning(f"SQLite fallback failed: {e}")
+                except sqlite3.Error as e:
+                    logger.debug(
+                        "SQLite FTS query failed for '%s': %s", kw_safe, e
+                    )
+                    continue
+            conn.close()
+        except Exception as e:
+            logger.warning("SQLite query failed: %s", e)
 
         # Sort by importance + recency
         memories.sort(key=lambda m: (m["importance"], m["timestamp"]), reverse=True)
@@ -580,7 +295,7 @@ class HiveMind:
         extra: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
-        Persist a sub-agent's result back to LadybugDB as a memory.
+        Persist a sub-agent's result back to SQLite as a memory.
 
         Delegates to the module-level capture_agent_result function.
 
@@ -607,160 +322,6 @@ class HiveMind:
         return _capture(agent_label, text, model, db_path=self.db_path)
 
 
-# ── HiveBus (Redis pub/sub) — optional extra ──────────────────────────────────
-
-
-class HiveBus:
-    """
-    Redis-backed message bus for real-time agent-to-agent communication.
-
-    Requires: redis-py (`pip install redis`)
-    Requires: a running Redis instance (e.g. `docker run -d -p 6379:6379 redis:alpine`)
-
-    Usage:
-        bus = HiveBus("my-agent", role="research", swarm_id="swarm-001")
-        bus.broadcast("Starting research on transformers")
-        bus.send_to_role("review", "Please review this draft: ...")
-        for msg in bus.listen(timeout=60):
-            print(msg)
-    """
-
-    CHANNEL_BROADCAST = "hive"
-
-    def __init__(
-        self,
-        agent_id: str,
-        role: str = "agent",
-        swarm_id: Optional[str] = None,
-        redis_url: str = "redis://localhost:6379",
-    ):
-        self.agent_id = agent_id
-        self.role = role
-        self.swarm_id = swarm_id
-        self.redis_url = redis_url
-        self._r = None
-
-    def _redis(self):
-        if self._r is None:
-            try:
-                import importlib
-
-                redis_module = importlib.import_module("redis")
-                self._r = redis_module.from_url(self.redis_url, decode_responses=True)
-            except ImportError:
-                raise RuntimeError("redis-py not installed. Run: pip install redis")
-        return self._r
-
-    def ping(self) -> bool:
-        try:
-            return self._redis().ping()
-        except (ConnectionError, OSError) as e:
-            logger.debug("Redis ping failed: %s", e)
-            return False
-
-    def _publish(self, channel: str, payload: dict):
-        payload.setdefault("from_agent", self.agent_id)
-        payload.setdefault("from_role", self.role)
-        payload.setdefault("swarm_id", self.swarm_id)
-        payload.setdefault("ts", datetime.utcnow().isoformat())
-        self._redis().publish(channel, json.dumps(payload))
-
-    def broadcast(self, content: str, msg_type: str = "broadcast"):
-        try:
-            self._publish(
-                self.CHANNEL_BROADCAST, {"type": msg_type, "content": content}
-            )
-        except ConnectionError as e:
-            logger.warning(f"Redis broadcast failed: {e}")
-            return False
-
-    def send_to_role(self, role: str, content: str, msg_type: str = "direct"):
-        try:
-            self._publish(
-                f"role:{role}", {"type": msg_type, "content": content, "to_role": role}
-            )
-        except ConnectionError as e:
-            logger.warning(f"Redis send_to_role failed: {e}")
-            return False
-
-    def send_to_agent(self, agent_id: str, content: str, msg_type: str = "direct"):
-        try:
-            self._publish(
-                f"agent:{agent_id}",
-                {"type": msg_type, "content": content, "to_agent": agent_id},
-            )
-        except ConnectionError as e:
-            logger.warning(f"Redis send_to_agent failed: {e}")
-            return False
-
-    def send_result(self, content: str):
-        """Publish a result to the swarm results channel."""
-        if not self.swarm_id:
-            raise ValueError("swarm_id required for send_result")
-        try:
-            self._publish(
-                f"results:{self.swarm_id}", {"type": "result", "content": content}
-            )
-        except ConnectionError as e:
-            logger.warning(f"Redis send_result failed: {e}")
-            return False
-
-    def listen(self, timeout: float = 60.0, channels: Optional[List[str]] = None):
-        """
-        Subscribe and yield incoming messages as dicts.
-        Default channels: hive broadcast + this agent's role + agent-direct.
-        """
-        import time
-
-        try:
-            r = self._redis()
-        except (ConnectionError, Exception) as e:
-            logger.warning(f"Redis connection failed in listen: {e}")
-            return
-
-        subs = channels or [
-            self.CHANNEL_BROADCAST,
-            f"role:{self.role}",
-            f"agent:{self.agent_id}",
-        ]
-        try:
-            ps = r.pubsub()
-            ps.subscribe(*subs)
-        except ConnectionError as e:
-            logger.warning(f"Redis subscribe failed: {e}")
-            return
-
-        deadline = time.time() + timeout
-        try:
-            for message in ps.listen():
-                if time.time() > deadline:
-                    break
-                if message["type"] == "message":
-                    try:
-                        yield json.loads(message["data"])
-                    except json.JSONDecodeError:
-                        yield {"raw": message["data"]}
-        except ConnectionError as e:
-            logger.warning(f"Redis listen interrupted: {e}")
-
-    def active_agents(self) -> List[str]:
-        """Return agent IDs that have recently heartbeated."""
-        try:
-            r = self._redis()
-            keys = r.keys("hive:heartbeat:*")
-            return [k.replace("hive:heartbeat:", "") for k in keys]
-        except Exception as e:
-            logger.warning(f"Redis active_agents failed: {e}")
-            return []
-
-    def heartbeat(self, ttl: int = 60):
-        """Announce this agent is alive (auto-expires after ttl seconds)."""
-        try:
-            self._redis().setex(f"hive:heartbeat:{self.agent_id}", ttl, self.role)
-        except ConnectionError as e:
-            logger.warning(f"Redis heartbeat failed: {e}")
-
-
 # ── Standalone Hive Utilities (Proposal 07: Memory Entanglement) ──────────────
 
 
@@ -780,8 +341,6 @@ def capture_agent_result(
 
     _ = model_used  # intentionally not stored — see docstring
     sqlite_db_path = db_path or get_db_path()
-    if str(sqlite_db_path).endswith(".lbug"):
-        sqlite_db_path = get_db_path()
 
     if not os.path.exists(str(sqlite_db_path)):
         return False
@@ -819,10 +378,8 @@ def get_swarm_status(db_path: Optional[str] = None, hours: int = 24) -> dict:
     import time
 
     sqlite_db_path = db_path or get_db_path()
-    if str(sqlite_db_path).endswith(".lbug"):
-        sqlite_db_path = get_db_path()
 
-    # Validate hours parameter to prevent injection via calculation
+    # Validate hours parameter
     try:
         hours_validated = int(hours)
         if hours_validated < 0 or hours_validated > 8760:  # Max 1 year
@@ -874,7 +431,7 @@ def get_swarm_status(db_path: Optional[str] = None, hours: int = 24) -> dict:
         return {"count": 0, "agent_labels": [], "recent_activity": []}
 
 
-__all__ = ["HiveMind", "HiveBus", "capture_agent_result", "get_swarm_status"]
+__all__ = ["HiveMind", "capture_agent_result", "get_swarm_status"]
 
 
 def _swarm_cli():
@@ -890,7 +447,7 @@ def _swarm_cli():
         metavar=("AGENT", "SUMMARY", "MODEL"),
         help="Capture agent result: agent summary model",
     )
-    parser.add_argument("--db", default=None, help="Path to LadybugDB")
+    parser.add_argument("--db", default=None, help="Path to SQLite DB")
     args = parser.parse_args()
 
     if args.capture:

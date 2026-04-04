@@ -145,9 +145,8 @@ class CaseMemory:
     MIN_CONFIDENCE = 0.5  # Below this, case is not returned
 
     def __init__(self, db_path: Optional[str] = None) -> None:
-        self._db_path = db_path or os.environ.get(
-            "NIMA_DB_PATH", str(Path.home() / ".nima" / "memory" / "nima.db")
-        )
+        from nima_core.config import NIMA_DB_PATH
+        self._db_path = db_path or str(NIMA_DB_PATH)
         self._ensure_schema()
 
     # ------------------------------------------------------------------

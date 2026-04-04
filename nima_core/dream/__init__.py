@@ -80,13 +80,14 @@ NIMA_LLM_BASE_URL    API base URL override (optional)
 NIMA_LLM_MODEL       Model to use for narratives
 """
 
-import os
 import sys
 import json
 import logging
 import argparse
 from typing import Dict, Optional, Union, List
 from pathlib import Path
+
+from nima_core.config import NIMA_BOT_NAME
 
 # Core data models
 from .models import (
@@ -304,7 +305,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("--db",       help="Path to SQLite DB (overrides NIMA_DB_PATH)")
     parser.add_argument("--hours",    type=int, default=DEFAULT_HOURS,
                         help=f"Lookback window in hours (default: {DEFAULT_HOURS})")
-    parser.add_argument("--bot-name", default=os.environ.get("NIMA_BOT_NAME", "bot"))
+    parser.add_argument("--bot-name", default=NIMA_BOT_NAME)
     parser.add_argument("--dry-run",  action="store_true")
     parser.add_argument("--history",  action="store_true", help="Show last 5 run history")
     parser.add_argument("--insights", action="store_true", help="Show recent insights")

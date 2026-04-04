@@ -15,7 +15,6 @@ Designed to run as a daily cron job:
 
 Env vars (all optional, sensible defaults):
   NIMA_HOME           — base NIMA directory (default: ~/.nima)
-  NIMA_DB_BACKEND     — "ladybug" or "sqlite" (default: sqlite)
   DELTA_DECAY_RATE    — per-day exponential decay factor (default: 0.01)
   DELTA_GHOST_THRESH  — strength below which a node is ghosted (default: 0.05)
   DELTA_BATCH_SIZE    — nodes processed per batch (default: 500)
@@ -35,20 +34,20 @@ from typing import Tuple
 # Config
 # ---------------------------------------------------------------------------
 from nima_core.config import (
-    NIMA_HOME,
     NIMA_DB_PATH,
-    NIMA_DB_BACKEND,
-    NIMA_USE_LADYBUG,
-    NIMA_LADYBUG_DB,
+    DELTA_DECAY_RATE,
+    DELTA_GHOST_THRESH,
+    DELTA_BATCH_SIZE,
+    DELTA_DRY_RUN,
 )
 from nima_core.logging_config import get_logger
 
 logger = get_logger("nima.delta_scorer")
 
-DECAY_RATE     = float(os.environ.get("DELTA_DECAY_RATE",    "0.01"))
-GHOST_THRESH   = float(os.environ.get("DELTA_GHOST_THRESH",  "0.05"))
-BATCH_SIZE     = int(os.environ.get("DELTA_BATCH_SIZE",      "500"))
-DRY_RUN        = os.environ.get("DELTA_DRY_RUN", "0").strip() == "1"
+DECAY_RATE     = DELTA_DECAY_RATE
+GHOST_THRESH   = DELTA_GHOST_THRESH
+BATCH_SIZE     = DELTA_BATCH_SIZE
+DRY_RUN        = DELTA_DRY_RUN
 
 NOW_TS         = int(time.time() * 1000)   # milliseconds
 ONE_DAY_MS     = 86_400_000
@@ -166,111 +165,18 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
 
 
 # ---------------------------------------------------------------------------
-# LadybugDB backend
-# ---------------------------------------------------------------------------
-
-def _score_ladybug(db_path: Path) -> Tuple[int, int, int]:
-    """Run delta scoring on LadybugDB. Returns (scored, decayed, ghosted)."""
-    try:
-        import real_ladybug as lb
-    except ImportError:
-        logger.error("real_ladybug not installed — cannot score LadybugDB")
-        sys.exit(1)
-
-    if not db_path.exists():
-        logger.warning("LadybugDB not found: %s", db_path)
-        print("no_signal")
-        sys.exit(0)
-
-    db   = lb.Database(str(db_path))
-    conn = lb.Connection(db)
-    try:
-        conn.execute("INSTALL vector")
-    except Exception:
-        pass
-    try:
-        conn.execute("LOAD VECTOR")
-    except Exception as e:
-        logger.warning("LOAD VECTOR failed: %s — embeddings unavailable", e)
-
-    scored = decayed = ghosted = 0
-    offset = 0
-
-    while True:
-        rows = conn.execute(
-            f"MATCH (n:MemoryNode) WHERE n.is_ghost = false "
-            f"RETURN n.id, n.strength, n.decay_rate, n.last_accessed, n.recall_count, n.fe_score "
-            f"SKIP {offset} LIMIT {BATCH_SIZE}"
-        )
-        batch = []
-        while rows.has_next():
-            row = rows.get_next()
-            if row is None:
-                break
-            batch.append(row)
-
-        if not batch:
-            break
-        offset += len(batch)
-
-        for (nid, strength, decay_rate, last_acc, recall_count, fe_score) in batch:
-            strength   = strength   or 1.0
-            decay_r    = decay_rate or DECAY_RATE
-            last_acc   = last_acc   or NOW_TS
-            recall_n   = recall_count or 0
-            # We don't have recall_successes in LadybugDB schema — estimate from count
-            # Assumption: 40% base success rate, scaled by how often memory is recalled
-            recall_s   = int(recall_n * 0.4)
-            days       = _days_since(last_acc)
-            new_str    = _decayed_strength(strength, days) if days > 0 else strength
-            new_fe     = _bayesian_fe(recall_n, recall_s)
-
-            if new_str < GHOST_THRESH:
-                if not DRY_RUN:
-                    try:
-                        conn.execute(
-                            f"MATCH (n:MemoryNode) WHERE n.id = {nid} "
-                            f"SET n.is_ghost = true, n.strength = 0.0"
-                        )
-                    except Exception as e:
-                        logger.warning("Ghost update failed for id=%s: %s", nid, e)
-                ghosted += 1
-            else:
-                if not DRY_RUN and (abs(new_str - strength) > 0.0001 or True):
-                    try:
-                        conn.execute(
-                            f"MATCH (n:MemoryNode) WHERE n.id = {nid} "
-                            f"SET n.strength = {new_str:.6f}, "
-                            f"n.fe_score = {new_fe:.6f}, "
-                            f"n.last_accessed = {NOW_TS}"
-                        )
-                    except Exception as e:
-                        logger.warning("Score update failed for id=%s: %s", nid, e)
-                if abs(new_str - strength) > 0.0001:
-                    decayed += 1
-                scored += 1
-
-    return scored, decayed, ghosted
-
-
-# ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
 
 def run_score() -> None:
     """Run the delta scoring pass and print a summary."""
-    backend = NIMA_DB_BACKEND
-    logger.info("Delta scorer starting — backend=%s, dry_run=%s", backend, DRY_RUN)
+    logger.info("Delta scorer starting — dry_run=%s", DRY_RUN)
 
     if DRY_RUN:
         logger.info("[DRY RUN] No writes will be performed")
 
-    if backend == "ladybug":
-        db_path = NIMA_LADYBUG_DB
-        scored, decayed, ghosted = _score_ladybug(db_path)
-    else:
-        db_path = NIMA_DB_PATH
-        scored, decayed, ghosted = _score_sqlite(db_path)
+    db_path = NIMA_DB_PATH
+    scored, decayed, ghosted = _score_sqlite(db_path)
 
     if scored == 0 and decayed == 0 and ghosted == 0:
         print("no_signal")
@@ -278,7 +184,7 @@ def run_score() -> None:
 
     # Output structured summary
     verb = "[DRY RUN] " if DRY_RUN else ""
-    print(f"{verb}NIMA Delta Scorer — {backend.upper()} complete")
+    print(f"{verb}NIMA Delta Scorer — SQLITE complete")
     print(f"  Nodes scored:  {scored}")
     print(f"  Strength decayed: {decayed}")
     print(f"  Ghosted (below threshold {GHOST_THRESH}): {ghosted}")
@@ -298,21 +204,15 @@ def main() -> None:
         "--db", default=None,
         help="Path to SQLite DB (overrides NIMA_DB_PATH)"
     )
-    score_p.add_argument(
-        "--ladybug", default=None,
-        help="Path to LadybugDB (overrides NIMA_LADYBUG_DB)"
-    )
 
     args = parser.parse_args()
 
     if args.command == "score":
-        global DRY_RUN, NIMA_DB_PATH, NIMA_LADYBUG_DB  # noqa: PLW0603
+        global DRY_RUN, NIMA_DB_PATH  # noqa: PLW0603
         if args.dry_run:
             DRY_RUN = True
         if args.db:
             NIMA_DB_PATH = Path(args.db)
-        if args.ladybug:
-            NIMA_LADYBUG_DB = Path(args.ladybug)
         run_score()
     else:
         parser.print_help()

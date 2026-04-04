@@ -579,7 +579,50 @@ def get_default_migrations() -> List[Migration]:
             -- Recreate vec virtual table at 768D (drop old 512D table if present)
             DROP TABLE IF EXISTS memories_vec;
             CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
-            USING vec0(embedding float[768]);
+            USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768]);
+        """,
+        )
+    )
+
+    # Migration 8: Unify hebbian_edges schema (source_id/target_id -> node_a/node_b)
+    migrations.append(
+        Migration(
+            version=8,
+            name="unify_hebbian_edges_schema",
+            description=(
+                "Rename hebbian_edges columns from source_id/target_id/co_occurrences "
+                "to node_a/node_b/co_activations to match HebbianGraphUpdater canonical schema"
+            ),
+            sql="""
+            -- SQLite does not support ALTER TABLE RENAME COLUMN before 3.25,
+            -- and does not support changing PRIMARY KEY at all, so we recreate
+            -- the table.  Existing data is migrated across.
+
+            CREATE TABLE IF NOT EXISTS hebbian_edges_new (
+                node_a         INTEGER NOT NULL,
+                node_b         INTEGER NOT NULL,
+                weight         REAL    NOT NULL DEFAULT 0.0,
+                co_activations INTEGER NOT NULL DEFAULT 0,
+                last_updated   TEXT,
+                PRIMARY KEY (node_a, node_b)
+            );
+
+            INSERT OR IGNORE INTO hebbian_edges_new (node_a, node_b, weight, co_activations, last_updated)
+            SELECT
+                CASE WHEN source_id IS NOT NULL THEN source_id ELSE node_a END,
+                CASE WHEN target_id IS NOT NULL THEN target_id ELSE node_b END,
+                COALESCE(weight, 0.0),
+                CASE WHEN co_occurrences IS NOT NULL THEN co_occurrences ELSE COALESCE(co_activations, 0) END,
+                COALESCE(last_updated, '')
+            FROM hebbian_edges;
+
+            DROP TABLE hebbian_edges;
+
+            ALTER TABLE hebbian_edges_new RENAME TO hebbian_edges;
+
+            CREATE INDEX IF NOT EXISTS idx_hebb_a ON hebbian_edges (node_a);
+
+            CREATE INDEX IF NOT EXISTS idx_hebb_b ON hebbian_edges (node_b)
         """,
         )
     )

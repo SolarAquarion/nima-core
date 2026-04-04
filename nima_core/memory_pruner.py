@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Memory Pruner — Generic Version for nima-core
-Episodic distillation → file-based suppression registry → zero SIGSEGV risk.
+Episodic distillation → file-based suppression registry.
 
 Architecture:
 1. Score memories in Python (read-only queries = safe)
@@ -10,7 +10,7 @@ Architecture:
 4. Caller filters suppressed IDs at read time (no DB writes)
 
 Environment Variables:
-- NIMA_DB_PATH: Path to LadybugDB (default: ~/.nima/memory/ladybug.lbug)
+- NIMA_DB_PATH: Path to SQLite DB (default: ~/.nima/memory/nima.db)
 - NIMA_DATA_DIR: Base data directory (default: ~/.nima/memory)
 - NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config (optional, falls back to extractive)
 """
@@ -21,11 +21,10 @@ import sqlite3
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
 
 # ── Configuration via Environment ───────────────────────────────────────────────
 
-from nima_core.config import NIMA_DATA_DIR, NIMA_DB_PATH as _cfg_db_path, get_db_path
+from nima_core.config import NIMA_CAPTURE_CLI, NIMA_DATA_DIR, NIMA_DB_PATH as _cfg_db_path, get_db_path
 
 DATA_DIR = NIMA_DATA_DIR
 DB_PATH = str(_cfg_db_path)
@@ -125,148 +124,55 @@ def list_suppressed(show_expired=False):
 # ── DB Access ──────────────────────────────────────────────────────────────────
 
 
-def get_conn():
-    """
-    Get database connection.
-    Tries real_ladybug first, falls back to ladybug.
-    """
-    # Try real_ladybug first (preferred)
-    try:
-        from real_ladybug import Database, Connection
-
-        db = Database(DB_PATH)
-        conn = Connection(db)
-        try:
-            conn.execute("LOAD VECTOR")
-        except Exception:
-            pass
-        return conn
-    except ImportError:
-        pass
-
-    # Fallback to ladybug
-    try:
-        import importlib
-
-        ladybug_module = importlib.import_module("ladybug")
-        Database = ladybug_module.Database
-        Connection = ladybug_module.Connection
-
-        db = Database(DB_PATH)
-        conn = Connection(db)
-        try:
-            conn.execute("LOAD VECTOR")
-        except Exception:
-            pass
-        return conn
-    except ImportError:
-        pass
-
-    raise ImportError("Neither real_ladybug nor ladybug package available")
-
-
 def get_candidates(min_age_days=7, layers=None, db_path=None):
     """Fetch old input/output memories as candidates for pruning."""
     if layers is None:
         layers = ["input", "output"]
 
+    sqlite_path = db_path or get_db_path()
     try:
-        conn = get_conn()
-    except Exception as e:
-        print(f"Warning: Could not connect to database: {e}")
-        sqlite_path = db_path or get_db_path()
-        try:
-            with sqlite3.connect(str(sqlite_path)) as sqlite_conn:
-                cutoff_ms = (
-                    datetime.now() - timedelta(days=min_age_days)
-                ).timestamp() * 1000
-                suppressed = get_suppressed_ids()
-                layer_placeholders = ",".join("?" * len(layers))
-                rows = sqlite_conn.execute(
-                    """
-                    SELECT id, text, timestamp, layer,
-                           COALESCE(fe_score, 0.5) AS importance,
-                           COALESCE(dismissal_count, 0) AS dismissal_count,
-                           COALESCE(themes, '') AS themes
-                    FROM memory_nodes
-                    WHERE COALESCE(is_ghost, 0) = 0
-                      AND timestamp < ?
-                      AND layer IN ({})
-                    ORDER BY importance ASC
-                    LIMIT 2000
-                    """.format(layer_placeholders),
-                    (cutoff_ms, *layers),
-                ).fetchall()
-
-            candidates = []
-            for row in rows:
-                mid = int(row[0])
-                if mid in suppressed:
-                    continue
-                candidates.append(
-                    {
-                        "id": mid,
-                        "text": str(row[1] or ""),
-                        "timestamp": float(row[2] or 0),
-                        "layer": str(row[3] or ""),
-                        "importance": float(row[4] or 0.5),
-                        "dismissal_count": int(row[5] or 0),
-                        "themes": str(row[6] or ""),
-                    }
-                )
-            return sorted(candidates, key=lambda x: x["timestamp"])
-        except Exception as e:
-            print(f"Warning: SQLite fallback for get_candidates failed: {e}")
-            return []
-
-    cutoff_ms = (datetime.now() - timedelta(days=min_age_days)).timestamp() * 1000
-    suppressed = get_suppressed_ids()
-
-    # Whitelist valid layer names to prevent injection
-    VALID_LAYERS = {"input", "output", "contemplation", "insight", "dream"}
-
-    all_candidates = []
-    for layer in layers:
-        if layer not in VALID_LAYERS:
-            print("  Warning: Skipping invalid layer name: {l}".format(l=layer))
-            continue
-        try:
-            df = cast(
-                Any,
-                conn.execute(
-                    """
-                MATCH (n:MemoryNode)
-                WHERE n.is_ghost = false AND n.layer = "{layer}"
-                RETURN n.id, n.text, n.timestamp, n.dismissal_count, n.layer, n.themes
+        with sqlite3.connect(str(sqlite_path)) as sqlite_conn:
+            cutoff_ms = (
+                datetime.now() - timedelta(days=min_age_days)
+            ).timestamp() * 1000
+            suppressed = get_suppressed_ids()
+            layer_placeholders = ",".join("?" * len(layers))
+            rows = sqlite_conn.execute(
+                """
+                SELECT id, text, timestamp, layer,
+                       COALESCE(fe_score, 0.5) AS importance,
+                       COALESCE(dismissal_count, 0) AS dismissal_count,
+                       COALESCE(themes, '') AS themes
+                FROM memory_nodes
+                WHERE COALESCE(is_ghost, 0) = 0
+                  AND timestamp < ?
+                  AND layer IN ({})
+                ORDER BY importance ASC
                 LIMIT 2000
-            """.format(layer=layer)
-                ),
-            ).get_as_df()
+                """.format(layer_placeholders),
+                (cutoff_ms, *layers),
+            ).fetchall()
 
-            for _, row in df.iterrows():
-                row_any = cast(Any, row)
-                mid = int(row_any["n.id"])
-                if mid in suppressed:
-                    continue
-                ts = float(row_any.get("n.timestamp", 0) or 0)
-                if ts < cutoff_ms:
-                    all_candidates.append(
-                        {
-                            "id": mid,
-                            "text": str(row_any["n.text"] or ""),
-                            "timestamp": ts,
-                            "layer": str(row_any["n.layer"] or ""),
-                            "dismissal_count": int(
-                                row_any.get("n.dismissal_count", 0) or 0
-                            ),
-                            "themes": str(row_any.get("n.themes", "") or ""),
-                        }
-                    )
-        except Exception as e:
-            print(f"Warning: Query failed for layer {layer}: {e}")
-            continue
-
-    return sorted(all_candidates, key=lambda x: x["timestamp"])
+        candidates = []
+        for row in rows:
+            mid = int(row[0])
+            if mid in suppressed:
+                continue
+            candidates.append(
+                {
+                    "id": mid,
+                    "text": str(row[1] or ""),
+                    "timestamp": float(row[2] or 0),
+                    "layer": str(row[3] or ""),
+                    "importance": float(row[4] or 0.5),
+                    "dismissal_count": int(row[5] or 0),
+                    "themes": str(row[6] or ""),
+                }
+            )
+        return sorted(candidates, key=lambda x: x["timestamp"])
+    except Exception as e:
+        print(f"Warning: get_candidates failed: {e}")
+        return []
 
 
 # ── Session Grouping ───────────────────────────────────────────────────────────
@@ -399,7 +305,7 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
         )
 
     # Method 2: generic capture via NIMA_CAPTURE_CLI env var
-    capture_env = os.environ.get("NIMA_CAPTURE_CLI", "")
+    capture_env = NIMA_CAPTURE_CLI
     if capture_env and Path(capture_env).exists():
         capture_methods.append(
             ("env", [capture_env, memory_text, "--importance", "0.75"])
@@ -537,24 +443,6 @@ def run_pruner(
         history.append(summary)
         LOG_PATH.parent.mkdir(exist_ok=True)
         LOG_PATH.write_text(json.dumps(history[-30:], indent=2))
-
-        # Sync ghost marks to LadybugDB
-        try:
-            from nima_core.dream_db_sync import (
-                sync_pruner_to_ladybug,
-                _get_ladybug_conn,
-            )
-
-            lb_conn = _get_ladybug_conn()
-            if lb_conn:
-                ghost_result = sync_pruner_to_ladybug(lb_conn)
-                print(
-                    "  LadybugDB ghost sync: {ghosted} marked".format(
-                        ghosted=ghost_result.get("ghosted", 0)
-                    )
-                )
-        except Exception as e:
-            print("  LadybugDB ghost sync skipped: {err}".format(err=e))
 
     print(
         "\nDone: {distilled} sessions distilled, {suppressed} turns suppressed".format(

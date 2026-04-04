@@ -16,9 +16,9 @@ from typing import Optional, Dict, Any, List
 @dataclass
 class MemoryNode:
     """
-    Represents a memory node in LadybugDB or SQLite.
+    Represents a memory node in SQLite.
 
-    Used in: ladybug_store.py, darwinism.py, precognition.py
+    Used in: unified_store.py, darwinism.py, precognition.py
     """
 
     id: int

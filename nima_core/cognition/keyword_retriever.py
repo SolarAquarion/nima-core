@@ -4,8 +4,8 @@ Keyword Retriever
 =================
 BM25 full-text search via SQLite FTS5 for NIMA 2.0 RRF retrieval.
 
-Queries the OpenClaw memory SQLite (chunks_fts table) and returns
-a ranked list of chunk indices suitable for RRF fusion.
+Queries the NIMA unified SQLite (memory_fts table) and returns
+a ranked list of memory IDs suitable for RRF fusion.
 
 Usage:
     from nima_core.cognition.keyword_retriever import KeywordRetriever
@@ -22,12 +22,12 @@ import logging
 from pathlib import Path
 from typing import List, Optional
 
-from nima_core.config import NIMA_HOME
+from nima_core.config import NIMA_DB_PATH
 
 logger = logging.getLogger(__name__)
 
-# Default FTS5 database — OpenClaw memory index
-_DEFAULT_FTS_DB = Path.home() / ".openclaw" / "memory" / "main.sqlite"
+# Default FTS5 database — NIMA unified SQLite (memory_fts table)
+_DEFAULT_FTS_DB = NIMA_DB_PATH
 
 
 class KeywordRetriever:
@@ -37,15 +37,15 @@ class KeywordRetriever:
     Returns an ordered list of memory IDs (lowest BM25 rank = best match first),
     suitable for RRF fusion alongside vector and graph results.
 
-    The underlying FTS5 table is `chunks_fts` in the OpenClaw memory SQLite.
-    Each row has a `rowid` that maps to the logical memory index.
+    The underlying FTS5 table is `memory_fts` in the NIMA unified SQLite.
+    Each row has a `rowid` that maps to the memory_nodes.id column.
     """
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
         """
         Args:
             db_path: Path to the SQLite FTS5 database.
-                     Defaults to ~/.openclaw/memory/main.sqlite.
+                     Defaults to NIMA_DB_PATH.
         """
         self._db_path = Path(db_path) if db_path else _DEFAULT_FTS_DB
         self._available = self._db_path.exists()
@@ -85,9 +85,9 @@ class KeywordRetriever:
             # BM25 rank is negative — ORDER BY rank (ascending) = best first.
             cursor.execute(
                 """
-                SELECT rowid, bm25(chunks_fts) AS rank
-                FROM   chunks_fts
-                WHERE  chunks_fts MATCH ?
+                SELECT rowid, bm25(memory_fts) AS rank
+                FROM   memory_fts
+                WHERE  memory_fts MATCH ?
                 ORDER  BY rank
                 LIMIT  ?
                 """,
@@ -136,9 +136,9 @@ class KeywordRetriever:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT rowid, bm25(chunks_fts) AS rank
-                FROM   chunks_fts
-                WHERE  chunks_fts MATCH ?
+                SELECT rowid, bm25(memory_fts) AS rank
+                FROM   memory_fts
+                WHERE  memory_fts MATCH ?
                 ORDER  BY rank
                 LIMIT  ?
                 """,

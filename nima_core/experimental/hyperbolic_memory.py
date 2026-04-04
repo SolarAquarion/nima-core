@@ -34,7 +34,8 @@ except ImportError:
     F = None  # type: ignore
     HAS_TORCH = False
 
-WORKSPACE_DIR = Path(os.environ.get("LILU_WORKSPACE", str(Path.home() / ".openclaw" / "workspace")))
+from nima_core.config import OPENCLAW_WORKSPACE
+WORKSPACE_DIR = OPENCLAW_WORKSPACE
 NIMA_CORE_DIR = WORKSPACE_DIR / "nima-core"
 NIMA_MEMORY_DIR = NIMA_CORE_DIR / "storage" / "data"
 

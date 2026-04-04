@@ -18,6 +18,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
+from nima_core.config import NER_ENABLED
 from nima_core.cognition.ner_extractor import NERExtractor
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.llm_adapter import NIMALLMAdapter
@@ -152,7 +153,7 @@ class MemoryGraph:
         self._init_db()
         self._run_migrations()
         self._ner_enrichment_worker: Optional[NEREnrichmentWorker] = None
-        if os.environ.get("NER_ENABLED") == "1":
+        if NER_ENABLED:
             self._ner_enrichment_worker = NEREnrichmentWorker(self, enabled=True)
 
     def _connect(self) -> sqlite3.Connection:
@@ -508,21 +509,22 @@ class MemoryGraph:
     def build_from_memories(self, memories: List[Dict[str, Any]]) -> Dict[str, int]:
         stats = {
             "memories_processed": 0,
+            "memories_skipped": 0,
             "entities_created": 0,
             "edges_created": 0,
         }
 
         with self._connect() as conn:
-            conn.executescript(
-                """
-                DELETE FROM memory_entities;
-                DELETE FROM edges;
-                DELETE FROM entities;
-                DELETE FROM ner_extraction_log;
-                """
-            )
+            # Incremental: find already-processed memory indices via ner_extraction_log
+            existing_rows = conn.execute(
+                "SELECT DISTINCT memory_idx FROM ner_extraction_log"
+            ).fetchall()
+            already_processed: Set[int] = {int(row[0]) for row in existing_rows}
 
             for idx, mem in enumerate(memories):
+                if idx in already_processed:
+                    stats["memories_skipped"] += 1
+                    continue
                 content = (
                     mem.get("what", "")
                     or mem.get("raw_text", "")

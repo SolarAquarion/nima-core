@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Quick Recall — Uses lazy_recall (FAISS + embeddings) for full semantic search.
+Quick Recall — Uses unified_recall (RRF: vector + keyword + graph + hebbian).
 
 Usage:
     python3 quick_recall.py "what did David say about autonomy"
@@ -8,9 +8,8 @@ Usage:
     python3 quick_recall.py "Melissa" --compact
 
 Uses:
-    - Pre-computed embedding index (15K vectors)
-    - FAISS for O(log N) search
-    - Full graph.sqlite (18K memories)
+    - RRFRetriever with all 4 signals via unified_recall
+    - NIMA unified SQLite (memory_nodes + memory_fts)
 """
 
 import sys
@@ -20,7 +19,7 @@ import time
 # NOTE: This sys.path manipulation is intentional for the OpenClaw hook runtime.
 # quick_recall.py is invoked as a standalone script by OpenClaw's hook runner
 # (not as part of an installed package), so the nima-recall-live directory must
-# be on sys.path for sibling imports (e.g. ladybug_recall) to resolve.
+# be on sys.path for sibling imports (e.g. unified_recall) to resolve.
 # To eliminate this, install nima-core in editable mode (`pip install -e .`)
 # in the active virtual environment, then remove this block.
 sys.path.insert(
@@ -32,28 +31,26 @@ sys.path.insert(
 
 
 def quick_recall(query: str, top_k: int = 3, compact: bool = False):
-    """Run lazy_recall with full embedding search."""
+    """Run unified_recall with RRF multi-signal search."""
     start = time.time()
 
     try:
-        from ladybug_recall import lazy_recall
+        from unified_recall import unified_recall as _recall
 
-        result = lazy_recall(query, top_k=top_k)
+        memories = _recall(query, top_k=top_k)
         elapsed = time.time() - start
 
-        memories = result if isinstance(result, list) else []
-
         if not memories:
-            print(f"🧠 NIMA: No relevant memories ({elapsed:.1f}s)")
+            print(f"NIMA: No relevant memories ({elapsed:.1f}s)")
             return
 
-        print(f"🧠 NIMA ({elapsed:.1f}s):")
+        print(f"NIMA ({elapsed:.1f}s):")
 
         if compact:
             for mem in memories[:top_k]:
                 content = mem.get("text", mem.get("summary", ""))
                 text = content[:200] + "..." if len(content) > 200 else content
-                print(f"  ⭐ {text}")
+                print(f"  * {text}")
         else:
             print(f"\n**Query:** {query}")
             print(f"**Results:** {len(memories)} found\n")
@@ -63,7 +60,7 @@ def quick_recall(query: str, top_k: int = 3, compact: bool = False):
                 print(f"{i}. {text}\n")
 
     except Exception as e:
-        print(f"🧠 NIMA Error: {e}")
+        print(f"NIMA Error: {e}")
 
 
 if __name__ == "__main__":

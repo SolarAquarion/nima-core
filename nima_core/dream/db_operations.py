@@ -15,13 +15,14 @@ Author: Lilu / nima-core
 
 from __future__ import annotations
 
-import os
 import json
 import sqlite3
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
+
+from nima_core.config import NIMA_DREAM_MAX_MEMORIES
 
 __all__ = [
     "ensure_tables",
@@ -35,7 +36,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 # ── Constants ─────────────────────────────────────────────────────────────────
-MAX_MEMORIES = int(os.environ.get("NIMA_DREAM_MAX_MEMORIES", 500))
+MAX_MEMORIES = NIMA_DREAM_MAX_MEMORIES
 MIN_IMPORTANCE = 0.2
 
 
@@ -92,6 +93,12 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
         narrative           TEXT,
         bot_name            TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS dream_vectors (
+        session_id TEXT PRIMARY KEY,
+        vector BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+    );
     """)
     conn.commit()
 
@@ -103,7 +110,7 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     Load memories from the memories table within the specified time window.
 
     Handles both ISO string timestamps (traditional) and integer milliseconds
-    (LadybugDB-style) timestamps.
+    timestamps.
 
     Args:
         conn: Database connection
@@ -132,7 +139,7 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     except sqlite3.OperationalError:
         pass
     
-    # Try integer milliseconds format (LadybugDB schema)
+    # Try integer milliseconds format
     try:
         rows = conn.execute("""
             SELECT id, text, summary, who, timestamp, importance,
@@ -174,7 +181,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     Load memories from episodes table (graph.sqlite compatibility).
 
     Alternative table format for systems using raw SQLite episodes storage.
-    Also handles memory_turns table (LadybugDB-style schema).
+    Also handles memory_turns table.
 
     Args:
         conn: Database connection
@@ -200,7 +207,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     except sqlite3.OperationalError:
         pass
     
-    # Try memory_turns table (LadybugDB format with integer milliseconds)
+    # Try memory_turns table (integer milliseconds format)
     try:
         rows = conn.execute("""
             SELECT id, turn_id, input_node_id, contemplation_node_id, output_node_id,
@@ -211,7 +218,7 @@ def load_sqlite_turns(conn: sqlite3.Connection, hours: int) -> List[Dict]:
             LIMIT ?
         """, (since_ms, MAX_MEMORIES)).fetchall()
         if rows:
-            return _normalize_ladybug_turns(conn, rows)
+            return _normalize_memory_turns(conn, rows)
     except sqlite3.OperationalError:
         pass
     
@@ -248,8 +255,8 @@ def _normalize_turns(rows) -> List[Dict]:
     return result
 
 
-def _normalize_ladybug_turns(conn: sqlite3.Connection, rows) -> List[Dict]:
-    """Normalize LadybugDB-style memory_turns by fetching associated nodes."""
+def _normalize_memory_turns(conn: sqlite3.Connection, rows) -> List[Dict]:
+    """Normalize memory_turns rows by fetching associated nodes."""
     result = []
     for r in rows:
         # Get the contemplation/output node text

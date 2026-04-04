@@ -192,15 +192,12 @@ class DynamicAffectSystem:
         # Thread safety
         self._lock = threading.RLock()
         
-        # Support NIMA_HOME env var
+        # Support NIMA_HOME from config
         if data_dir:
             self.data_dir = Path(data_dir)
         else:
-            nima_home = os.environ.get("NIMA_HOME")
-            if nima_home:
-                self.data_dir = Path(nima_home) / "affect"
-            else:
-                self.data_dir = Path.home() / ".nima" / "affect"
+            from nima_core.config import NIMA_HOME
+            self.data_dir = NIMA_HOME / "affect"
         
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.state_file = self.data_dir / f"affect_state_{self.identity_name}.json"
