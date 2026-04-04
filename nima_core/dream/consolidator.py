@@ -441,6 +441,17 @@ class DreamConsolidator:
                         memory_idx,
                         exc,
                     )
+                    try:
+                        graph._log_ner_extraction(
+                            memory_idx,
+                            text,
+                            {"entities": [], "relations": []},
+                            latency_ms=int((time.perf_counter() - started) * 1000),
+                            status="error",
+                            error=str(exc),
+                        )
+                    except Exception:
+                        pass
 
             if verbose and stats["requested"]:
                 logger.info(

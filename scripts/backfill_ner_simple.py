@@ -240,129 +240,6 @@ class SimpleEntityExtractor:
             "on",
             "as",
             "alias",
-            "group",
-            "by",
-            "having",
-            "limit",
-            "offset",
-            "union",
-            "all",
-            "distinct",
-            "and",
-            "or",
-            "null",
-            "default",
-            "values",
-            "set",
-            "alter",
-            "add",
-            "column",
-            "constraint",
-            "unique",
-            "check",
-            "like",
-            "in",
-            "between",
-            "is",
-            "desc",
-            "asc",
-        }
-        _SQL_KEYWORDS = {
-            "select",
-            "from",
-            "where",
-            "join",
-            "left",
-            "right",
-            "inner",
-            "outer",
-            "cross",
-            "insert",
-            "update",
-            "delete",
-            "create",
-            "drop",
-            "table",
-            "index",
-            "view",
-            "trigger",
-            "procedure",
-            "function",
-            "database",
-            "if",
-            "not",
-            "exists",
-            "primary",
-            "key",
-            "foreign",
-            "references",
-            "on",
-            "as",
-            "alias",
-            "order",
-            "group",
-            "by",
-            "having",
-            "limit",
-            "offset",
-            "union",
-            "all",
-            "distinct",
-            "and",
-            "or",
-            "null",
-            "default",
-            "values",
-            "set",
-            "alter",
-            "add",
-            "column",
-            "constraint",
-            "unique",
-            "check",
-            "like",
-            "in",
-            "between",
-            "is",
-            "desc",
-            "asc",
-            "active",
-            "status",
-            "theme",
-            "key",
-        }
-        _SQL_KEYWORDS = {
-            "select",
-            "from",
-            "where",
-            "join",
-            "left",
-            "right",
-            "inner",
-            "outer",
-            "cross",
-            "insert",
-            "update",
-            "delete",
-            "create",
-            "drop",
-            "table",
-            "index",
-            "view",
-            "trigger",
-            "procedure",
-            "function",
-            "database",
-            "if",
-            "not",
-            "exists",
-            "primary",
-            "key",
-            "foreign",
-            "references",
-            "on",
-            "as",
-            "alias",
             "order",
             "group",
             "by",
@@ -458,26 +335,39 @@ class SimpleEntityExtractor:
         return entities
 
 
-def get_unenriched_nodes(
-    conn: sqlite3.Connection,
-    limit: int = 100,
-    offset: int = 0,
-) -> List[Tuple[int, str, int]]:
-    """Fetch memory nodes that haven't been enriched yet."""
+def get_all_unenriched_ids(conn: sqlite3.Connection) -> List[int]:
+    """Fetch all unenriched memory node IDs upfront as a stable worklist."""
     rows = conn.execute(
         """
-        SELECT mn.id, mn.text, mn.timestamp
+        SELECT mn.id
         FROM memory_nodes mn
         WHERE mn.id NOT IN (
-            SELECT DISTINCT me.memory_id FROM memory_entities me
+            SELECT DISTINCT me.memory_idx FROM memory_entities me
         )
         AND mn.text IS NOT NULL
         AND mn.text != ''
         AND length(mn.text) > 10
         ORDER BY mn.timestamp DESC
-        LIMIT ? OFFSET ?
+        """
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def get_nodes_by_ids(
+    conn: sqlite3.Connection,
+    node_ids: List[int],
+) -> List[Tuple[int, str, int]]:
+    """Fetch memory nodes by a list of IDs."""
+    if not node_ids:
+        return []
+    placeholders = ",".join("?" for _ in node_ids)
+    rows = conn.execute(
+        f"""
+        SELECT mn.id, mn.text, mn.timestamp
+        FROM memory_nodes mn
+        WHERE mn.id IN ({placeholders})
         """,
-        (limit, offset),
+        node_ids,
     ).fetchall()
     return rows
 
@@ -537,8 +427,8 @@ def store_entities(
                 )
 
                 conn.execute(
-                    """INSERT OR IGNORE INTO memory_entities 
-                       (memory_id, entity_id, role, enriched_at)
+                    """INSERT OR IGNORE INTO memory_entities
+                       (memory_idx, entity_id, role, enriched_at)
                        VALUES (?, ?, ?, ?)""",
                     (memory_id, entity_id, entity_type.lower(), now),
                 )
@@ -568,14 +458,9 @@ def backfill(
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
 
-    # Count unenriched
-    total_unenriched = conn.execute(
-        """
-        SELECT COUNT(*) FROM memory_nodes mn
-        WHERE mn.id NOT IN (SELECT DISTINCT me.memory_id FROM memory_entities me)
-        AND length(COALESCE(mn.text, '')) > 10
-        """
-    ).fetchone()[0]
+    # Materialize stable worklist upfront to avoid offset pagination bug
+    all_ids = get_all_unenriched_ids(conn)
+    total_unenriched = len(all_ids)
 
     print(f"📊 Database: {db_path}")
     print(f"📈 Unenriched nodes: {total_unenriched}")
@@ -591,7 +476,10 @@ def backfill(
     start_time = time.time()
 
     while processed < total_unenriched:
-        batch = get_unenriched_nodes(conn, limit=batch_size, offset=processed)
+        batch_ids = all_ids[processed : processed + batch_size]
+        if not batch_ids:
+            break
+        batch = get_nodes_by_ids(conn, batch_ids)
         if not batch:
             break
 
@@ -630,9 +518,6 @@ def backfill(
     final_mem_entities = conn.execute(
         "SELECT COUNT(*) FROM memory_entities"
     ).fetchone()[0]
-    final_entity_versions = conn.execute(
-        "SELECT COUNT(*) FROM entity_versions"
-    ).fetchone()[0]
 
     conn.close()
 
@@ -642,7 +527,6 @@ def backfill(
     print(f"   Nodes processed: {processed}/{total_unenriched}")
     print(f"   Entities created: {final_entities}")
     print(f"   Memory-Entity links: {final_mem_entities}")
-    print(f"   Entity versions: {final_entity_versions}")
     print(f"   Elapsed time: {elapsed:.1f}s ({elapsed / max(1, processed):.2f}s/node)")
     print(f"{'=' * 60}")
 

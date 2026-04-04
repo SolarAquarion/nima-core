@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
-from nima_core.config import NER_ENABLED
+from nima_core.config import NER_ENABLED, NIMA_MEMORY_GRAPH_PATH
 from nima_core.cognition.ner_extractor import NERExtractor
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.llm_adapter import NIMALLMAdapter
@@ -28,8 +28,7 @@ try:
 except ImportError:  # pragma: no cover
     from .migration_manager import run_all_migrations
 
-DB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-DB_PATH = os.path.join(DB_DIR, "memory_graph.db")
+DB_PATH = str(NIMA_MEMORY_GRAPH_PATH)
 logger = logging.getLogger("nima.memory_graph")
 
 KNOWN_PEOPLE = {
@@ -293,8 +292,8 @@ class MemoryGraph:
 
         now = timestamp or _now_iso()
         row = conn.execute(
-            "SELECT id FROM entities WHERE name = ? ORDER BY id LIMIT 1",
-            (name_lower,),
+            "SELECT id FROM entities WHERE name = ? AND type = ? ORDER BY id LIMIT 1",
+            (name_lower, entity_type),
         ).fetchone()
         if row:
             conn.execute(
@@ -410,6 +409,8 @@ class MemoryGraph:
         text: str,
         result: Dict[str, Any],
         latency_ms: int = 0,
+        status: str = "success",
+        error: Optional[str] = None,
     ) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -417,9 +418,9 @@ class MemoryGraph:
                 INSERT INTO ner_extraction_log
                 (
                     memory_idx, text_hash, entities_found, relations_found, model_used,
-                    latency_ms, timestamp, attempted_at, status, entities_added, relations_added
+                    latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     memory_idx,
@@ -430,7 +431,8 @@ class MemoryGraph:
                     latency_ms,
                     _now_iso(),
                     _now_iso(),
-                    "success",
+                    status,
+                    error,
                     len(result.get("entities", [])),
                     len(result.get("relations", [])),
                 ),
@@ -517,7 +519,7 @@ class MemoryGraph:
         with self._connect() as conn:
             # Incremental: find already-processed memory indices via ner_extraction_log
             existing_rows = conn.execute(
-                "SELECT DISTINCT memory_idx FROM ner_extraction_log"
+                "SELECT DISTINCT memory_idx FROM ner_extraction_log WHERE status = 'success'"
             ).fetchall()
             already_processed: Set[int] = {int(row[0]) for row in existing_rows}
 

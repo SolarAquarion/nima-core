@@ -69,12 +69,11 @@ LUCID_STATE = MEMORY_DIR / "lucid_moments_state.json"
 
 
 def _get_sqlite_conn():
-    """Get SQLite connection or None."""
-    if SQLITE_DB.exists():
-        conn = sqlite3.connect(str(SQLITE_DB))
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
-    return None
+    """Get SQLite connection, creating parent dirs and DB file if needed."""
+    SQLITE_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(SQLITE_DB))
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
 
 
 # ==============================================================================

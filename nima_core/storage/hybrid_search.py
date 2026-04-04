@@ -172,7 +172,8 @@ class HybridSearcher:
             cursor.execute("""
                 SELECT
                     rowid,
-                    bm25(memory_fts) as rank
+                    bm25(memory_fts) as rank,
+                    text
                 FROM memory_fts
                 WHERE memory_fts MATCH ?
                 ORDER BY rank
@@ -181,7 +182,7 @@ class HybridSearcher:
 
             results = []
             for row in cursor.fetchall():
-                rowid, rank = row
+                rowid, rank, text = row
 
                 # BM25 rank is negative (lower = better), normalize to 0-1
                 # Typical range is -10 to -1
@@ -191,6 +192,9 @@ class HybridSearcher:
                     'source': 'sqlite_fts5',
                     'score': float(score),
                     'memory_id': int(rowid),
+                    'content': text or '',
+                    'file': '',
+                    'lines': [],
                 })
             
             return results

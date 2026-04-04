@@ -28,7 +28,7 @@ import logging
 import argparse
 import sqlite3
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Config
@@ -186,14 +186,15 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
 # CLI entry point
 # ---------------------------------------------------------------------------
 
-def run_score() -> None:
+def run_score(db_path: Optional[Path] = None) -> None:
     """Run the delta scoring pass and print a summary."""
     logger.info("Delta scorer starting — dry_run=%s", DRY_RUN)
 
     if DRY_RUN:
         logger.info("[DRY RUN] No writes will be performed")
 
-    db_path = NIMA_DB_PATH
+    if db_path is None:
+        db_path = NIMA_DB_PATH
     scored, decayed, ghosted = _score_sqlite(db_path)
 
     if scored == 0 and decayed == 0 and ghosted == 0:
@@ -226,12 +227,11 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "score":
-        global DRY_RUN, NIMA_DB_PATH  # noqa: PLW0603
+        global DRY_RUN  # noqa: PLW0603
         if args.dry_run:
             DRY_RUN = True
-        if args.db:
-            NIMA_DB_PATH = Path(args.db)
-        run_score()
+        db_path = Path(args.db) if args.db else None
+        run_score(db_path=db_path)
     else:
         parser.print_help()
         sys.exit(1)

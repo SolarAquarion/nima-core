@@ -5,8 +5,7 @@ NIMA NER Backfill Script
 Extracts named entities and relations from all memory_nodes and populates:
   - entities table
   - memory_entities junction table
-  - entity_versions table
-  - knowledge_relations table
+  - edges table (knowledge relations)
 
 Uses KnowledgeMiner (LLM-based NER) to extract entities guided by ontology.
 
@@ -23,7 +22,6 @@ Options:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sqlite3
 import sys
@@ -132,25 +130,38 @@ def get_ontology(conn: sqlite3.Connection) -> Dict[str, Any]:
     }
 
 
-def get_unenriched_nodes(
-    conn: sqlite3.Connection,
-    limit: int = 1000,
-    offset: int = 0,
-) -> List[Tuple[int, str, int]]:
-    """Fetch memory nodes that haven't been NER-enriched yet."""
+def get_all_unenriched_ids(conn: sqlite3.Connection) -> List[int]:
+    """Fetch all unenriched memory node IDs upfront as a stable worklist."""
     rows = conn.execute(
         """
-        SELECT mn.id, mn.text, mn.timestamp
+        SELECT mn.id
         FROM memory_nodes mn
         WHERE mn.id NOT IN (
-            SELECT DISTINCT me.memory_id FROM memory_entities me
+            SELECT DISTINCT me.memory_idx FROM memory_entities me
         )
         AND mn.text IS NOT NULL
         AND mn.text != ''
         ORDER BY mn.timestamp DESC
-        LIMIT ? OFFSET ?
+        """
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def get_nodes_by_ids(
+    conn: sqlite3.Connection,
+    node_ids: List[int],
+) -> List[Tuple[int, str, int]]:
+    """Fetch memory nodes by a list of IDs."""
+    if not node_ids:
+        return []
+    placeholders = ",".join("?" for _ in node_ids)
+    rows = conn.execute(
+        f"""
+        SELECT mn.id, mn.text, mn.timestamp
+        FROM memory_nodes mn
+        WHERE mn.id IN ({placeholders})
         """,
-        (limit, offset),
+        node_ids,
     ).fetchall()
     return rows
 
@@ -168,7 +179,7 @@ def extract_entity_id(conn: sqlite3.Connection, name: str, entity_type: str) -> 
     # Create new
     now = datetime.utcnow().isoformat()
     cur = conn.execute(
-        """INSERT INTO entities (name, type, created_at, updated_at, mention_count, extraction_method)
+        """INSERT INTO entities (name, type, first_seen, last_seen, mention_count, extraction_method)
            VALUES (?, ?, ?, ?, 0, 'knowledge_miner')""",
         (name, entity_type, now, now),
     )
@@ -195,9 +206,9 @@ def extract_relation_id(
     
     # Create new
     cur = conn.execute(
-        """INSERT INTO edges (source_id, target_id, relationship, ner_source, timestamp, fact)
-           VALUES (?, ?, ?, 1, ?, ?)""",
-        (source_id, target_id, relation_type, now, fact),
+        """INSERT INTO edges (source_id, target_id, relationship, ner_source, fact)
+           VALUES (?, ?, ?, 1, ?)""",
+        (source_id, target_id, relation_type, fact),
     )
     return cur.lastrowid
 
@@ -227,28 +238,15 @@ def store_entities_and_relations(
         try:
             entity_id = extract_entity_id(conn, name, entity_type)
             entity_map[name] = entity_id
-            
+
             # Link to memory
+            now = datetime.utcnow().isoformat()
             conn.execute(
-                """INSERT OR IGNORE INTO memory_entities (memory_id, entity_id, extraction_confidence, role, extracted_at)
-                   VALUES (?, ?, 1.0, 'extracted', ?)""",
-                (memory_id, entity_id, timestamp),
+                """INSERT OR IGNORE INTO memory_entities (memory_idx, entity_id, role, enriched_at)
+                   VALUES (?, ?, 'extracted', ?)""",
+                (memory_id, entity_id, now),
             )
-            
-            # Create/increment entity version
-            version_row = conn.execute(
-                "SELECT MAX(version_number) FROM entity_versions WHERE entity_id = ?",
-                (entity_id,),
-            ).fetchone()
-            next_version = (version_row[0] or 0) + 1
-            
-            attrs = json.dumps(entity.get("attributes", {}))
-            conn.execute(
-                """INSERT INTO entity_versions (entity_id, version_number, attributes, valid_from)
-                   VALUES (?, ?, ?, ?)""",
-                (entity_id, next_version, attrs, timestamp),
-            )
-            
+
             entities_stored += 1
         except Exception as e:
             print(f"    ⚠️  Error storing entity '{name}': {e}")
@@ -293,13 +291,13 @@ def backfill(
     """
     if not os.path.exists(db_path):
         print(f"❌ Database not found: {db_path}", file=sys.stderr)
-        return 0
+        return -1
 
     try:
         miner = KnowledgeMiner()
     except Exception as e:
         print(f"❌ Failed to initialize KnowledgeMiner: {e}", file=sys.stderr)
-        return 0
+        return -2
 
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
@@ -308,27 +306,26 @@ def backfill(
     print(f"📊 Database: {db_path}")
     print(f"🧠 Ontology: {len(ontology.get('entity_types', []))} entity types, {len(ontology.get('relation_types', []))} relation types")
     
-    # Count unenriched
-    total_unenriched = conn.execute(
-        """
-        SELECT COUNT(*) FROM memory_nodes mn
-        WHERE mn.id NOT IN (SELECT DISTINCT me.memory_id FROM memory_entities me)
-        """
-    ).fetchone()[0]
-    
+    # Materialize stable worklist upfront to avoid offset pagination bug
+    all_ids = get_all_unenriched_ids(conn)
+    total_unenriched = len(all_ids)
+
     print(f"📈 Unenriched nodes: {total_unenriched}")
-    
+
     if dry_run:
         conn.close()
         print(f"🏃 Dry run: would process {total_unenriched} nodes")
         return total_unenriched
-    
+
     processed = 0
     batch_num = 0
     start_time = time.time()
-    
+
     while processed < total_unenriched:
-        batch = get_unenriched_nodes(conn, limit=batch_size, offset=processed)
+        batch_ids = all_ids[processed : processed + batch_size]
+        if not batch_ids:
+            break
+        batch = get_nodes_by_ids(conn, batch_ids)
         if not batch:
             break
         
@@ -379,18 +376,16 @@ def backfill(
     # Final stats
     final_entities = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
     final_mem_entities = conn.execute("SELECT COUNT(*) FROM memory_entities").fetchone()[0]
-    final_entity_versions = conn.execute("SELECT COUNT(*) FROM entity_versions").fetchone()[0]
     final_edges = conn.execute("SELECT COUNT(*) FROM edges WHERE ner_source = 1").fetchone()[0]
-    
+
     conn.close()
-    
+
     elapsed = time.time() - start_time
     print(f"\n{'='*60}")
     print(f"✅ NER Backfill Complete")
     print(f"   Nodes processed: {processed}/{total_unenriched}")
     print(f"   Entities created: {final_entities}")
     print(f"   Memory-Entity links: {final_mem_entities}")
-    print(f"   Entity versions: {final_entity_versions}")
     print(f"   Relations created: {final_edges}")
     print(f"   Elapsed time: {elapsed:.1f}s ({elapsed/max(1, processed):.2f}s/node)")
     print(f"{'='*60}")
@@ -435,7 +430,11 @@ def main() -> int:
             dry_run=args.dry_run,
             verbose=args.verbose,
         )
-        return 0 if processed >= 0 else 1
+        if processed == -1:
+            return 1  # DB not found
+        if processed == -2:
+            return 2  # init failure
+        return 0
     except Exception as e:
         print(f"❌ Error: {e}", file=sys.stderr)
         import traceback

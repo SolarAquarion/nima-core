@@ -400,8 +400,8 @@ class SOMNIConsolidator:
             ).fetchall()
             if rows:
                 stats["mean_uncertainty_before"] = sum(r[0] for r in rows) / len(rows)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("consolidation run logging failed: %s", e)
 
         # Re-score consolidated memories
         post_scores = self.scorer.score_all(limit=len(consolidated_ids) + 100)

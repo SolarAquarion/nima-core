@@ -9,6 +9,8 @@ from typing import Any
 import logging
 import sqlite3 as _stdlib_sqlite3
 
+logger = logging.getLogger(__name__)
+
 try:
     import sqlean
     import sqlean.extensions as _sqlean_ext
@@ -407,6 +409,12 @@ def query_dream_vectors(
     for session_id, blob, created_at in rows:
         n = len(blob) // 4
         vec = list(struct.unpack(f"{n}f", blob))
+        if len(vec) != len(query_vec):
+            logger.debug(
+                "Skipping dream vector %s: dimension mismatch (%d vs %d)",
+                session_id, len(vec), len(query_vec),
+            )
+            continue
         dot = sum(a * b for a, b in zip(query_vec, vec))
         norm_v = sum(x * x for x in vec) ** 0.5
         sim = dot / (q_dot * norm_v) if norm_v > 0 else 0.0
@@ -426,7 +434,7 @@ def unified_retrieve(
     limit: int = 7,
 ) -> list[dict]:
     """Reciprocal Rank Fusion retrieval: vector + FTS combined."""
-    if query_vec is not None:
+    if query_vec is not None and _HAS_SQLITE_VEC:
         vec_bytes = struct.pack(f"{len(query_vec)}f", *query_vec)
         vec_rows = conn.execute(
             """

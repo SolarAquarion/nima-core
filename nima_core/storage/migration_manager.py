@@ -26,8 +26,8 @@ import sqlite3
 import hashlib
 from pathlib import Path
 from datetime import datetime
-from typing import List, Dict
-from dataclasses import dataclass
+from typing import Any, Callable, List, Dict, Optional
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -39,6 +39,7 @@ class Migration:
     description: str
     sql: str
     checksum: str = ""
+    callback: Optional[Callable[[Any], None]] = field(default=None, repr=False)
 
     def __post_init__(self):
         if not self.checksum:
@@ -207,6 +208,9 @@ class MigrationManager:
 
             try:
                 with self._get_connection() as conn:
+                    if migration.callback is not None:
+                        migration.callback(conn)
+
                     for stmt in migration.sql.split(";"):
                         stmt = stmt.strip()
                         if stmt:
@@ -585,6 +589,50 @@ def get_default_migrations() -> List[Migration]:
     )
 
     # Migration 8: Unify hebbian_edges schema (source_id/target_id -> node_a/node_b)
+    def _migrate_hebbian_edges(conn: sqlite3.Connection) -> None:
+        """Copy data from old hebbian_edges into hebbian_edges_new.
+
+        Runs before the main SQL statements.  Creates the destination
+        table, attempts to migrate data, then leaves the main SQL to
+        DROP the old table and RENAME the new one.
+        """
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS hebbian_edges_new (
+                node_a         INTEGER NOT NULL,
+                node_b         INTEGER NOT NULL,
+                weight         REAL    NOT NULL DEFAULT 0.0,
+                co_activations INTEGER NOT NULL DEFAULT 0,
+                last_updated   TEXT,
+                PRIMARY KEY (node_a, node_b)
+            )
+        """)
+
+        cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(hebbian_edges)").fetchall()
+        }
+        if not cols or ("node_a" in cols and "node_b" in cols):
+            # Already migrated or table missing – nothing to copy
+            return
+        try:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO hebbian_edges_new
+                    (node_a, node_b, weight, co_activations, last_updated)
+                SELECT
+                    CASE WHEN source_id IS NOT NULL THEN source_id ELSE node_a END,
+                    CASE WHEN target_id IS NOT NULL THEN target_id ELSE node_b END,
+                    COALESCE(weight, 0.0),
+                    CASE WHEN co_occurrences IS NOT NULL THEN co_occurrences
+                         ELSE COALESCE(co_activations, 0) END,
+                    COALESCE(last_updated, '')
+                FROM hebbian_edges
+                """
+            )
+        except Exception:
+            # Old table has incompatible schema – leave new table empty
+            pass
+
     migrations.append(
         Migration(
             version=8,
@@ -594,29 +642,11 @@ def get_default_migrations() -> List[Migration]:
                 "to node_a/node_b/co_activations to match HebbianGraphUpdater canonical schema"
             ),
             sql="""
-            -- SQLite does not support ALTER TABLE RENAME COLUMN before 3.25,
-            -- and does not support changing PRIMARY KEY at all, so we recreate
-            -- the table.  Existing data is migrated across.
+            -- The callback creates hebbian_edges_new and migrates data
+            -- from the old table (if it exists with the legacy schema).
+            -- Here we just swap the tables and add indexes.
 
-            CREATE TABLE IF NOT EXISTS hebbian_edges_new (
-                node_a         INTEGER NOT NULL,
-                node_b         INTEGER NOT NULL,
-                weight         REAL    NOT NULL DEFAULT 0.0,
-                co_activations INTEGER NOT NULL DEFAULT 0,
-                last_updated   TEXT,
-                PRIMARY KEY (node_a, node_b)
-            );
-
-            INSERT OR IGNORE INTO hebbian_edges_new (node_a, node_b, weight, co_activations, last_updated)
-            SELECT
-                CASE WHEN source_id IS NOT NULL THEN source_id ELSE node_a END,
-                CASE WHEN target_id IS NOT NULL THEN target_id ELSE node_b END,
-                COALESCE(weight, 0.0),
-                CASE WHEN co_occurrences IS NOT NULL THEN co_occurrences ELSE COALESCE(co_activations, 0) END,
-                COALESCE(last_updated, '')
-            FROM hebbian_edges;
-
-            DROP TABLE hebbian_edges;
+            DROP TABLE IF EXISTS hebbian_edges;
 
             ALTER TABLE hebbian_edges_new RENAME TO hebbian_edges;
 
@@ -624,6 +654,7 @@ def get_default_migrations() -> List[Migration]:
 
             CREATE INDEX IF NOT EXISTS idx_hebb_b ON hebbian_edges (node_b)
         """,
+            callback=_migrate_hebbian_edges,
         )
     )
 
