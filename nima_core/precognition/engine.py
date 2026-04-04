@@ -76,7 +76,7 @@ class NimaPrecognition:
         min_pattern_count: int = 2,
         min_pattern_frequency: int = 3,
         min_pattern_confidence: float = 0.35,
-        min_prediction_confidence: float = 0.6,
+        min_prediction_confidence: float = 0.4,
         min_predictions_to_store: int = 1,
     ):
         # Paths

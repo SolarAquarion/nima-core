@@ -70,6 +70,17 @@ def _openai_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
     }
 
 
+def _find_text_block(content: list) -> str:
+    """Extract text from Anthropic content array, skipping thinking blocks."""
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            return block.get("text", "")
+    # Fallback: first block's text key
+    if content and isinstance(content[0], dict):
+        return content[0].get("text", "")
+    return ""
+
+
 def _anthropic_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
     base = base_url.rstrip("/")
     endpoint = (base + "/messages") if base.endswith("/v1") else (base + "/v1/messages")
@@ -80,7 +91,7 @@ def _anthropic_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
         "key": key,
         "headers": {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": APPLICATION_JSON},
         "endpoint": endpoint,
-        "response_path": ["content", 0, "text"],
+        "response_path": ["content"],
     }
 
 
@@ -134,6 +145,9 @@ def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, 
         if isinstance(out, list):
             out = out[0]
         out = out[key]
+    # Handle Anthropic content arrays (may contain thinking blocks)
+    if isinstance(out, list):
+        out = _find_text_block(out)
     return out.strip() if isinstance(out, str) else out
 
 
@@ -160,8 +174,11 @@ def llm_complete(prompt: str, model: Optional[str] = None, max_tokens: int = 200
             value = result
             for key in config["response_path"]:
                 value = value[key]
+            # Handle Anthropic content arrays (may contain thinking blocks)
+            if isinstance(value, list):
+                value = _find_text_block(value)
             text = value.strip() if isinstance(value, str) else str(value)
-            return text if text and len(text) > 5 else None
+            return text if text else None
     except urllib.error.HTTPError as e:
         logger.warning("LLM HTTP %d from %s (%s) — %s", e.code, config["provider"], config["endpoint"], e.read().decode()[:200] if hasattr(e, "read") else str(e))
         return None

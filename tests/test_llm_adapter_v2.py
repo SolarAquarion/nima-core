@@ -230,7 +230,8 @@ class TestLLMClientExtraction:
             assert result.entities[0].name == "Alice"
 
     def test_empty_response(self):
-        with patch("nima_core.llm_adapter.llm_complete", return_value=None):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=None), \
+             patch("nima_core.llm_adapter.llm_complete_with_fallback", return_value=None):
             client = LLMClient()
             result = client.extract_entities("Some text")
 
@@ -258,7 +259,8 @@ class TestLLMClientExtraction:
             assert result.has_data or result.is_failure
 
     def test_circuit_breaker_opens(self):
-        with patch("nima_core.llm_adapter.llm_complete", return_value=None):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=None), \
+             patch("nima_core.llm_adapter.llm_complete_with_fallback", return_value=None):
             client = LLMClient()
             client.circuit.config.failure_threshold = 2
 
@@ -297,7 +299,8 @@ class TestLLMClientChatJson:
             assert isinstance(result["entities"], list)
 
     def test_chat_json_failure_raises(self):
-        with patch("nima_core.llm_adapter.llm_complete", return_value=None):
+        with patch("nima_core.llm_adapter.llm_complete", return_value=None), \
+             patch("nima_core.llm_adapter.llm_complete_with_fallback", return_value=None):
             client = LLMClient()
             messages = [{"role": "user", "content": "Test"}]
 

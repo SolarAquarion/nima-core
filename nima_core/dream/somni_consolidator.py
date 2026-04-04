@@ -86,12 +86,14 @@ class SOMNIConsolidator:
         scores = self.scorer.score_all()
         if not scores:
             logger.info("SOMNI: No memories to score, falling back to base.")
+            self.base._somni_fallback = True
             return self.base.run(hours=hours, verbose=verbose)
 
         # Select top percentile by uncertainty
         selected_ids = self.scorer.select_for_consolidation(scores)
         if not selected_ids:
             logger.info("SOMNI: No memories selected for consolidation.")
+            self.base._somni_fallback = True
             return self.base.run(hours=hours, verbose=verbose)
 
         # Persist scores
@@ -104,6 +106,7 @@ class SOMNIConsolidator:
             uncertain_memories = self._load_memories_by_ids(conn, selected_ids)
             if not uncertain_memories:
                 logger.info("SOMNI: Could not load selected memories.")
+                self.base._somni_fallback = True
                 return self.base.run(hours=hours, verbose=verbose)
 
             if verbose:

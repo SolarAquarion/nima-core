@@ -7,7 +7,7 @@ Extracts named entities and relations from all memory_nodes and populates:
   - memory_entities junction table
   - edges table (knowledge relations)
 
-Uses KnowledgeMiner (LLM-based NER) to extract entities guided by ontology.
+Uses NERExtractor (LLM-based NER) to extract entities guided by NIMA ontology v1.0.
 
 Usage:
     python3 scripts/backfill_ner.py [--db PATH] [--batch-size N] [--dry-run] [--verbose]
@@ -36,8 +36,8 @@ _REPO_ROOT = os.path.abspath(os.path.join(_SCRIPTS_DIR, ".."))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from nima_core.cognition.knowledge_miner import KnowledgeMiner  # noqa: E402
-from nima_core.storage.unified_db import get_unified_conn  # noqa: E402
+from nima_core.cognition.ner_extractor import NERExtractor  # noqa: E402
+from nima_core.cognition.ontology import NIMA_ONTOLOGY  # noqa: E402
 
 DEFAULT_DB = os.path.expanduser(
     os.environ.get(
@@ -101,33 +101,8 @@ def get_ontology(conn: sqlite3.Connection) -> Dict[str, Any]:
     except Exception:
         pass
     
-    # Default comprehensive ontology
-    return {
-        "entity_types": [
-            "PERSON",
-            "ORGANIZATION",
-            "LOCATION",
-            "PROJECT",
-            "TECHNOLOGY",
-            "CONCEPT",
-            "DATE",
-            "PRODUCT",
-            "DOCUMENT",
-            "SYSTEM",
-        ],
-        "relation_types": [
-            "works_at",
-            "manages",
-            "created",
-            "owns",
-            "uses",
-            "implements",
-            "references",
-            "related_to",
-            "part_of",
-            "depends_on",
-        ],
-    }
+    # Use canonical NIMA ontology v1.0
+    return NIMA_ONTOLOGY
 
 
 def get_all_unenriched_ids(conn: sqlite3.Connection) -> List[int]:
@@ -180,7 +155,7 @@ def extract_entity_id(conn: sqlite3.Connection, name: str, entity_type: str) -> 
     now = datetime.utcnow().isoformat()
     cur = conn.execute(
         """INSERT INTO entities (name, type, first_seen, last_seen, mention_count, extraction_method)
-           VALUES (?, ?, ?, ?, 0, 'knowledge_miner')""",
+           VALUES (?, ?, ?, ?, 0, 'ner')""",
         (name, entity_type, now, now),
     )
     return cur.lastrowid
@@ -294,9 +269,9 @@ def backfill(
         return -1
 
     try:
-        miner = KnowledgeMiner()
+        extractor = NERExtractor()
     except Exception as e:
-        print(f"❌ Failed to initialize KnowledgeMiner: {e}", file=sys.stderr)
+        print(f"❌ Failed to initialize NERExtractor: {e}", file=sys.stderr)
         return -2
 
     conn = sqlite3.connect(db_path, timeout=30.0)
@@ -341,12 +316,10 @@ def backfill(
                 # Truncate text for LLM
                 text_chunk = text[:MAX_TEXT_CHARS]
                 
-                # Extract
-                result = miner.extract(
+                # Extract (NERExtractor.extract takes text + ontology only)
+                result = extractor.extract(
                     text=text_chunk,
                     ontology=ontology,
-                    source=f"memory_node_{node_id}",
-                    timestamp=datetime.fromtimestamp(timestamp / 1000).isoformat(),
                 )
                 
                 # Store

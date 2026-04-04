@@ -11,6 +11,8 @@ from importlib import import_module
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
+from nima_core.cognition.ner_prompts import SYSTEM_PROMPT, USER_PROMPT
+
 logger = logging.getLogger("mirofish.ner_extractor")
 
 __all__ = [
@@ -49,34 +51,6 @@ class NERExtractionResult:
     entities: list[NEREntity] = field(default_factory=list)
     relations: list[NERRelation] = field(default_factory=list)
 
-# System prompt template for NER/RE extraction
-_SYSTEM_PROMPT = """You are a Named Entity Recognition and Relation Extraction system.
-Given a text and an ontology (entity types + relation types), extract all entities and relations.
-
-ONTOLOGY:
-{ontology_description}
-
-RULES:
-1. Only extract entity types and relation types defined in the ontology.
-2. Normalize entity names: strip whitespace, use canonical form (e.g., "Jack Ma" not "ma jack").
-3. Each entity must have: name, type (from ontology), and optional attributes.
-4. Each relation must have: source entity name, target entity name, type (from ontology), and a fact sentence describing the relationship.
-5. If no entities or relations are found, return empty lists.
-6. Be precise — only extract what is explicitly stated or strongly implied in the text.
-
-Return ONLY valid JSON in this exact format:
-{{
-  "entities": [
-    {{"name": "...", "type": "...", "attributes": {{"key": "value"}}}}
-  ],
-  "relations": [
-    {{"source": "...", "target": "...", "type": "...", "fact": "..."}}
-  ]
-}}"""
-
-_USER_PROMPT = """Extract entities and relations from the following text:
-
-{text}"""
 
 
 class NERExtractor:
@@ -108,8 +82,8 @@ class NERExtractor:
             return {"entities": [], "relations": []}
 
         ontology_desc = self._format_ontology(ontology)
-        system_msg = _SYSTEM_PROMPT.format(ontology_description=ontology_desc)
-        user_msg = _USER_PROMPT.format(text=text.strip())
+        system_msg = SYSTEM_PROMPT.format(ontology_description=ontology_desc)
+        user_msg = USER_PROMPT.format(text=text.strip())
 
         messages = [
             {"role": "system", "content": system_msg},

@@ -284,8 +284,10 @@ def test_dream_consolidator_backfills_pending_ner_memories():
         }
 
         with mock.patch(
-            "nima_core.cognition.knowledge_miner.KnowledgeMiner.extract",
+            "nima_core.cognition.ner_extractor.NERExtractor.extract",
             return_value=mocked_result,
+        ), mock.patch(
+            "nima_core.config.SOMNI_ENABLED", False,
         ):
             consolidator = DreamConsolidator(
                 db_path=dream_db_path,
