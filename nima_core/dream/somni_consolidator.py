@@ -86,6 +86,8 @@ class SOMNIConsolidator:
         scores = self.scorer.score_all()
         if not scores:
             logger.info("SOMNI: No memories to score, falling back to base.")
+            # Signal DreamConsolidator.run() to skip SOMNI re-entry for this call.
+            # Reset happens in consolidator.py's finally clause after run() returns.
             self.base._somni_fallback = True
             return self.base.run(hours=hours, verbose=verbose)
 

@@ -77,32 +77,34 @@ def resolve_db_path(explicit_path: Optional[str] = None) -> str:
 
 def get_ontology(conn: sqlite3.Connection) -> Dict[str, Any]:
     """
-    Extract ontology from existing entities and relations in the graph.
-    If empty, return a sensible default ontology.
+    Return canonical NIMA ontology, optionally merged with DB-discovered types.
+    Always uses NIMA_ONTOLOGY as the base to ensure new canonical types are discovered.
     """
+    ontology = {
+        "entity_types": list(NIMA_ONTOLOGY.get("entity_types", [])),
+        "relation_types": list(NIMA_ONTOLOGY.get("relation_types", [])),
+    }
     try:
-        # Try to get entity types from existing entities
-        entity_types = conn.execute(
-            "SELECT DISTINCT type FROM entities WHERE type IS NOT NULL LIMIT 20"
-        ).fetchall()
-        entity_types = [t[0] for t in entity_types]
-        
-        # Try to get relation types from edges
-        relation_types = conn.execute(
-            "SELECT DISTINCT relationship FROM edges WHERE relationship IS NOT NULL LIMIT 20"
-        ).fetchall()
-        relation_types = [r[0] for r in relation_types]
-        
-        if entity_types and relation_types:
-            return {
-                "entity_types": entity_types,
-                "relation_types": relation_types,
-            }
+        db_entity_types = [
+            t[0] for t in conn.execute(
+                "SELECT DISTINCT type FROM entities WHERE type IS NOT NULL LIMIT 20"
+            ).fetchall()
+        ]
+        db_relation_types = [
+            r[0] for r in conn.execute(
+                "SELECT DISTINCT relationship FROM edges WHERE relationship IS NOT NULL LIMIT 20"
+            ).fetchall()
+        ]
+        # Merge DB types into canonical set (union, preserving order)
+        for et in db_entity_types:
+            if et not in ontology["entity_types"]:
+                ontology["entity_types"].append(et)
+        for rt in db_relation_types:
+            if rt not in ontology["relation_types"]:
+                ontology["relation_types"].append(rt)
     except Exception:
         pass
-    
-    # Use canonical NIMA ontology v1.0
-    return NIMA_ONTOLOGY
+    return ontology
 
 
 def get_all_unenriched_ids(conn: sqlite3.Connection) -> List[int]:

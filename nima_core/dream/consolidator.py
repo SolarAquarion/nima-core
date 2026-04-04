@@ -356,7 +356,13 @@ class DreamConsolidator:
     def _build_memory_text_lookup(self, memories: list) -> Dict[int, str]:
         lookup: Dict[int, str] = {}
 
-        for index, memory in enumerate(memories):
+        for memory in memories:
+            memory_id = memory.get("id")
+            if isinstance(memory_id, str) and memory_id.isdigit():
+                memory_id = int(memory_id)
+            if not isinstance(memory_id, int):
+                continue
+
             text = str(
                 memory.get("text")
                 or memory.get("summary")
@@ -365,16 +371,8 @@ class DreamConsolidator:
                 or memory.get("context")
                 or ""
             ).strip()
-            if not text:
-                continue
-
-            lookup.setdefault(index, text)
-
-            memory_id = memory.get("id")
-            if isinstance(memory_id, int):
-                lookup.setdefault(memory_id, text)
-            elif isinstance(memory_id, str) and memory_id.isdigit():
-                lookup.setdefault(int(memory_id), text)
+            if text:
+                lookup[memory_id] = text
 
         return lookup
 
@@ -613,6 +611,9 @@ class DreamConsolidator:
                     "SOMNI consolidation failed, falling back to linear: %s", e
                 )
                 # Fall through to existing pipeline
+            finally:
+                # Reset so future runs can re-attempt SOMNI
+                self._somni_fallback = False
 
         if not self.db_path.exists():
             summary = f"Database not found: {self.db_path}"

@@ -204,7 +204,7 @@ def _create_schema(conn: Any) -> None:
             memory_type TEXT,
             relationships TEXT,   -- JSON cache of extracted relationships
             entities TEXT,        -- JSON cache of extracted entities
-            uncertainty REAL,               -- SOMNI: uncertainty score (0.0–1.0)
+            uncertainty REAL,               -- SOMNI: uncertainty score (0.0-1.0)
             consolidation_epoch INTEGER DEFAULT 0,  -- SOMNI: consolidation pass count
             last_consolidated INTEGER,       -- SOMNI: epoch ms of last consolidation
             neighbor_mean_sim REAL           -- SOMNI: mean similarity to neighbors

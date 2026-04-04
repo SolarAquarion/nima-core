@@ -23,15 +23,15 @@ if cmd == "mine":
     print(json.dumps(result, indent=2))
 elif cmd == "status":
     readiness = pc.assess_readiness()
-    # Use the storage component's DB path for direct queries
-    conn = sqlite3.connect(str(pc.precog_db_path))
-    conn.row_factory = sqlite3.Row
     try:
-        total = conn.execute("SELECT COUNT(*) FROM precognitions").fetchone()[0]
-        active = conn.execute(
-            "SELECT COUNT(*) FROM precognitions WHERE status IN ('active','pending')"
-        ).fetchone()[0]
-    except Exception:
+        with sqlite3.connect(str(pc.precog_db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            total = conn.execute("SELECT COUNT(*) FROM precognitions").fetchone()[0]
+            active = conn.execute(
+                "SELECT COUNT(*) FROM precognitions WHERE status IN ('active','pending')"
+            ).fetchone()[0]
+    except sqlite3.Error as e:
+        logging.getLogger(__name__).debug("Precognitions query failed: %s", e)
         total = active = 0
     print(
         f"Precognitions: {total} total, {active} active/pending | "
@@ -39,14 +39,15 @@ elif cmd == "status":
         f"recent memories: {readiness.get('memory_count', 0)}"
     )
     try:
-        rows = conn.execute(
-            "SELECT what, confidence, status FROM precognitions ORDER BY rowid DESC LIMIT 5"
-        ).fetchall()
-        for r in rows:
-            print(f"  [{r[2]}] {r[0][:70]} ({r[1]:.0%})")
-    except Exception:
+        with sqlite3.connect(str(pc.precog_db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT what, confidence, status FROM precognitions ORDER BY rowid DESC LIMIT 5"
+            ).fetchall()
+            for r in rows:
+                print(f"  [{r[2]}] {r[0][:70]} ({r[1]:.0%})")
+    except sqlite3.Error:
         pass
-    conn.close()
 elif cmd == "cleanup":
     n = pc.cleanup_expired()
     print(f"Expired {n} precognitions.")

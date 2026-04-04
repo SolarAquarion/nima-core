@@ -545,13 +545,14 @@ def test_ground_truth_corpus_has_20_cases():
     )
 
 
+@pytest.mark.slow
 def test_entity_extraction_precision_recall(ner_extractor):
     """
     Run the full 20-case corpus and assert >= 90% precision, >= 80% recall.
 
     Uses the real LLM adapter (NIMALLMAdapter). This test is slow (~2-5 min)
     and makes real API calls. It is skipped in fast CI runs; run explicitly with:
-        pytest tests/test_ner_validation.py -v -m "not fast"
+        pytest tests/test_ner_validation.py -v -m slow
     """
     results: List[EvaluationResult] = []
 
@@ -669,7 +670,7 @@ def test_memory_graph_apply_ner_normalizes_entity_names(memory_graph):
             if etype in ("Person", "Organization", "Location") and name != name.lower():
                 violations.append(f"{etype} entity '{name}' is not lowercased")
 
-    assert not violations, f"Entity name casing violations found:\n" + "\n".join(
+    assert not violations, "Entity name casing violations found:\n" + "\n".join(
         violations
     )
 
@@ -789,6 +790,11 @@ def test_unified_db_ner_extraction_log_schema(temp_dbs: tuple[str, str]):
             "error",
             "entities_added",
             "relations_added",
+            "confidence_avg",
+            "person_count",
+            "org_count",
+            "location_count",
+            "source_type",
         }
         missing = required_cols - cols
         assert not missing, f"Missing ner_extraction_log columns: {missing}"
