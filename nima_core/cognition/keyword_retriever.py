@@ -7,8 +7,6 @@ BM25 full-text search via SQLite FTS5 for NIMA 2.0 RRF retrieval.
 Queries the NIMA unified SQLite (memory_fts table) and returns
 a ranked list of memory IDs suitable for RRF fusion.
 
-NIMA 2.0: Uses unified nima.db with native FTS5 (memory_fts table)
-
 Usage:
     from nima_core.cognition.keyword_retriever import KeywordRetriever
 
@@ -28,7 +26,7 @@ from nima_core.config import NIMA_DB_PATH
 
 logger = logging.getLogger(__name__)
 
-# NIMA 2.0: Unified database with FTS5 extension
+# Default FTS5 database — NIMA unified SQLite (memory_fts table)
 _DEFAULT_FTS_DB = NIMA_DB_PATH
 
 
@@ -39,15 +37,15 @@ class KeywordRetriever:
     Returns an ordered list of memory IDs (lowest BM25 rank = best match first),
     suitable for RRF fusion alongside vector and graph results.
 
-    NIMA 2.0: Uses memory_fts table in unified nima.db (FTS5 extension).
-    Each row has a `rowid` that maps to memory_nodes.id via external content.
+    The underlying FTS5 table is `memory_fts` in the NIMA unified SQLite.
+    Each row has a `rowid` that maps to the memory_nodes.id column.
     """
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
         """
         Args:
             db_path: Path to the SQLite FTS5 database.
-                     Defaults to ~/.openclaw/memory/main.sqlite.
+                     Defaults to NIMA_DB_PATH.
         """
         self._db_path = Path(db_path) if db_path else _DEFAULT_FTS_DB
         self._available = self._db_path.exists()

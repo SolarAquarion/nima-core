@@ -5,7 +5,7 @@
 <h1 align="center">NIMA Core</h1>
 
 <p align="center">
-  <strong>Noosphere Integrated Memory Architecture</strong><br/>
+  <strong>Neural Integrated Memory Architecture</strong><br/>
   Persistent memory, emotional intelligence, and semantic recall for AI agents.
 </p>
 
@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.2.0-blue" alt="Version" />
-  <img src="https://img.shields.io/badge/python-3.8%2B-green" alt="Python" />
+  <img src="https://img.shields.io/badge/version-4.0.0-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/python-3.9%2B-green" alt="Python" />
   <img src="https://img.shields.io/badge/node-18%2B-green" alt="Node" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
 </p>
@@ -51,24 +51,13 @@ git clone https://github.com/lilubot/nima-core.git && cd nima-core
 
 ---
 
-## 🆕 What's New in NIMA 3.2.0 (The Unified Era)
+## 🆕 What's New in v4.0.0
 
-NIMA 3.2.0 represents a complete architectural unification. Everything now flows through a single `nima.db` with native extensions, Knowledge Graph extraction, multi-gateway federation, and MCP server support.
-
-### Core Architecture
-- **Unified Database** — Single `~/.nima/memory/nima.db` with `sqlite-vec` + GraphQLite + sqlean
-- **Knowledge Graph** — Automatic entity/relation extraction from conversations
-- **Workspace Awareness** — Every memory knows *where* it happened ("where is it?" solved)
-
-### Scale & Integration
-- **Federation Layer** — Query memories across multiple NIMA gateways
-- **MCP Server** — External tools (OpenCode, Claude Desktop) access NIMA via Model Context Protocol
-- **Hybrid Retrieval** — Vector + FTS5 + Hebbian + Knowledge Graph in one query
-
-### What's Gone
-- ❌ Split storage and Ladybug-era dual-backend ops
-- ❌ Complex sync jobs between backends
-- ❌ Per-tool memory configs (now shared gateway memory)
+- **SOMNI-NIMA** — Dream consolidation with Hebbian learning, vector-space clustering, and synthetic memory generation
+- **Unified SQLite Backend** — Single database with sqlean + sqlite_vec extensions; LadybugDB removed
+- **NER Enrichment** — Named entity recognition pipeline with audit gates for memory annotation
+- **Dream Vectors** — Embedding-based dream clustering for cross-memory pattern discovery
+- **Schema v4 Migration** — New tables: `dream_vectors`, `somni_consolidation_runs`, `dream_memories`, `hebbian_edges`, `ner_annotations`
 
 [Full changelog →](./CHANGELOG.md)
 
@@ -76,17 +65,15 @@ NIMA 3.2.0 represents a complete architectural unification. Everything now flows
 
 ## 🧠 What Makes NIMA Different
 
-Three **memory processors** run invisibly on every message:
+Three hooks run invisibly on every message:
 
-| Processor | Does |
-|-----------|------|
-| **Capture** (`nima-memory`) | Records conversation → filters noise → stores semantically |
-| **Recall** (`nima-recall-live`) | Searches relevant memories → injects as context before LLM responds |
-| **Affect** (`nima-affect`) | Reads emotional tone → updates your bot's real-time affect state |
+| Hook | Does |
+|------|------|
+| **nima-memory** | Captures conversation → filters noise → stores semantically |
+| **nima-recall-live** | Searches relevant memories → injects as context before LLM responds |
+| **nima-affect** | Reads emotional tone → updates your bot's real-time affect state |
 
 That third one? **Nobody else does that.**
-
-Under the hood, all processors now write/read from a unified SQLite database (`nima.db`) with `sqlite-vec` and GraphQLite extensions enabled.
 
 ---
 
@@ -127,13 +114,19 @@ affect = DynamicAffectSystem(identity_name="my_bot", baseline="guardian")
 
 ---
 
-## 🚀 Unified DB Benefits (NIMA 2.0)
+## 🚀 Performance That Doesn't Slow You Down
 
-- **One file, one truth** — everything lives in `~/.nima/memory/nima.db`
-- **Faster operational reliability** — no cross-backend sync jobs or migration drift
-- **Native hybrid retrieval** — FTS + vector search (`sqlite-vec`) from the same DB
-- **Graph-ready memory** — GraphQLite graph ops available when installed
-- **Simpler ops** — fewer moving parts, cleaner backups, easier recovery
+Unified SQLite backend with optional extensions for production workloads:
+
+| Metric | SQLite (base) | SQLite + sqlite_vec |
+|--------|--------------|---------------------|
+| Text search (FTS5) | **9ms** | **9ms** |
+| Vector search | brute-force ~50ms | **native HNSW ~18ms** |
+| Full recall cycle | ~50ms | **~25ms** |
+| Recall context overhead | ~30 tokens | ~30 tokens |
+| Memory footprint (10K) | ~60 MB | ~65 MB |
+
+Single file. Zero config. WAL mode for concurrent access.
 
 ---
 
@@ -167,90 +160,6 @@ Set it and forget it with a nightly cron. Your bot wakes up leaner and sharper e
 
 ---
 
-## 🔗 Knowledge Graph — Structured Memory Extraction
-
-NIMA doesn't just store raw text. It extracts **entities** and **relationships** from every conversation:
-
-```python
-# From: "David fixed the AtlasDB crash in nima-core"
-# Extracts:
-#   Entity: David (Person)
-#   Entity: AtlasDB (Database)
-#   Entity: nima-core (Project)
-#   Relation: David → fixed → AtlasDB crash
-#   Relation: fix → located_in → nima-core
-```
-
-This enables queries like:
-- "What projects has David worked on?"
-- "Show me all bug fixes in AtlasDB"
-- "Where did I fix that crash last week?"
-
-**Tables:** `entities`, `memory_entities`, `knowledge_relations`, `memory_kernels`
-
----
-
-## 🌐 Federation — Multi-Gateway Memory
-
-Multiple NIMA instances can share memories across a network:
-
-```python
-from nima_core.federation import FederationClient
-
-client = FederationClient()
-
-# Query local gateway
-local = client.query_local("my project")
-
-# Query all gateways
-federated = client.query_federated("David's work")
-
-# Hybrid: local first, widen if needed
-hybrid = client.query_hybrid("AtlasDB bug", local_results=3)
-```
-
-**Use case:** Parent agent on Nova's gateway queries Lilu's memories when local context is insufficient.
-
-[Gateway registry example →](./config/gateway_registry.example.json)
-
----
-
-## 🔌 MCP Server — Tool Integration
-
-External tools (OpenCode, Claude Desktop, etc.) access NIMA via **Model Context Protocol**:
-
-```bash
-# Start MCP server
-python -m nima_core.mcp_server
-```
-
-**MCP Resources:**
-- `memory://query` — Query memories
-- `memory://entity/{name}` — Entity lookup
-- `profile://{user_id}` — User profile
-
-**MCP Tools:**
-- `query_memories` — Search with natural language
-- `store_memory` — Persist conversation
-- `get_profile` — Retrieve user profile
-
-**MCP Prompts:**
-- `context_injection` — Inject relevant memories into LLM context
-
-[Claude Desktop config](https://modelcontextprotocol.io/quickstart/user):
-```json
-{
-  "mcpServers": {
-    "nima-memory": {
-      "command": "python",
-      "args": ["-m", "nima_core.mcp_server"]
-    }
-  }
-}
-```
-
----
-
 ## 🔒 Privacy-First by Design
 
 Everything lives on your machine. There are no NIMA servers. No analytics. No phoning home.
@@ -277,69 +186,50 @@ export NIMA_EMBEDDER=voyage && export VOYAGE_API_KEY=your-voyage-api-key
 export NIMA_EMBEDDER=openai && export OPENAI_API_KEY=your-openai-api-key
 ```
 
-Unified plugin slot config in `openclaw.json` (NIMA 3.2.0+):
+Full hook config in `openclaw.json`:
 
 ```json
 {
   "plugins": {
-    "slots": {
-      "memory": "nima-openclaw-plugin"
-    },
+    "allow": ["nima-memory", "nima-recall-live", "nima-affect"],
     "entries": {
-      "nima-openclaw-plugin": {
-        "enabled": true,
-        "identity_name": "my_bot",
-        "baseline": "guardian",
-        "affectEnabled": true,
-        "retrieveMethod": "hebbian_rrf",
-        "maxResults": 7,
-        "skipHeartbeats": true,
-        "skipSubagents": true
-      }
+      "nima-recall-live": { "max_results": 7, "token_budget": 3000 },
+      "nima-affect": { "identity_name": "my_bot", "baseline": "guardian" },
+      "nima-memory": { "skip_heartbeats": true, "skip_subagents": true }
     }
   }
 }
 ```
-
-**Legacy hook format** (pre-3.2.0):
-- `nima-memory`, `nima-recall-live`, `nima-affect` — now unified into single slot plugin
 
 ---
 
 ## 🔄 Upgrading
 
 ```bash
-# v3.1.x → v3.2.x (unified era - recommended fresh install)
-git pull origin main && pip install -e ".[vector]"
-./scripts/migrate_to_unified_db.py  # Migrate old databases
-openclaw gateway restart
-
-# Pre-3.x → 3.2.x: Major architecture change - see MIGRATION_GUIDE.md
+# v3.x → v4.0.0 (runs schema migration automatically)
+git pull origin main && pip install -e . && python scripts/init_db.py --verbose && openclaw gateway restart
 ```
 
-[Migration guide →](./MIGRATION_GUIDE.md) | [Federated Model →](./docs/INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md)
+See [CHANGELOG.md](./CHANGELOG.md) for migration details.
 
 ---
 
-## 📚 Documentation
+## 📚 Docs
 
 | Guide | What's in it |
 |-------|-------------|
-| [QUICKSTART.md](./QUICKSTART.md) | Quick start guide |
-| [INSTALL.md](./INSTALL.md) | Detailed installation with cron setup |
-| [SKILL.md](./SKILL.md) | OpenClaw skill documentation |
+| [SETUP_GUIDE.md](./SETUP_GUIDE.md) | Step-by-step installation |
+| [QUICK_REFERENCE.md](./QUICK_REFERENCE.md) | Command cheat sheet |
 | [docs/AFFECTIVE_CORE_PROFILES_GUIDE.md](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md) | Full personality archetypes guide |
-| [docs/INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md](./docs/INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md) | Multi-gateway federation architecture |
-| [docs/NIMA_2_SPEC.md](./docs/NIMA_2_SPEC.md) | Complete NIMA 2.0 specification |
-| [docs/EMBEDDING_STANDARD.md](./docs/EMBEDDING_STANDARD.md) | 768D embedding standard |
+| [INSTALL.md](./INSTALL.md) | Database setup and schema reference |
+| [docs/EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) | All embedding options |
 | [CHANGELOG.md](./CHANGELOG.md) | What's new |
-| [MIGRATION_READINESS.md](./MIGRATION_READINESS.md) | Migration status |
 
 ---
 
 ## 🤝 Contributing
 
-PRs welcome. Python 3.8+, conventional commits, no walrus operators.
+PRs welcome. Python 3.9+, conventional commits.
 
 ```bash
 git clone https://github.com/lilubot/nima-core.git

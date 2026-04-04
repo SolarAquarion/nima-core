@@ -3,7 +3,8 @@ NIMA Lucid Memory Moments — Proposal #8
 ========================================
 Surface memories unbidden — like consciousness does.
 
-v2.0: Uses unified SQLite (nima.db) instead of legacy split stores.
+v2.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
+LadybugDB Cypher. Compatible with both pre- and post-migration deployments.
 
 Usage:
     from nima_core.lucid_moments import LucidMoments
@@ -29,78 +30,41 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from nima_core.config import NIMA_DB_PATH
+from nima_core.config import NIMA_BOT_NAME, NIMA_DB_PATH, NIMA_HOME, OPENCLAW_SESSION_KEY
 from nima_core.llm_config import resolve_llm_config
-from nima_core.storage.unified_db import get_memory_with_entities, get_unified_conn
 
 logger = logging.getLogger(__name__)
 
 # Keywords that indicate a memory should never be surfaced
 _TRAUMA_KEYWORDS = [
-    "died",
-    "death",
-    "dead",
-    "dying",
-    "killed",
-    "murdered",
-    "suicide",
-    "abuse",
-    "abused",
-    "trauma",
-    "traumatic",
-    "ptsd",
-    "rape",
-    "assault",
-    "depressed",
-    "depression",
-    "hopeless",
-    "worthless",
-    "hate myself",
-    "self-harm",
-    "cutting",
-    "overdose",
-    "hospitalized",
-    "crisis",
-    "fired",
-    "bankrupt",
-    "catastrophic",
-    "destroyed",
-    "ruined",
+    "died", "death", "dead", "dying", "killed", "murdered", "suicide",
+    "abuse", "abused", "trauma", "traumatic", "ptsd", "rape", "assault",
+    "depressed", "depression", "hopeless", "worthless", "hate myself",
+    "self-harm", "cutting", "overdose", "hospitalized", "crisis",
+    "fired", "bankrupt", "catastrophic", "destroyed", "ruined",
 ]
 
 
 def _strip_thinking_tags(text: str) -> str:
-    """Strip  <think> … </think>  and similar reasoning blocks from LLM output."""
+    """Strip <think>…</think> and similar reasoning blocks from LLM output."""
     import re
-
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(
-        r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE
-    )
-    text = re.sub(
-        r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE
-    )
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    text = re.sub(r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE)
+    lines = [ln for ln in text.splitlines() if ln.strip()]
     return "\n".join(lines).strip()
 
 
-def _clean_lucid_text(text: str) -> str:
-    """Normalize surfaced lucid text before writing/delivery."""
-    text = _strip_thinking_tags(text or "")
-    text = text.strip()
-    return text
-
-
 def _default_nima_db() -> Path:
-    """Return the configured unified NIMA database path."""
-    return Path(NIMA_DB_PATH).expanduser()
+    """Resolve the active SQLite DB path from config."""
+    return NIMA_DB_PATH
 
 
 class LucidMoments:
     """
     Selects and surfaces emotionally resonant memories as spontaneous flashbacks.
 
-    Reads from unified SQLite (nima.db) — no legacy split-DB/LadybugDB dependency.
+    Reads from unified SQLite (nima.db or graph.sqlite) — no LadybugDB dependency.
 
     Memory selection:
     - Age: 3–30 days old (configurable)
@@ -131,10 +95,12 @@ class LucidMoments:
         min_candidate_count: int = 3,
         session_key: Optional[str] = None,
     ):
+        # Resolve SQLite DB path
         if db_path is not None:
             self.db_path: Optional[Path] = Path(db_path).expanduser()
         else:
-            self.db_path = _default_nima_db()
+            candidate = _default_nima_db()
+            self.db_path = candidate if candidate.exists() else None
 
         llm_config = resolve_llm_config(
             api_key=llm_api_key, model=llm_model, base_url=llm_base_url
@@ -152,22 +118,9 @@ class LucidMoments:
         self.max_per_day = max_per_day
         self.ideal_age_min, self.ideal_age_max = ideal_age_range
         self.warm_keywords = warm_keywords or [
-            "built",
-            "created",
-            "realized",
-            "understood",
-            "love",
-            "thank",
-            "excited",
-            "beautiful",
-            "proud",
-            "together",
-            "feel",
-            "moment",
-            "discovered",
-            "insight",
-            "connection",
-            "memory",
+            "built", "created", "realized", "understood", "love", "thank",
+            "excited", "beautiful", "proud", "together", "feel", "moment",
+            "discovered", "insight", "connection", "memory",
         ]
         self.persona_prompt = persona_prompt or (
             "You are an AI assistant with deep memory. A memory just surfaced spontaneously."
@@ -200,94 +153,101 @@ class LucidMoments:
         if self.suppression_path and self.suppression_path.exists():
             try:
                 return set(
-                    str(k) for k in json.loads(self.suppression_path.read_text()).keys()
+                    str(k)
+                    for k in json.loads(self.suppression_path.read_text()).keys()
                 )
             except Exception:
                 pass
         return set()
 
-    def _is_good_timing(self) -> Tuple[bool, str]:
-        """Check if it's an appropriate time to surface a memory."""
-        now = datetime.now()
-        current_hour = now.hour
+    # ── Timing gate ───────────────────────────────────────────────────────────
 
-        # Quiet hours (default: 23:00 - 09:00)
-        quiet_start, quiet_end = self.quiet_hours
-        if quiet_start <= current_hour or current_hour < quiet_end:
-            return False, f"quiet hours ({quiet_start}:00 - {quiet_end}:00)"
+    def _is_good_timing(self) -> Tuple[bool, str]:
+        """Return (ok, reason) for whether now is a good time to surface."""
+        now = datetime.now()
+        hour = now.hour
+        qs, qe = self.quiet_hours
+        if qs > qe:  # wraps midnight
+            in_quiet = hour >= qs or hour < qe
+        else:
+            in_quiet = qs <= hour < qe
+
+        if in_quiet:
+            return False, "quiet hours"
 
         state = self._load_state()
-
-        # Check daily limit
         today = now.strftime("%Y-%m-%d")
-        last_day = state.get("last_day")
-        count_today = state.get("count_today", 0) if last_day == today else 0
+        if state.get("last_day") != today:
+            state["count_today"] = 0
+            state["last_day"] = today
+            self._save_state(state)
 
-        if count_today >= self.max_per_day:
-            return False, f"daily limit reached ({self.max_per_day})"
+        if state.get("count_today", 0) >= self.max_per_day:
+            return False, "daily limit reached"
 
-        # Check minimum gap since last surfacing
-        last_surfaced = state.get("last_surfaced_at")
-        if last_surfaced:
-            last_time = datetime.fromisoformat(last_surfaced)
-            hours_since = (now - last_time).total_seconds() / 3600
-            if hours_since < self.min_gap_hours:
-                return (
-                    False,
-                    f"too soon ({hours_since:.1f}h < {self.min_gap_hours}h min gap)",
-                )
+        last = state.get("last_surfaced_at")
+        if last:
+            try:
+                hours_since = (
+                    now - datetime.fromisoformat(last)
+                ).total_seconds() / 3600
+                if hours_since < self.min_gap_hours:
+                    return False, f"only {hours_since:.1f}h since last"
+            except Exception:
+                pass
 
         return True, "ok"
 
-    def _score_memory(self, text: str, timestamp_ms: float, layer: str) -> float:
-        """
-        Score a memory's lucid moment potential.
+    # ── Candidate scoring ─────────────────────────────────────────────────────
 
-        Factors:
-        - Age: ideal 3-30 days old
-        - Layer: contemplation > episodic > semantic
-        - Emotional warmth: presence of warm keywords
-        - Novelty: not recently surfaced
-        """
-        scores = []
+    def _score_memory(
+        self, text: str, timestamp_ms: float, layer: str,
+        uncertainty: float = 0.5, last_consolidated: float = 0.0,
+    ) -> float:
+        """Score a memory for flashback candidacy (0 = skip, >0 = candidate)."""
+        now_ms = datetime.now().timestamp() * 1000
+        age_days = (now_ms - float(timestamp_ms or now_ms)) / 86_400_000
 
-        # Age scoring (optimal: 3-30 days)
-        age_days = (datetime.now().timestamp() * 1000 - timestamp_ms) / (1000 * 86400)
-        if self.ideal_age_min <= age_days <= self.ideal_age_max:
-            age_score = 1.0
-        elif age_days < self.ideal_age_min:
-            age_score = 0.3 + (age_days / self.ideal_age_min) * 0.7
-        else:
-            age_score = max(0.0, 1.0 - (age_days - self.ideal_age_max) / 30)
-        scores.append(age_score)
+        if age_days < self.ideal_age_min or age_days > self.ideal_age_max:
+            return 0.0
 
-        # Layer scoring
-        layer_scores = {
+        ideal_peak = (self.ideal_age_min + self.ideal_age_max) / 2
+        spread = (self.ideal_age_max - self.ideal_age_min) / 4
+        age_score = math.exp(-0.5 * ((age_days - ideal_peak) / spread) ** 2)
+
+        layer_bonus = {
             "contemplation": 1.0,
             "episodic": 0.8,
-            "semantic": 0.6,
-            "legacy_vsa": 0.5,
-        }
-        scores.append(layer_scores.get(layer, 0.5))
+            "semantic": 0.7,
+            "legacy_vsa": 0.6,
+            "input": 0.1,
+            "output": 0.1,
+        }.get(str(layer), 0.4)
 
-        # Warmth scoring
-        text_lower = text.lower()
-        warm_hits = sum(1 for w in self.warm_keywords if w in text_lower)
-        scores.append(min(1.0, warm_hits / 3))
+        richness = min(1.0, len(str(text or "")) / 300)
+        text_lower = str(text or "").lower()
+        warm_score = min(
+            1.0,
+            sum(1 for w in self.warm_keywords if w in text_lower) / 3,
+        )
 
-        # Length factor (not too short, not too long)
-        length = len(text)
-        if 50 <= length <= 500:
-            length_score = 1.0
-        elif length < 50:
-            length_score = length / 50
+        certainty = 1.0 - uncertainty
+        # consolidation_recency: Gaussian peak at 7 days post-consolidation, spread 5
+        if last_consolidated:
+            days_since = (now_ms - last_consolidated) / 86_400_000
+            consol_recency = math.exp(-0.5 * ((days_since - 7.0) / 5.0) ** 2)
         else:
-            length_score = max(0.5, 1.0 - (length - 500) / 1000)
-        scores.append(length_score)
+            consol_recency = 0.0  # never consolidated
 
-        # Combine with geometric mean (all factors matter)
-        final_score = math.prod(scores) ** (1 / len(scores))
-        return round(final_score, 3)
+        return round(
+            0.25 * age_score +
+            0.20 * layer_bonus +
+            0.15 * richness +
+            0.15 * warm_score +
+            0.15 * certainty +
+            0.10 * consol_recency,
+            3,
+        )
 
     def _passes_safety(self, text: str) -> bool:
         text_lower = str(text or "").lower()
@@ -296,15 +256,10 @@ class LucidMoments:
     # ── Candidate pool (SQLite) ───────────────────────────────────────────────
 
     def _open_source(self) -> Optional[sqlite3.Connection]:
-        if self.db_path is None:
+        if self.db_path is None or not self.db_path.exists():
             return None
-        # get_unified_conn() may return a sqlean.dbapi2 connection wrapper.
-        # Forcing sqlite3.Row as the row_factory is incompatible there and
-        # breaks candidate queries with:
-        #   Row() argument 1 must be sqlite3.Cursor, not sqlean.dbapi2.Cursor
-        # The lucid-moments code only uses positional row indexing, so keep the
-        # default row representation from the underlying driver.
-        conn = get_unified_conn(self.db_path)
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
         return conn
 
     def inspect_candidate_pool(self) -> Dict[str, Any]:
@@ -330,118 +285,83 @@ class LucidMoments:
         try:
             rows = src.execute(
                 """
-                SELECT
-                    mn.id,
-                    mn.text,
-                    mn.timestamp,
-                    mn.layer,
-                    COUNT(DISTINCT me.entity_id) AS entity_count,
-                    COUNT(DISTINCT kr.id) AS relation_count
-                FROM memory_nodes mn
-                LEFT JOIN memory_entities me ON me.memory_id = mn.id
-                LEFT JOIN knowledge_relations kr ON kr.memory_id = mn.id
-                WHERE mn.is_ghost = 0
-                  AND mn.layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
-                GROUP BY mn.id, mn.text, mn.timestamp, mn.layer
+                SELECT id, text, timestamp, layer, COALESCE(uncertainty, 0.5) as uncertainty, last_consolidated
+                FROM memory_nodes
+                WHERE is_ghost = 0
+                  AND layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
                 LIMIT 3000
                 """
             ).fetchall()
-
-            report["total_memories"] = len(rows)
-            if len(rows) < self.min_total_memories:
-                report["reason"] = (
-                    f"insufficient memory history ({len(rows)}/{self.min_total_memories})"
-                )
-                return report
-
-            candidates = []
-            for row in rows:
-                mid = row[0]
-                text = row[1]
-                ts_ms = row[2]
-                layer = row[3]
-                entity_count = int(row[4] or 0)
-                relation_count = int(row[5] or 0)
-                mid_str = str(mid) if mid is not None else ""
-                if mid_str in suppressed or mid_str in recently_surfaced:
-                    continue
-                ts = float(ts_ms or 0)
-                if ts == 0:
-                    continue
-                if not self._passes_safety(text):
-                    continue
-
-                score = self._score_memory(str(text or ""), ts, str(layer or ""))
-                score += min(0.2, (entity_count * 0.02) + (relation_count * 0.03))
-                score = round(min(score, 1.0), 3)
-                if score > 0.1:
-                    candidates.append(
-                        {
-                            "id": int(mid),
-                            "text": str(text or ""),
-                            "timestamp": ts,
-                            "score": score,
-                            "core_fact": "",
-                            "memory_type": "",
-                            "entity_context": [],
-                            "relationship_context": [],
-                        }
-                    )
-
-            report["eligible_candidates"] = len(candidates)
-            if len(candidates) < self.min_candidate_count:
-                report["reason"] = (
-                    f"not enough eligible memories after filtering "
-                    f"({len(candidates)}/{self.min_candidate_count})"
-                )
-                report["top_candidates"] = sorted(
-                    candidates, key=lambda x: x["score"], reverse=True
-                )[:3]
-                return report
-
-            top = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
-
-            for candidate in top:
-                rich_memory = get_memory_with_entities(src, int(candidate["id"]))
-                entities = rich_memory.get("entities", []) if rich_memory else []
-                relations = rich_memory.get("relations", []) if rich_memory else []
-                kernel = (rich_memory.get("kernel") or {}) if rich_memory else {}
-                candidate["core_fact"] = str(kernel.get("core_fact") or "")
-                candidate["memory_type"] = str(kernel.get("memory_type") or "")
-                candidate["entity_context"] = [
-                    f"{ent.get('name')} ({ent.get('type')})"
-                    for ent in entities[:6]
-                    if ent.get("name")
-                ]
-                candidate["relationship_context"] = [
-                    (
-                        f"{rel.get('source', {}).get('name')} "
-                        f"{rel.get('relation')} "
-                        f"{rel.get('target', {}).get('name')}"
-                    )
-                    for rel in relations[:5]
-                    if rel.get("relation")
-                ]
-
-            weights = [c["score"] for c in top]
-            total = sum(weights)
-            if total <= 0:
-                report["reason"] = "candidate scores too weak"
-                report["top_candidates"] = top[:3]
-                return report
-
-            chosen = random.choices(top, weights=[w / total for w in weights], k=1)[0]
-            report["ready"] = True
-            report["reason"] = "ok"
-            report["candidate"] = chosen
-            report["top_candidates"] = top[:3]
-            return report
         except Exception as e:
             logger.error("Candidate query failed: %s", e)
             report["reason"] = "candidate query failed"
+            src.close()
             return report
         finally:
             src.close()
+
+        report["total_memories"] = len(rows)
+        if len(rows) < self.min_total_memories:
+            report["reason"] = (
+                f"insufficient memory history ({len(rows)}/{self.min_total_memories})"
+            )
+            return report
+
+        candidates = []
+        for row in rows:
+            mid = row[0]
+            text = row[1]
+            ts_ms = row[2]
+            layer = row[3]
+            unc = float(row[4]) if row[4] is not None else 0.5
+            last_consol = float(row[5]) if row[5] is not None else 0.0
+            mid_str = str(mid) if mid is not None else ""
+            if mid_str in suppressed or mid_str in recently_surfaced:
+                continue
+            ts = float(ts_ms or 0)
+            if ts == 0:
+                continue
+            if not self._passes_safety(text):
+                continue
+            score = self._score_memory(
+                str(text or ""), ts, str(layer or ""),
+                uncertainty=unc, last_consolidated=last_consol,
+            )
+            if score > 0.1:
+                candidates.append(
+                    {
+                        "id": int(mid),
+                        "text": str(text or ""),
+                        "timestamp": ts,
+                        "score": score,
+                    }
+                )
+
+        report["eligible_candidates"] = len(candidates)
+        if len(candidates) < self.min_candidate_count:
+            report["reason"] = (
+                f"not enough eligible memories after filtering "
+                f"({len(candidates)}/{self.min_candidate_count})"
+            )
+            report["top_candidates"] = sorted(
+                candidates, key=lambda x: x["score"], reverse=True
+            )[:3]
+            return report
+
+        top = sorted(candidates, key=lambda x: x["score"], reverse=True)[:10]
+        weights = [c["score"] for c in top]
+        total = sum(weights)
+        if total <= 0:
+            report["reason"] = "candidate scores too weak"
+            report["top_candidates"] = top[:3]
+            return report
+
+        chosen = random.choices(top, weights=[w / total for w in weights], k=1)[0]
+        report["ready"] = True
+        report["reason"] = "ok"
+        report["candidate"] = chosen
+        report["top_candidates"] = top[:3]
+        return report
 
     def select_candidate(self) -> Optional[dict]:
         report = self.inspect_candidate_pool()
@@ -457,34 +377,14 @@ class LucidMoments:
 
         user_prompt = (
             f"A memory from {memory_date} just surfaced spontaneously:\n\n"
-            f"{str(memory.get('text', ''))[:600]}\n"
-            + (
-                f"Core fact: {str(memory.get('core_fact', ''))[:180]}\n"
-                if memory.get("core_fact")
-                else ""
-            )
-            + (
-                "Entities involved: "
-                + ", ".join(memory.get("entity_context", [])[:6])
-                + "\n"
-                if memory.get("entity_context")
-                else ""
-            )
-            + (
-                "Known relationships: "
-                + "; ".join(memory.get("relationship_context", [])[:4])
-                + "\n\n"
-                if memory.get("relationship_context")
-                else ""
-            )
-            + "Transform this into a brief, organic 1–3 sentence message. "
+            f"{str(memory.get('text', ''))[:600]}\n\n"
+            "Transform this into a brief, organic 1–3 sentence message. "
             "Start naturally — 'hey, this just came to me...' or similar. "
             "Be specific, warm, and genuine. No formal framing. Just the moment."
         )
 
         try:
             from nima_core.llm_client import llm_complete
-
             result = llm_complete(
                 user_prompt, max_tokens=250, system=self.persona_prompt
             )
@@ -502,12 +402,11 @@ class LucidMoments:
 
     def _strengthen_memory(self, memory_id: int, session_key: str) -> None:
         """Boost the memory's strength in SQLite (no LadybugDB required)."""
-        if self.db_path is None:
+        if self.db_path is None or not self.db_path.exists():
             return
-
-        conn = None
         try:
-            conn = get_unified_conn(self.db_path)
+            # Use read-write connection for the write
+            conn = sqlite3.connect(str(self.db_path))
             now_ts = int(datetime.now().timestamp() * 1000)
             conn.execute(
                 """
@@ -532,16 +431,14 @@ class LucidMoments:
                     (
                         memory_id,
                         now_ts,
-                        os.environ.get("NIMA_BOT_NAME", "nova"),
+                        NIMA_BOT_NAME,
                     ),
                 )
             conn.commit()
+            conn.close()
             logger.debug("Boosted strength for memory %s", memory_id)
         except Exception as e:
             logger.warning("Strength boost failed for memory %s: %s", memory_id, e)
-        finally:
-            if conn is not None:
-                conn.close()
 
     # ── Main entry point ──────────────────────────────────────────────────────
 
@@ -556,8 +453,7 @@ class LucidMoments:
         candidate = pool.get("candidate") if pool.get("ready") else None
         if not candidate:
             logger.debug(
-                "No lucid moment surfaced: %s",
-                pool.get("reason", "no suitable candidate"),
+                "No lucid moment surfaced: %s", pool.get("reason", "no suitable candidate")
             )
             return None
 
@@ -609,15 +505,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="NIMA Lucid Memory Moments — surface memories spontaneously"
     )
-    parser.add_argument(
-        "--status", action="store_true", help="Show status without surfacing"
-    )
-    parser.add_argument(
-        "--force", action="store_true", help="Skip timing gates, surface immediately"
-    )
-    parser.add_argument(
-        "--dry-run", action="store_true", help="Select + enrich but don't deliver"
-    )
+    parser.add_argument("--status", action="store_true", help="Show status without surfacing")
+    parser.add_argument("--force", action="store_true", help="Skip timing gates, surface immediately")
+    parser.add_argument("--dry-run", action="store_true", help="Select + enrich but don't deliver")
     parser.add_argument("--db", default=None, help="Path to SQLite memory DB")
     parser.add_argument("--api-key", default=None, help="LLM API key")
     parser.add_argument("--api-url", default=None, help="LLM base URL override")
@@ -627,20 +517,19 @@ def main() -> None:
     parser.add_argument("--session-key", default=None)
     args = parser.parse_args()
 
-    nima_home = os.environ.get("NIMA_HOME", os.path.expanduser("~/.nima"))
-    session_key = args.session_key or os.environ.get("OPENCLAW_SESSION_KEY", "cron")
+    nima_home = str(NIMA_HOME)
+    session_key = args.session_key or OPENCLAW_SESSION_KEY
 
     delivered_text: List[str] = []
 
     def capture_or_print(text: str) -> None:
-        cleaned_text = _clean_lucid_text(text)
-        delivered_text.append(cleaned_text)
+        delivered_text.append(text)
         if not args.dry_run:
             pending = os.path.join(nima_home, "memory", "pending_lucid_moment.txt")
             os.makedirs(os.path.dirname(pending), exist_ok=True)
             with open(pending, "w") as f:
-                f.write(cleaned_text)
-            print(f"✅ Lucid moment written to: {pending}\n\n{cleaned_text}")
+                f.write(text)
+            print(f"✅ Lucid moment written to: {pending}\n\n{text}")
 
     lm = LucidMoments(
         db_path=args.db,

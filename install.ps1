@@ -60,8 +60,8 @@ Write-Host ""
 # Verify
 Write-Host "🔍 Verifying..." -ForegroundColor Yellow
 $pythonExe = "$REPO_DIR\.venv\Scripts\python.exe"
-& $pythonExe -c "import nima_core; print(nima_core.__version__)" | Out-Null
-Write-Host "   ✅ nima-core import OK" -ForegroundColor Green
+& $pythonExe -c "import nima_core; print(f'nima-core v{nima_core.__version__}')"
+Write-Host "   ✅ nima-core verified" -ForegroundColor Green
 Write-Host ""
 
 # Environment variables

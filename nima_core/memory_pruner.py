@@ -1,35 +1,30 @@
 #!/usr/bin/env python3
 """
-Memory Pruner — NIMA 2.0 Unified Version
-Episodic distillation → unified DB suppression → workspace-aware.
+Memory Pruner — Generic Version for nima-core
+Episodic distillation → file-based suppression registry.
 
 Architecture:
 1. Score memories in Python (read-only queries = safe)
 2. Distill sessions to semantic gists via LLM
-3. Write pruned IDs to memory_nodes.is_ghost flag
-4. Store distillates in memory_nodes.core_fact
-
-NIMA 2.0: Uses unified SQLite database (nima.db) with all extensions.
-Legacy LadybugDB support removed.
+3. Write pruned IDs to suppression_registry.json
+4. Caller filters suppressed IDs at read time (no DB writes)
 
 Environment Variables:
-- NIMA_DB_PATH: Path to unified DB (default: ~/.nima/memory/nima.db)
+- NIMA_DB_PATH: Path to SQLite DB (default: ~/.nima/memory/nima.db)
 - NIMA_DATA_DIR: Base data directory (default: ~/.nima/memory)
-- NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config
+- NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config (optional, falls back to extractive)
 """
 
 import os
-import re
 import json
 import sqlite3
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Union, cast
 
 # ── Configuration via Environment ───────────────────────────────────────────────
 
-from nima_core.config import NIMA_DATA_DIR, NIMA_DB_PATH as _cfg_db_path, get_db_path
+from nima_core.config import NIMA_CAPTURE_CLI, NIMA_DATA_DIR, NIMA_DB_PATH as _cfg_db_path, get_db_path
 
 DATA_DIR = NIMA_DATA_DIR
 DB_PATH = str(_cfg_db_path)
@@ -46,7 +41,7 @@ DEFAULT_GAP_HOURS = 4
 # ── Suppression Registry ───────────────────────────────────────────────────────
 
 
-def load_registry() -> Dict[str, Dict[str, Any]]:
+def load_registry():
     """Load suppression registry (IDs to filter from recall)."""
     if not REGISTRY_PATH.exists():
         return {}
@@ -56,18 +51,13 @@ def load_registry() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def save_registry(registry: Dict[str, Dict[str, Any]]) -> None:
+def save_registry(registry):
     """Save suppression registry to disk."""
     REGISTRY_PATH.parent.mkdir(exist_ok=True)
     REGISTRY_PATH.write_text(json.dumps(registry, indent=2))
 
 
-def add_to_registry(
-    memory_ids: List[Union[int, str]],
-    reason: str = "low_value",
-    distillate: Optional[str] = None,
-    limbo_days: Optional[int] = None,
-) -> int:
+def add_to_registry(memory_ids, reason="low_value", distillate=None, limbo_days=None):
     """Add IDs to suppression registry with metadata."""
     if limbo_days is None:
         limbo_days = DEFAULT_LIMBO_DAYS
@@ -87,13 +77,13 @@ def add_to_registry(
     return len(registry)
 
 
-def get_suppressed_ids() -> Set[int]:
+def get_suppressed_ids():
     """Return set of currently suppressed memory IDs."""
     registry = load_registry()
     return set(int(k) for k in registry.keys())
 
 
-def restore_memory(memory_id: int) -> bool:
+def restore_memory(memory_id):
     """Restore a suppressed memory (remove from registry)."""
     registry = load_registry()
     if str(memory_id) in registry:
@@ -103,7 +93,7 @@ def restore_memory(memory_id: int) -> bool:
     return False
 
 
-def list_suppressed(show_expired: bool = False) -> List[Dict[str, Any]]:
+def list_suppressed(show_expired=False):
     """List suppressed memories for review."""
     registry = load_registry()
     now = datetime.now()
@@ -134,88 +124,34 @@ def list_suppressed(show_expired: bool = False) -> List[Dict[str, Any]]:
 # ── DB Access ──────────────────────────────────────────────────────────────────
 
 
-def get_conn(db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connection:
-    """
-    Get database connection to unified nima.db.
-    NIMA 2.0: Uses standard SQLite with sqlite-vec extension.
-    """
-    from nima_core.storage.unified_db import get_unified_conn
-
-    return get_unified_conn(db_path)
-
-
-def get_candidates(
-    min_age_days: int = 7,
-    layers: Optional[List[str]] = None,
-    db_path: Optional[Union[str, Path]] = None,
-) -> List[Dict[str, Any]]:
+def get_candidates(min_age_days=7, layers=None, db_path=None):
     """Fetch old input/output memories as candidates for pruning."""
     if layers is None:
         layers = ["input", "output"]
 
-    if not layers:
-        return []
-
-    layer_placeholders = ", ".join(["?"] * len(layers))
-    sql = (
-        "SELECT id, text, timestamp, layer, "
-        "       COALESCE(fe_score, 0.5) AS importance, "
-        "       COALESCE(dismissal_count, 0) AS dismissal_count, "
-        "       COALESCE(themes, '') AS themes "
-        "FROM memory_nodes "
-        "WHERE COALESCE(is_ghost, 0) = 0 "
-        "  AND timestamp < ? "
-        f"  AND layer IN ({layer_placeholders}) "
-        "ORDER BY importance ASC "
-        "LIMIT 2000"
-    )
-
+    sqlite_path = db_path or get_db_path()
     try:
-        conn = get_conn(db_path)
-    except Exception as e:
-        print(f"Warning: Could not connect to database: {e}")
-        sqlite_path = db_path or get_db_path()
-        sqlite_conn = None
-        try:
-            sqlite_conn = sqlite3.connect(str(sqlite_path))
+        with sqlite3.connect(str(sqlite_path)) as sqlite_conn:
             cutoff_ms = (
                 datetime.now() - timedelta(days=min_age_days)
             ).timestamp() * 1000
             suppressed = get_suppressed_ids()
-            rows = sqlite_conn.execute(sql, (cutoff_ms, *layers)).fetchall()
-
-            candidates = []
-            for row in rows:
-                mid = int(row[0])
-                if mid in suppressed:
-                    continue
-                candidates.append(
-                    {
-                        "id": mid,
-                        "text": str(row[1] or ""),
-                        "timestamp": float(row[2] or 0),
-                        "layer": str(row[3] or ""),
-                        "importance": float(row[4] or 0.5),
-                        "dismissal_count": int(row[5] or 0),
-                        "themes": str(row[6] or ""),
-                    }
-                )
-            return sorted(candidates, key=lambda x: x["timestamp"])
-        except Exception as e:
-            print(f"Warning: SQLite fallback for get_candidates failed: {e}")
-            return []
-        finally:
-            if sqlite_conn is not None:
-                sqlite_conn.close()
-
-    cutoff_ms = (datetime.now() - timedelta(days=min_age_days)).timestamp() * 1000
-    suppressed = get_suppressed_ids()
-
-    # Unified SQLite path: query memory_nodes directly even when get_conn()
-    # succeeded, because get_unified_conn() returns a normal SQLite/sqlean
-    # connection, not a graph query engine.
-    try:
-        rows = conn.execute(sql, (cutoff_ms, *layers)).fetchall()
+            layer_placeholders = ",".join("?" * len(layers))
+            rows = sqlite_conn.execute(
+                """
+                SELECT id, text, timestamp, layer,
+                       COALESCE(fe_score, 0.5) AS importance,
+                       COALESCE(dismissal_count, 0) AS dismissal_count,
+                       COALESCE(themes, '') AS themes
+                FROM memory_nodes
+                WHERE COALESCE(is_ghost, 0) = 0
+                  AND timestamp < ?
+                  AND layer IN ({})
+                ORDER BY importance ASC
+                LIMIT 2000
+                """.format(layer_placeholders),
+                (cutoff_ms, *layers),
+            ).fetchall()
 
         candidates = []
         for row in rows:
@@ -235,18 +171,14 @@ def get_candidates(
             )
         return sorted(candidates, key=lambda x: x["timestamp"])
     except Exception as e:
-        print(f"Warning: unified SQLite query failed in get_candidates: {e}")
+        print(f"Warning: get_candidates failed: {e}")
         return []
-    finally:
-        conn.close()
 
 
 # ── Session Grouping ───────────────────────────────────────────────────────────
 
 
-def group_by_session(
-    memories: List[Dict[str, Any]], gap_hours: int = 4
-) -> List[List[Dict[str, Any]]]:
+def group_by_session(memories, gap_hours=4):
     """Group memories into conversation sessions by timestamp proximity."""
     if not memories:
         return []
@@ -271,48 +203,7 @@ def group_by_session(
 # ── Semantic Distillation ──────────────────────────────────────────────────────
 
 
-def _sanitize_gist(text: str) -> str:
-    """Strip model reasoning wrappers and trim to a usable summary."""
-    if not text:
-        return ""
-
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(
-        r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE
-    )
-    text = re.sub(
-        r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE
-    )
-    text = re.sub(
-        r"^(?:summary|gist|distillation|memory summary)\s*:\s*",
-        "",
-        text.strip(),
-        flags=re.IGNORECASE,
-    )
-
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    cleaned = "\n".join(lines).strip()
-
-    # Some providers leak a reasoning preamble without closing tags.
-    bad_prefixes = (
-        "let me analyze",
-        "i'll analyze",
-        "i will analyze",
-        "the user wants me to",
-        "the user is asking me to",
-        "i need to distill",
-        "looking at the conversation",
-    )
-    lower = cleaned.lower()
-    if any(lower.startswith(prefix) for prefix in bad_prefixes):
-        return ""
-
-    return cleaned
-
-
-def distill_session_llm(
-    session: List[Dict[str, Any]], dry_run: bool = False
-) -> Optional[str]:
+def distill_session_llm(session, dry_run=False):
     """
     Distill a session to a semantic gist via Claude Haiku.
     Falls back to extractive distillation if no API key available.
@@ -354,10 +245,9 @@ Summary:""".format(date_str=date_str, full_text=full_text)
         )
 
         gist = llm_complete(prompt, max_tokens=200)
-        gist = _sanitize_gist(gist or "")
         if gist and len(gist) > 15:
             return gist
-        print("  Warning: LLM returned reasoning/empty/short output — using extractive fallback")
+        print("  Warning: LLM returned empty/short — using extractive fallback")
         return _ext_distill([m["text"] for m in session], date_str)
     except ImportError:
         print("  Warning: llm_client not available — using extractive fallback")
@@ -367,7 +257,7 @@ Summary:""".format(date_str=date_str, full_text=full_text)
         return _extractive_distill(session, date_str)
 
 
-def _extractive_distill(session: List[Dict[str, Any]], date_str: str) -> str:
+def _extractive_distill(session, date_str):
     """Simple fallback: extract key phrases from session."""
     texts = [m["text"][:150] for m in session if len(m["text"]) > 30]
     combined = " ".join(texts[:5])
@@ -379,40 +269,10 @@ def _extractive_distill(session: List[Dict[str, Any]], date_str: str) -> str:
 # ── Capture Distillate ─────────────────────────────────────────────────────────
 
 
-def _find_capture_cli() -> Optional[str]:
-    """Auto-discover the nima-capture CLI executable."""
-    import shutil
-
-    # Try common names
-    for name in ["nima-capture", "nima_core.cli.capture"]:
-        cli_path = shutil.which(name)
-        if cli_path:
-            return cli_path
-
-    # Check if running from source
-    script_dir = Path(__file__).parent.parent / "scripts"
-    capture_script = script_dir / "capture.py"
-    if capture_script.exists():
-        return str(capture_script)
-
-    return None
-
-
-def capture_distillate(
-    gist: str,
-    session: List[Dict[str, Any]],
-    dry_run: bool = False,
-    capture_cli_path: Optional[Union[str, Path]] = None,
-    db_path: Optional[Union[str, Path]] = None,
-) -> bool:
+def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
     """
     Store distillate as a contemplation memory.
-
-    Tries (in order):
-    1. Direct DB storage (most reliable)
-    2. Auto-discovered nima-capture CLI
-    3. Provided capture_cli_path
-    4. NIMA_CAPTURE_CLI env var
+    Tries nima-core capture CLI first, then generic capture.
     """
     date_str = datetime.fromtimestamp(session[0]["timestamp"] / 1000).strftime(
         "%Y-%m-%d"
@@ -425,70 +285,45 @@ def capture_distillate(
         print("  [DRY RUN] Would capture: {text}...".format(text=memory_text[:100]))
         return True
 
-    # Method 1: Direct DB storage (most reliable, no CLI needed)
-    try:
-        from .storage.unified_db import store_episodic_memory
-
-        memory_id = store_episodic_memory(
-            db_path=db_path,
-            text=memory_text,
-            who="memory_pruner",
-            layer="contemplation",
-            session_key=f"distillate-{date_str}",
-            importance=0.75,
-        )
-        if memory_id >= 0:
-            print(f"  ✅ Captured distillate (id={memory_id})")
-            return True
-    except Exception as e:
-        # Direct DB failed, try CLI methods
-        print(f"  Note: Direct DB storage failed ({e}), trying CLI...")
-
-    # Method 2-4: CLI-based capture
+    # Try multiple capture methods
     capture_methods = []
 
-    # Build base command args
-    base_args = ["--importance", "0.75"]
-    if db_path:
-        base_args.extend(["--db-path", str(db_path)])
-
-    # Method 2: Auto-discover CLI
-    auto_cli = _find_capture_cli()
-    if auto_cli:
-        capture_methods.append(("auto", [auto_cli, memory_text] + base_args))
-
-    # Method 3: Explicit CLI path
+    # Method 1: nima-core capture (if available)
     if capture_cli_path:
         capture_methods.append(
             (
-                "explicit",
+                "nima-core",
                 [
-                    str(capture_cli_path),
+                    capture_cli_path,
+                    "capture",
+                    "nima",
                     memory_text,
-                ]
-                + base_args,
+                    "--importance",
+                    "0.75",
+                ],
             )
         )
 
-    # Method 4: Env var CLI
-    capture_env = os.environ.get("NIMA_CAPTURE_CLI", "")
+    # Method 2: generic capture via NIMA_CAPTURE_CLI env var
+    capture_env = NIMA_CAPTURE_CLI
     if capture_env and Path(capture_env).exists():
-        capture_methods.append(("env", [capture_env, memory_text] + base_args))
+        capture_methods.append(
+            ("env", [capture_env, memory_text, "--importance", "0.75"])
+        )
 
-    # Try CLI methods
+    # Try each method
     for method_name, cmd in capture_methods:
         try:
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=30, cwd=str(DATA_DIR)
             )
             if result.returncode == 0:
-                print(f"  ✅ Captured via {method_name} CLI")
                 return True
         except Exception:
             pass
 
-    # All methods failed
-    print("  ⚠️  Could not capture distillate (no working method available)")
+    # If no capture method worked, just log it
+    print("  Note: Could not capture distillate (no capture CLI available)")
     return False
 
 
@@ -496,13 +331,13 @@ def capture_distillate(
 
 
 def run_pruner(
-    min_age_days: int = 7,
-    dry_run: bool = True,
-    max_sessions: Optional[int] = None,
-    limbo_days: Optional[int] = None,
-    db_path: Optional[Union[str, Path]] = None,
-    capture_cli_path: Optional[Union[str, Path]] = None,
-) -> Dict[str, Any]:
+    min_age_days=7,
+    dry_run=True,
+    max_sessions=None,
+    limbo_days=None,
+    db_path=None,
+    capture_cli_path=None,
+):
     """
     Full pruning run:
 
@@ -567,11 +402,7 @@ def run_pruner(
 
         # Capture distillate
         captured = capture_distillate(
-            gist,
-            session,
-            dry_run=dry_run,
-            capture_cli_path=capture_cli_path,
-            db_path=db_path,
+            gist, session, dry_run=dry_run, capture_cli_path=capture_cli_path
         )
 
         # Suppress in registry
@@ -613,10 +444,6 @@ def run_pruner(
         LOG_PATH.parent.mkdir(exist_ok=True)
         LOG_PATH.write_text(json.dumps(history[-30:], indent=2))
 
-        # NIMA 2.0: Ghost marks are already in unified DB via is_ghost flag
-        # No separate sync needed - all in nima.db
-        print("  Ghost marks persisted to unified DB (nima.db)")
-
     print(
         "\nDone: {distilled} sessions distilled, {suppressed} turns suppressed".format(
             distilled=distilled_count, suppressed=suppressed_count
@@ -625,7 +452,7 @@ def run_pruner(
     return summary
 
 
-def status() -> None:
+def status():
     """Show current suppression registry status."""
     entries = list_suppressed()
     registry = load_registry()

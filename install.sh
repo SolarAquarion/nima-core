@@ -1,5 +1,5 @@
 #!/bin/bash
-# nima-core v3.3.3 Installation Script
+# nima-core v4.0.0 Installation Script
 # =====================================
 #
 # Installs nima-core with all security fixes:
@@ -7,10 +7,11 @@
 # - v3.3.3: 5 MEDIUM fixes (path traversal, type hints, timeouts, error messages, retry logic)
 #
 # Usage:
-#   ./install.sh                    # Install to ~/.nima/repo
+#   ./install.sh                    # Install to ~/.nima/repo (prompts for backend)
 #   ./install.sh --target /custom/path  # Custom install path
 #   ./install.sh --update           # Update existing installation
-#   ./install.sh --no-interactive   # Accepted for compatibility; install is SQLite-only
+#   ./install.sh --sqlite           # Non-interactive: use SQLite (default)
+#   ./install.sh --no-interactive   # Skip all prompts (defaults apply)
 
 set -e
 
@@ -18,9 +19,9 @@ set -e
 TARGET_DIR="${HOME}/.nima/repo"
 NIMA_HOME="${NIMA_HOME:-$HOME/.nima}"
 UPDATE_MODE=false
-BRANCH="release/v3.3.3"
+BRANCH="release/v4.0.0"
 INTERACTIVE=true
-DB_BACKEND="sqlite"
+DB_BACKEND=""   # empty = prompt; "sqlite" = non-interactive
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -46,12 +47,6 @@ while [[ $# -gt 0 ]]; do
             INTERACTIVE=false
             shift
             ;;
-        --ladybug)
-            echo "⚠️  --ladybug has been removed; continuing with unified SQLite"
-            DB_BACKEND="sqlite"
-            INTERACTIVE=false
-            shift
-            ;;
         *)
             echo "Unknown option: $1"
             echo "Usage: $0 [--target PATH] [--update] [--branch BRANCH] [--sqlite] [--no-interactive]"
@@ -60,7 +55,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Preserve existing env file if present, but installs now force unified SQLite.
+# Source existing config to detect previous backend choice
+# Safely read NIMA_DB_BACKEND from .env (avoid sourcing arbitrary shell code)
+if [ -f "$NIMA_HOME/.env" ]; then
+    _env_val=$(grep -E "^NIMA_DB_BACKEND=" "$NIMA_HOME/.env" | tail -1 | cut -d= -f2-)
+    [ -n "$_env_val" ] && NIMA_DB_BACKEND="$_env_val"
+fi
 
 # Helper: write/update a key in ~/.nima/.env
 _set_env_var() {
@@ -74,7 +74,7 @@ _set_env_var() {
     fi
 }
 
-echo "🔧 nima-core v3.3.3 Installer"
+echo "🔧 nima-core v4.0.0 Installer"
 echo "============================="
 echo "Target: $TARGET_DIR"
 echo "Branch: $BRANCH"
@@ -163,8 +163,15 @@ echo ""
 echo "🗄️  Database Backend"
 echo "━━━━━━━━━━━━━━━━━━━"
 
-echo "   Unified SQLite is the only supported runtime backend."
 _CHOSEN_BACKEND="sqlite"
+if [ -n "$DB_BACKEND" ]; then
+    echo "   Using backend: $_CHOSEN_BACKEND (--sqlite flag)"
+elif [ -n "${NIMA_DB_BACKEND:-}" ]; then
+    echo "   Existing backend detected: $_CHOSEN_BACKEND (from $NIMA_HOME/.env)"
+else
+    echo "   Using SQLite backend (default)"
+fi
+
 _set_env_var "NIMA_DB_BACKEND" "$_CHOSEN_BACKEND" "$NIMA_HOME/.env"
 echo "   ✅ NIMA_DB_BACKEND=$_CHOSEN_BACKEND written to $NIMA_HOME/.env"
 echo ""
@@ -200,7 +207,7 @@ python3 -m py_compile openclaw_hooks/nima-recall-live/lazy_recall.py || exit 1
 chmod +x install.sh upgrade.sh 2>/dev/null
 
 # Check version
-VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "3.3.3")
+VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "4.0.0")
 echo "✅ nima-core v$VERSION installed successfully"
 
 # Deploy OpenClaw hooks to extensions directory

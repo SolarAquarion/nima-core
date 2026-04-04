@@ -73,7 +73,7 @@ function shouldSkipNimaRuntime(ctx, skipSubagents = true, allowSubagentRecall = 
   return false;
 }
 
-const GRAPH_DB = join(os.homedir(), ".nima", "memory", "graph.sqlite"); // legacy compatibility path
+const GRAPH_DB = join(os.homedir(), ".nima", "memory", "graph.sqlite");
 const DEBUG_RECALL = process.env.NIMA_DEBUG_RECALL === "1" || process.env.NIMA_DEBUG_RECALL === "true";
 const MAX_RESULTS = 7; // Increased from 3 for richer context
 const QUERY_TIMEOUT = 10000; // 10s max — includes Voyage embedding call
@@ -81,7 +81,6 @@ const MIN_QUERY_LENGTH = 3; // Skip very short messages (was 10, lowered for tes
 const COOLDOWN_MS = 10000; // Reduced from 30s for more responsive conversations
 const MAX_QUERY_CHARS = 300;
 const FTS_ONLY_MODE = false; // Hybrid mode: FTS first, then Voyage if needed (uses pre-computed index)
-
 // ─── Adaptive Threshold (Trajectory Engineering) ──────────────────────────
 // As context fills toward compaction ("dumb zone"), lower the push trigger
 // threshold so relevant memories surface more aggressively.
@@ -274,7 +273,7 @@ function extractUserMessage(prompt) {
 async function quickRecall(query) {
   console.error(`[nima-recall-live] 🚀 LAZY RECALL with: "${query.substring(0,50)}"`);
   
-  // Unified SQLite backend only
+  // SQLite backend
   if (!existsSync(GRAPH_DB)) {
     console.error(`[nima-recall-live] ❌ Graph DB not found at ${GRAPH_DB}`);
     return null;
@@ -828,6 +827,32 @@ export default function nimaRecallLivePlugin(api, config) {
         }
       } catch (e) {
         // Silent fail - don't break recall if precog fails
+      }
+
+      // Inject precognitive prep context (AC-10) and response modulation (AC-11)
+      try {
+        const enrichScript = join(__dirname, "query_enrichments.py");
+        if (existsSync(enrichScript)) {
+          const enrichRaw = await execPython(enrichScript, [], {
+            timeout: 5000,
+            breakerId: "recall-enrich"
+          });
+          const trimmed = enrichRaw.trim();
+          if (trimmed) {
+            const enriched = JSON.parse(trimmed);
+            if (enriched.prep) {
+              formatted = enriched.prep + "\n" + formatted;
+            }
+            if (enriched.mod) {
+              formatted = formatted + "\n" + enriched.mod;
+            }
+          }
+        }
+      } catch (e) {
+        // Silent fail - graceful degradation for prep/modulation
+        if (DEBUG_RECALL) {
+          console.error(`[nima-recall-live] Prep/modulation enrichment failed: ${e.message}`);
+        }
       }
       
       // Debug: ALWAYS write to file to trace execution

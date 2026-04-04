@@ -7,7 +7,7 @@
  *   3. OUTPUT - what the agent responded
  *
  * Each layer is bound to the current affect state at time of capture.
- * Memories are stored to unified SQLite (`nima.db`) for relationship-aware recall.
+ * Memories are stored to a SQLite graph for relationship-aware recall.
  *
  * Replaces: nima-capture hook (now redundant)
  * Requires: nima-affect plugin (for affect state)
@@ -192,9 +192,12 @@ async function execPython(scriptPath, args = [], options = {}) {
   }
   await pythonSpawnLimiter.removeTokens(1);
   try {
-    // Resolve Python: explicit NIMA_PYTHON override first, otherwise use system python.
+    // Resolve Python: NIMA_PYTHON env var → NIMA_VENV_PATH/bin/python3 → platform venv default
 const venvPython = process.env.NIMA_PYTHON ||
-  (process.platform === "win32" ? "python" : "python3");
+  (process.env.NIMA_VENV_PATH ? join(process.env.NIMA_VENV_PATH, "bin", "python3") : null) ||
+  (process.platform === "win32"
+    ? join(os.homedir(), ".openclaw", "workspace", ".venv", "Scripts", "python.exe")
+    : join(os.homedir(), ".openclaw", "workspace", ".venv", "bin", "python3"));
     let cmd, finalArgs;
     if (scriptPath.endsWith(".py") || scriptPath === "python3") {
       cmd = venvPython; finalArgs = scriptPath === "python3" ? args : [scriptPath, ...args];
@@ -279,7 +282,7 @@ if (typeof process !== 'undefined' && !process.env.NIMA_TEST_MODE) {
 
 const NIMA_HOME = join(os.homedir(), ".nima");
 const MEMORY_DIR = join(NIMA_HOME, "memory");
-const GRAPH_DB = join(MEMORY_DIR, "graph.sqlite"); // legacy compatibility only
+const GRAPH_DB = join(MEMORY_DIR, "graph.sqlite");
 const AFFECT_DIR = join(NIMA_HOME, "affect", "conversations");
 const EMERGENCY_DIR = join(MEMORY_DIR, "emergency_backups");
 
@@ -586,18 +589,9 @@ function cleanInputText(text) {
 
   // Remove Sender (untrusted metadata) blocks
   cleaned = cleaned.replace(/Sender \(untrusted metadata\)[^\n]*\n?```json[\s\S]*?```\s*/gi, "");
-  cleaned = cleaned.replace(/^\s*Sender \(untrusted metadata\):?\s*$/gim, "");
-  cleaned = cleaned.replace(/Sender \(untrusted metadata\):\s*/gi, "");
 
   // Remove inbound metadata JSON blocks
   cleaned = cleaned.replace(/```json\s*\{\s*"(?:schema|message_id|sender|label)"[\s\S]*?\}\s*```\s*/g, "");
-
-  // Remove OpenClaw system transport/status wrappers (tool execution noise).
-  // Keep this narrowly scoped to known OpenClaw-generated line shapes so we
-  // do not strip legitimate user/model content that merely starts with "System:".
-  cleaned = cleaned.replace(/^\s*System:\s*\[[^\]]+\]\s*Exec (?:completed|failed)[^\n]*$/gim, "");
-  cleaned = cleaned.replace(/^\s*System:\s*\[[^\]]+\]\s*(?:NIMA|Embedding index|Precognition|AnythingLLM|Command failed:)[^\n]*$/gim, "");
-  cleaned = cleaned.replace(/^\s*System:\s*(?:Result:|Command attempted:|What happened:|Bottom line:|Also saw this runtime warning at startup:|Summary:)\s*$/gim, "");
 
   // Remove HIVE ROUTING blocks
   cleaned = cleaned.replace(/\[HIVE ROUTING[^\]]*\][\s\S]*?━━[^\n]*\n*/gi, "");
@@ -1239,79 +1233,13 @@ async function _storeMemoryInternal(record) {
   try {
     writeFileSync(tempFile, JSON.stringify(data), "utf-8");
 
-    // Python script reads from temp file (no injection risk)
-    const storeSQL = `
-import sqlite3, json, sys
-
-# Read data from temp file
-data_file = sys.argv[1] if len(sys.argv) > 1 else None
-if not data_file:
-    print("error:no_data_file", file=sys.stderr)
-    sys.exit(1)
-
-try:
-    with open(data_file, 'r') as f:
-        data = json.load(f)
-
-    db = sqlite3.connect(data['db_path'], timeout=5.0)
-    db.execute("PRAGMA journal_mode=WAL")
-
-    # BEGIN TRANSACTION - all or nothing (atomicity fix)
-    db.execute("BEGIN TRANSACTION")
-
-    # Insert input node
-    cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'input', ?, ?, ?, ?, ?, ?, ?, ?)",
-        (data['timestamp'], data['input']['text'], data['input']['summary'], data['input']['who'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
-    )
-    input_id = cur.lastrowid
-
-    # Insert contemplation node
-    cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'contemplation', ?, ?, 'self', ?, ?, ?, ?, ?)",
-        (data['timestamp'], data['contemplation']['text'], data['contemplation']['summary'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
-    )
-    contemp_id = cur.lastrowid
-
-    # Insert output node
-    cur = db.execute(
-        "INSERT INTO memory_nodes (timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) VALUES (?, 'output', ?, ?, 'self', ?, ?, ?, ?, ?)",
-        (data['timestamp'], data['output']['text'], data['output']['summary'],
-         data['affect_json'], data['session_key'], data['conversation_id'], data['turn_id'], data.get('fe_score', 0.5))
-    )
-    output_id = cur.lastrowid
-
-    # Create edges: input → contemplation → output (temporal flow)
-    db.execute("INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'triggered', 1.0)", (input_id, contemp_id))
-    db.execute("INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'produced', 1.0)", (contemp_id, output_id))
-    db.execute("INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'responded_to', 1.0)", (output_id, input_id))
-
-    # Create turn group
-    db.execute(
-        "INSERT INTO memory_turns (turn_id, input_node_id, contemplation_node_id, output_node_id, timestamp, affect_json) VALUES (?, ?, ?, ?, ?, ?)",
-        (data['turn_id'], input_id, contemp_id, output_id, data['timestamp'], data['affect_json'])
-    )
-
-    # COMMIT TRANSACTION - make all changes permanent
-    db.commit()
-    print(f"stored:{input_id},{contemp_id},{output_id}")
-
-except Exception as e:
-    print(f"error:{str(e)}", file=sys.stderr)
-    sys.exit(1)
-finally:
-    try:
-        db.close()
-    except:
-        pass
-`;
+    // Unified store script: SQLite + memories_vec + embeddings
+    const unifiedStorePath = join(dirname(fileURLToPath(import.meta.url)), "unified_store.py");
 
     // AUDIT FIX: Add retry logic for transient failures (Issue #3)
     const result = await retryWithBackoff(
-      async () => execPython("python3", ["-c", storeSQL, tempFile], {
-        timeout: 10000,
+      async () => execPython(unifiedStorePath, [tempFile], {
+        timeout: 15000,
         encoding: "utf-8",
         breakerId: "store-memory"
       }),
@@ -1342,8 +1270,6 @@ finally:
     success = true;
     const nodeIds = trimmed.substring(7).split(',');
     log.debug?.(`[nima-memory] Stored nodes: ${nodeIds.join(', ')}`);
-    
-    // Unified SQLite only: legacy Ladybug dual-write disabled
     
     return success;
 
@@ -1530,6 +1456,7 @@ export default function nimaMemoryPlugin(api, config) {
       }
     }, 1000);
   }
+
 
   // ─── Single Hook: agent_end ───
   api.on("agent_end", async (event, ctx) => {

@@ -1,7 +1,7 @@
 # Installing NIMA Core
 
 > **Persistent memory for AI agents running on OpenClaw**
-> Zero-config by default. Unified SQLite backend (`nima.db`). Local embeddings. No API keys required.
+> Zero-config by default. SQLite backend. Local embeddings. No API keys required.
 
 ---
 
@@ -30,7 +30,7 @@ Done. Your bot now has persistent memory.
 ```text
 ~/.nima/
 ├── memory/
-│   └── nima.db           # Unified SQLite database (core + vector + graph)
+│   └── graph.sqlite      # SQLite database (10+ tables)
 ├── affect/
 │   └── affect_state.json # Emotional state
 └── logs/                 # Debug logs (optional)
@@ -71,41 +71,32 @@ Done. Your bot now has persistent memory.
   ┌─────────────┐     agent_end
   │ nima-memory │ ─────────────► 3-layer capture (input/contemplation/output)
   └─────────────┘                 4-phase noise filter
-       │                          Store in unified SQLite
+       │                          Store in SQLite
        ▼
-  DATABASE (~/.nima/memory/nima.db)
+  DATABASE (~/.nima/memory/graph.sqlite)
 ```
 
-### Event Processing Order
+### Hook Event Order
 
-When using the unified `memory` slot, three processors handle different lifecycle events:
-
-| Processor | Event | What It Does |
-|-----------|-------|--------------|
-| **Affect** | `message_received` | Detects emotions → Updates 7-affect state |
-| **Recall** | `before_agent_start` | Searches memories → Injects context |
-| **Capture** | `agent_end` | Captures conversation → Stores in DB |
-
-> **Note:** Legacy hook names (`nima-affect`, `nima-recall-live`, `nima-memory`) are still used internally but OpenClaw 3.x+ manages them through the unified `memory` slot.
+| Hook | Event | What It Does |
+|------|-------|--------------|
+| **nima-affect** | `message_received` | Detects emotions → Updates 7-affect state |
+| **nima-recall-live** | `before_agent_start` | Searches memories → Injects context |
+| **nima-memory** | `agent_end` | Captures conversation → Stores in DB |
 
 ---
 
-## Database Setup (NIMA 2.0 Unified Engine)
+## Database Setup
 
-NIMA now uses a **single database file** at `~/.nima/memory/nima.db`.
+### SQLite (Default — Recommended)
 
-### Unified SQLite + Extensions
+**Why SQLite?**
+- Zero configuration
+- Single file (`~/.nima/memory/graph.sqlite`)
+- Fast enough for most use cases
+- No external dependencies
 
-The NIMA 2.0 storage layer combines:
-
-- **SQLite** for core relational storage and operational durability
-- **FTS5** for lexical/full-text retrieval
-- **sqlite-vec** for in-database vector similarity search
-- **GraphQLite** for native graph operations (when available)
-
-This replaces the previous split backend model and removes cross-database sync complexity.
-
-**Primary tables created:**
+**Tables Created:**
 
 | Table | Purpose |
 |-------|---------|
@@ -113,7 +104,6 @@ This replaces the previous split backend model and removes cross-database sync c
 | `memory_edges` | Relationships between memories |
 | `memory_turns` | Conversation turn structure |
 | `memory_fts` | Full-text search (FTS5 virtual table) |
-| `memories_vec` | Vector index integration for semantic search |
 | `nima_insights` | Dream consolidation insights |
 | `nima_patterns` | Detected patterns |
 | `nima_dream_runs` | Dream cycle history |
@@ -121,81 +111,15 @@ This replaces the previous split backend model and removes cross-database sync c
 | `nima_pruner_runs` | Pruner history |
 | `nima_lucid_moments` | Spontaneous memory surfacing |
 
-**Location:** `~/.nima/memory/nima.db`
-
-### Optional Graph Mode (GraphQLite)
-
-GraphQLite is optional. When installed, NIMA enables native graph queries and algorithms over the same `nima.db` file.
-
-- If GraphQLite is present → graph-native query path is enabled
-- If GraphQLite is not present → NIMA falls back gracefully to SQL-based graph behavior
-
-No extra database file or backend switch is required.
-
-### Schema Initialization
-
-The database schema **auto-creates** on first run. No manual migration needed for fresh installs.
-
-**First-run behavior:**
-1. NIMA checks `~/.nima/memory/nima.db` exists
-2. If not, creates database with full schema
-3. Enables WAL mode for concurrent access
-4. Registers SQLite extensions (sqlite-vec, sqlean)
-
-**Verify initialization:**
-```bash
-# After first run, check tables exist
-sqlite3 ~/.nima/memory/nima.db ".tables"
-
-# Expected output:
-# memory_nodes  memory_edges  memory_turns  memory_fts
-# memories_vec  entities      knowledge_relations  ...
-```
-
-**Force re-initialization** (if schema corrupted):
-```bash
-# Backup first
-cp ~/.nima/memory/nima.db ~/.nima/memory/nima.db.backup.$(date +%s)
-
-# Re-init (preserves data, adds missing tables/columns)
-python3 -c "from nima_core.storage.unified_db import init_db; init_db()"
-```
+**Location:** `~/.nima/memory/graph.sqlite`
 
 ---
 
-## Plugin Configuration
+## Hook Configuration
 
-### Slot-Based Configuration (Recommended for NIMA 3.2.0+)
+### Adding to openclaw.json
 
-OpenClaw 3.x supports **plugin slots** — a unified memory slot that handles capture, recall, and affect in one plugin:
-
-Add to `~/.openclaw/openclaw.json`:
-
-```json
-{
-  "plugins": {
-    "slots": {
-      "memory": "nima-openclaw-plugin"
-    },
-    "entries": {
-      "nima-openclaw-plugin": {
-        "enabled": true,
-        "identity_name": "your_bot_name",
-        "baseline": "guardian",
-        "skipSubagents": true,
-        "skipHeartbeats": true,
-        "affectEnabled": true
-      }
-    }
-  }
-}
-```
-
-**Replace `your_bot_name`** with your agent's name (e.g., "lilu", "assistant", etc.)
-
-### Legacy Hook Configuration (Pre-3.2.0)
-
-For older OpenClaw versions, use individual hook entries:
+Add this to `~/.openclaw/openclaw.json`:
 
 ```json
 {
@@ -218,13 +142,15 @@ For older OpenClaw versions, use individual hook entries:
 }
 ```
 
+**Replace `your_bot_name`** with your agent's name (e.g., "lilu", "assistant", etc.)
+
 ### nima-memory (Captures Memories)
 
 **What it does:**
 - Captures 3 layers: input (user), contemplation (thinking), output (response)
 - Applies 4-phase noise filtering
 - Calculates Free Energy (FE) score for importance
-- Stores in unified `nima.db`
+- Stores in SQLite
 
 **Key config options:**
 
@@ -251,7 +177,7 @@ For older OpenClaw versions, use individual hook entries:
 | `skip_subagents` | `true` | Don't capture subagent sessions |
 | `skip_heartbeats` | `true` | Don't capture heartbeat messages |
 | `free_energy.min_threshold` | `0.2` | Minimum score to store (0.0-1.0) |
-| `database.backend` | `"sqlite"` | Unified backend (NIMA 2.0 uses `nima.db`) |
+| `database.backend` | `"sqlite"` | `"sqlite"` (only supported backend) |
 
 ### nima-recall-live (Injects Memories)
 
@@ -372,7 +298,7 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 3. Check logs: `tail -f ~/.nima/logs/nima-*.log`
 4. Is the database writable?
    ```bash
-   python3 -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.nima/memory/nima.db')); c.execute('SELECT 1'); print('OK')"
+   python3 -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.nima/memory/graph.sqlite')); c.execute('SELECT 1'); print('OK')"
    ```
 
 ### "Recall not injecting context"
@@ -383,18 +309,9 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 1. Is `nima-recall-live` enabled?
 2. Are there memories in the database?
    ```bash
-   sqlite3 ~/.nima/memory/nima.db "SELECT COUNT(*) FROM memory_nodes"
+   sqlite3 ~/.nima/memory/graph.sqlite "SELECT COUNT(*) FROM memory_nodes"
    ```
 3. Is the hook firing? Check for `[NIMA RECALL]` in logs
-
-### "Vector/graph features unavailable"
-
-**Symptoms:** Semantic vector recall degraded or graph-native features unavailable
-
-**Check/Fix:**
-1. Run `./scripts/doctor.sh` and verify `sqlite-vec` + GraphQLite checks
-2. Confirm you are on the NIMA 2.0 unified DB (`~/.nima/memory/nima.db`)
-3. Re-run install if extensions are missing: `./install.sh`
 
 ### "Database locked"
 
@@ -405,11 +322,11 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 **Fix:**
 ```bash
 # Check WAL mode is enabled
-sqlite3 ~/.nima/memory/nima.db "PRAGMA journal_mode"
+sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode"
 # Should return: wal
 
 # If not, enable it
-sqlite3 ~/.nima/memory/nima.db "PRAGMA journal_mode=WAL"
+sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode=WAL"
 ```
 
 ### "Hook not loading"
@@ -435,6 +352,9 @@ sqlite3 ~/.nima/memory/nima.db "PRAGMA journal_mode=WAL"
 | `NIMA_OLLAMA_MODEL` | — | Model name for Ollama embeddings |
 | `NIMA_LOG_LEVEL` | `INFO` | Logging verbosity |
 | `NIMA_DEBUG_RECALL` | — | Set to `1` for recall debugging |
+| `NIMA_SOMNI_ENABLED` | `1` | Enable SOMNI dream consolidation |
+| `NIMA_SOMNI_HEBBIAN_DECAY` | `0.95` | Hebbian edge decay rate per cycle |
+| `NIMA_SOMNI_VECTOR_DIM` | `512` | Dream vector dimensionality |
 
 ---
 
@@ -501,6 +421,14 @@ FTS5 virtual table for full-text search.
 - `nima_pruner_runs` — Pruner history
 - `nima_lucid_moments` — Spontaneous surfacing
 
+### SOMNI Tables (v4.0.0)
+
+- `dream_vectors` — Dream embedding vectors for consolidation
+- `somni_consolidation_runs` — SOMNI dream cycle history and metrics
+- `dream_memories` — Dream-generated synthetic memories
+- `hebbian_edges` — Hebbian association weights between memories
+- `ner_annotations` — Named entity recognition results per memory
+
 ---
 
 ## Cron Jobs
@@ -515,36 +443,36 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 |----------|----------|----------|---------|
 | `nima-dream-consolidation` | daily 2AM | **critical** | dream-consolidates memories → insights & patterns |
 | `nima-memory-pruner` | daily 2AM | **critical** | prunes low-value memories to keep DB lean |
-| `nima-embedding-index` | daily 3AM | **critical** | backfills sqlite-vec embeddings / semantic index |
+| `nima-embedding-index` | daily 3AM | **critical** | rebuilds FAISS/embedding index for semantic search |
 | `nima-precognition-miner` | daily 6AM | **critical** | mines patterns → generates precognitions |
 | `nima-precognitive-actions` | every 4h | **critical** | pre-warms context cache for session injection |
+| `nima-delta-scorer` | daily 3:30AM | recommended | scores memory deltas for importance/novelty |
 | `nima-deduplication` | weekly Sunday 4AM | recommended | deduplicates near-duplicate memories |
 | `lucid-memory-moments` | 4x/day (10AM/2PM/6PM/8PM) | recommended | spontaneous memory surfacing during active hours |
 
-> **Note:** `nima-delta-scorer` was listed in earlier versions but the module does not exist in the current repo. The entry below has been removed.
+### Adding All Cron Jobs
 
-### Required placeholders
+Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Replace:
+- `YOUR_NIMA_REPO` → path to your nima-core clone (e.g. `~/.nima/repo`)
+- `YOUR_PYTHON` → path to your venv Python (e.g. `~/.nima/venv/bin/python3`)
+- `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery notifications
 
-**Replace in every job below:**
-- `YOUR_NIMA_REPO` → absolute path to your `nima-core` checkout (e.g. `/home/user/.nima/repo` or `~/.nima/repo`)
-- `YOUR_PYTHON` → the Python interpreter that has `nima_core` installed. Run `which python3` or `uv run which python` to find yours. If using a venv, use `/path/to/venv/bin/python`.
-- `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery (use the bot to send `/start` if you don't know it)
-
-> **Platform notes:**
-> - **Linux/macOS native Python:** `YOUR_PYTHON` = `python3`
-> - **uv-managed installs:** `YOUR_PYTHON` = `/path/to/nima-core/.venv/bin/python`
-> - **Windows (Jac-style):** Use forward-slash paths, e.g. `C:/Users/YourUser/.openclaw/workspace/.venv/Scripts/python.exe` and set `PYTHONPATH` explicitly in the command string.
+> **Windows (Jac-style):** Use forward-slash paths for Python and set `PYTHONPATH` explicitly:
+> `C:/Users/YourUser/.openclaw/workspace/.venv/Scripts/python.exe`
 
 ```json
 [
   {
     "id": "nima-dream-consolidation",
+    "agentId": "main",
     "name": "nima-dream-consolidation",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA dream consolidation:\\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -c \"from nima_core.dream_consolidation import consolidate; r = consolidate(hours=24); print(f'Dreams: {r.get(\\'memories_in\\', 0)} memories, {r.get(\\'patterns\\', 0)} patterns, {r.get(\\'insights\\', 0)} insights')\"\\nReport the results.",
+      "message": "Run NIMA dream consolidation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -c \"import sys; sys.path.insert(0,'YOUR_NIMA_REPO'); from nima_core.dream_consolidation import consolidate; r=consolidate(hours=24); print(f'Dreams: {r.get(\\\"memories_in\\\",0)} memories, {r.get(\\\"patterns\\\",0)} patterns, {r.get(\\\"insights\\\",0)} insights')\". Report the results.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 600
     },
@@ -552,12 +480,15 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
   },
   {
     "id": "nima-memory-pruner",
+    "agentId": "main",
     "name": "nima-memory-pruner",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA memory pruning.\nCommand: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.memory_pruner --min-age 1 --live\nIf output says 'Nothing to prune.' output NOTHING and stop. Otherwise report how many memories were pruned, sessions distilled, and ghosts created.",
+      "message": "Run NIMA memory pruning. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.memory_pruner prune --hours 24. Report the results.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
@@ -565,25 +496,47 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
   },
   {
     "id": "nima-embedding-index",
+    "agentId": "main",
     "name": "nima-embedding-index",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 3 * * *", "tz": "America/New_York" },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA embedding backfill:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON YOUR_NIMA_REPO/openclaw_hooks/nima-memory/embeddings.py backfill 64\nIf output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
+      "message": "Run NIMA embedding backfill. Execute: VOYAGE_API_KEY=YOUR_VOYAGE_KEY NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON /path/to/embeddings.py backfill 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
   },
   {
+    "id": "nima-delta-scorer",
+    "agentId": "main",
+    "name": "nima-delta-scorer",
+    "enabled": true,
+    "schedule": { "kind": "cron", "expr": "30 3 * * *", "tz": "America/New_York" },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
+    "payload": {
+      "kind": "agentTurn",
+      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
+      "model": "anthropic/claude-sonnet-4-6",
+      "timeoutSeconds": 120
+    },
+    "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
+  },
+  {
     "id": "nima-precognition-miner",
+    "agentId": "main",
     "name": "nima-precognition-miner",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 6 * * *", "tz": "America/New_York" },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognition mining:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -c \"from nima_core.precognition import mine; import json; print(json.dumps(mine(), indent=2))\"\nIf the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"no_patterns\\\", output NOTHING and stop. Otherwise report how many patterns and precognitions were generated.",
+      "message": "Run NIMA precognition mining. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.precognition mine. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"no_patterns\\\", output NOTHING and stop. Otherwise report how many patterns and precognitions were generated.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 120
     },
@@ -591,12 +544,15 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
   },
   {
     "id": "nima-precognitive-actions",
+    "agentId": "main",
     "name": "nima-precognitive-actions",
     "enabled": true,
-    "schedule": { "kind": "cron", "expr": "0 */4 * * *", "tz": "America/New_York" },
+    "schedule": { "kind": "cron", "expr": "0 */4 * * *", "tz": "America/New_York", "staggerMs": 300000 },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognitive actions preparation:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.cognition.precog_actions prepare\nIf the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
+      "message": "Run NIMA precognitive actions preparation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.cognition.precog_actions prepare. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 60
     },
@@ -604,12 +560,15 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
   },
   {
     "id": "nima-deduplication",
+    "agentId": "main",
     "name": "nima-deduplication",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 4 * * 0", "tz": "America/New_York" },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA Darwinian deduplication:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db ~/.nima/memory/nima.db\nIf output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
+      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/graph.sqlite. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },
@@ -617,12 +576,15 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
   },
   {
     "id": "lucid-memory-moments",
+    "agentId": "main",
     "name": "lucid-memory-moments",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 10,14,18,20 * * *", "tz": "America/New_York" },
+    "sessionTarget": "isolated",
+    "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA lucid memory moments:\nPYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.lucid_moments\nIf the output is empty or contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report any lucid memories surfaced and why they were chosen.",
+      "message": "Run NIMA lucid memory moments. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.lucid_moments surface. If the output is empty or contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report any memories surfaced.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 60
     },
@@ -698,168 +660,6 @@ The winning tier is determined by vote across all active precognitions' detected
 3. **Test memory**: Have a conversation, then ask "what do you remember?"
 4. **Set up NIMA cron jobs** (see [Cron Jobs](#cron-jobs) above) for full cognitive lifecycle
 5. **Check the dashboard**: `python3 -m nima_core.dashboard` (optional)
-
----
-
-## Migrating from NIMA 3.1.x to 3.2.0
-
-If you have existing data from NIMA 3.1.x (pre-unified-storage era), migrate it into the unified database:
-
-### Automatic Migration (Recommended)
-
-```bash
-# Run the migration script
-python3 -m nima_core.storage.migrate_to_unified_db
-
-# Verify migration
-ls -lh ~/.nima/memory/nima.db
-```
-
-### What Gets Migrated
-
-| Data | Status | Notes |
-|------|--------|-------|
-| Memory nodes | ✅ Migrated | All text, embeddings, metadata |
-| Embeddings | ✅ Migrated | Re-indexed in sqlite-vec |
-| Graph edges | ✅ Migrated | Relationships preserved |
-| Affect history | ✅ Migrated | Emotional state timeline |
-| Raw transcripts | ⚠️ Optional | Large; migrate with `--include-raw` |
-
-### Post-Migration
-
-```bash
-# Old databases backed up to:
-~/.nima/memory/backup/
-├── graph.sqlite.bak          # Pre-migration graph
-├── embedding_cache.db.bak  # Old embeddings
-└── ladybug.lbug.bak        # Legacy Ladybug snapshot kept only as an archival backup
-
-# Remove backups after verifying:
-rm -rf ~/.nima/memory/backup/
-```
-
----
-
-## Manual Installation (If install.sh Fails)
-
-### Step 1: Python Dependencies
-
-Use the Python interpreter you plan to run in production. Native Python 3.14 is now a validated path, and a project-local uv environment also works well. A dedicated `~/.nima/venv` is no longer required.
-
-```bash
-# Native install (validated runtime path on Python 3.14+)
-python3 -m pip install nima-core
-
-# Or from a repo checkout with uv-managed dependencies
-uv sync
-uv run python -m pip install -e .
-
-# Optional extras
-python3 -m pip install "nima-core[vector,dev]"
-```
-
-### Step 2: SQLite Extensions (Critical)
-
-```bash
-# Required extensions
-python3 -m pip install sqlite-vec>=0.1.7
-python3 -m pip install sqlean.py>=3.50.4.5
-
-# Optional but recommended
-python3 -m pip install graphqlite  # For graph queries
-```
-
-### Step 3: Node.js Hooks
-
-```bash
-# Install hooks to OpenClaw extensions
-cp -r openclaw_hooks/nima-memory ~/.openclaw/extensions/
-cp -r openclaw_hooks/nima-recall-live ~/.openclaw/extensions/
-cp -r openclaw_hooks/nima-affect ~/.openclaw/extensions/
-
-# Install Node dependencies
-cd ~/.openclaw/extensions/nima-memory && npm install
-cd ~/.openclaw/extensions/nima-recall-live && npm install
-cd ~/.openclaw/extensions/nima-affect && npm install
-```
-
-### Step 4: Database Initialization
-
-```bash
-# Schema auto-creates on first run, or initialize manually:
-python3 -c "from nima_core.storage.unified_db import init_db; init_db()"
-
-# Verify
-ls -lh ~/.nima/memory/nima.db
-```
-
----
-
-## Troubleshooting
-
-### Issue: "sqlite-vec extension not found"
-
-**Cause**: Extension not installed or not in Python path.
-
-**Fix**:
-```bash
-python3 -m pip install sqlite-vec
-python3 -c "import sqlite_vec; print(sqlite_vec.loadable_path())"
-```
-
-### Issue: "Permission denied: ~/.nima/memory"
-
-**Fix**:
-```bash
-# Create directory with correct permissions
-mkdir -p ~/.nima/memory ~/.nima/affect ~/.nima/logs
-chmod 755 ~/.nima
-```
-
-### Issue: Schema version mismatch / "table not found"
-
-**Fix**: Force schema initialization:
-```bash
-# Backup first
-cp ~/.nima/memory/nima.db ~/.nima/memory/nima.db.backup
-
-# Re-initialize (preserves data, adds missing tables/columns)
-python3 -m nima_core.storage.unified_db --init
-```
-
-### Issue: Migration script fails
-
-**Common causes**:
-- Legacy source files are incomplete or corrupted
-- Migration was pointed at the wrong legacy data directory
-
-**Fix**:
-```bash
-# Dry run first
-python3 -m nima_core.storage.migrate_to_unified_db --dry-run
-
-# Verbose output
-python3 -m nima_core.storage.migrate_to_unified_db --verbose
-
-# Force migration (skip validation)
-python3 -m nima_core.storage.migrate_to_unified_db --force
-```
-
-### Issue: "nima.db locked" / Database busy
-
-**Cause**: Another process holding the database.
-
-**Fix**:
-```bash
-# Check for zombie processes
-ps aux | grep nima
-
-# If gateway is stuck
-openclaw gateway stop
-
-# Force unlock (last resort)
-rm -f ~/.nima/memory/nima.db-journal ~/.nima/memory/nima.db-wal
-```
 
 ---
 

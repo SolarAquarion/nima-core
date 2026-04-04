@@ -38,13 +38,12 @@ Co-Authored-By: Nova <nova@nova.ai>
 from __future__ import annotations
 
 import logging
+import os
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-from nima_core.config import NIMA_DB_PATH
-from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +94,6 @@ END;
 # Dataclass
 # ---------------------------------------------------------------------------
 
-
 @dataclass
 class Case:
     situation: str
@@ -136,7 +134,6 @@ class Case:
 # CaseMemory
 # ---------------------------------------------------------------------------
 
-
 class CaseMemory:
     """
     Stores and retrieves case memories: situation → action → outcome.
@@ -148,7 +145,8 @@ class CaseMemory:
     MIN_CONFIDENCE = 0.5  # Below this, case is not returned
 
     def __init__(self, db_path: Optional[str] = None) -> None:
-        self._db_path = str(Path(db_path) if db_path else NIMA_DB_PATH)
+        from nima_core.config import NIMA_DB_PATH
+        self._db_path = db_path or str(NIMA_DB_PATH)
         self._ensure_schema()
 
     # ------------------------------------------------------------------
@@ -193,12 +191,7 @@ class CaseMemory:
                 ),
             )
             conn.commit()
-            logger.debug(
-                "[case_memory] stored case id=%d domain=%s conf=%.2f",
-                cur.lastrowid,
-                domain,
-                confidence,
-            )
+            logger.debug("[case_memory] stored case id=%d domain=%s conf=%.2f", cur.lastrowid, domain, confidence)
             return cur.lastrowid
         finally:
             conn.close()
@@ -328,6 +321,7 @@ class CaseMemory:
 
     def _ensure_schema(self) -> None:
         try:
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
             conn = self._connect()
             conn.executescript(_CASE_MEMORY_DDL)
             conn.commit()
@@ -335,8 +329,8 @@ class CaseMemory:
         except Exception as exc:
             logger.warning("[case_memory] _ensure_schema: %s", exc)
 
-    def _connect(self):
-        conn = get_unified_conn(self._db_path)
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path, timeout=5.0)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
@@ -345,7 +339,6 @@ class CaseMemory:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
 
 def _row_to_case(row: tuple) -> Case:
     return Case(
@@ -365,10 +358,9 @@ def _row_to_case(row: tuple) -> Case:
 def _sanitize_fts_query(text: str) -> str:
     """Sanitize text for FTS5 MATCH query — remove special chars."""
     import re
-
     # Remove FTS5 special chars
     clean = re.sub(r'["\'\*\:\(\)\^\~\!\-]', " ", text)
-    clean = re.sub(r"\s+", " ", clean).strip()
+    clean = re.sub(r'\s+', " ", clean).strip()
     # FTS5 requires tokens, not empty string
     tokens = [t for t in clean.split() if len(t) >= 2]
     if not tokens:

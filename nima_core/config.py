@@ -45,25 +45,18 @@ def get_db_path() -> str:
 
 NIMA_HOME: Path = Path(os.path.expanduser(os.environ.get("NIMA_HOME", "~/.nima")))
 
-# NIMA 2.0+: Unified SQLite database (single file with extensions)
-# Primary runtime store: ~/.nima/memory/nima.db
-# This replaces graph.sqlite + embedding_cache.db for active operation.
-# Legacy paths remain available only for backward compatibility / migration.
+# Canonical DB path (consolidates NIMA_DB, NIMA_SQLITE_DB, NIMA_DB_PATH)
 NIMA_DB_PATH: Path = Path(
     os.path.expanduser(
         os.environ.get(
             "NIMA_DB_PATH",
-            str(NIMA_HOME / "memory" / "nima.db"),
-        )
-    )
-)
-
-# Legacy compatibility path (pre-NIMA-2.0): ~/.nima/memory/graph.sqlite
-NIMA_LEGACY_DB_PATH: Path = Path(
-    os.path.expanduser(
-        os.environ.get(
-            "NIMA_LEGACY_DB_PATH",
-            str(NIMA_HOME / "memory" / "graph.sqlite"),
+            os.environ.get(
+                "NIMA_DB",
+                os.environ.get(
+                    "NIMA_SQLITE_DB",
+                    str(NIMA_HOME / "memory" / "nima.db"),
+                ),
+            ),
         )
     )
 )
@@ -150,7 +143,47 @@ NIMA_TRACKED_FILES: str = os.environ.get(
 )
 
 
-# ── Storage backend ───────────────────────────────────────────────────────────
-# Canonical runtime backend is unified SQLite only.
-NIMA_DB_BACKEND: str = "sqlite"
-NIMA_USE_LADYBUG: bool = False
+# ── API server ───────────────────────────────────────────────────────────
+NIMA_API_PORT: int = _get_env_int("NIMA_API_PORT", 8766)
+NIMA_API_HOST: str = os.environ.get("NIMA_API_HOST", "127.0.0.1")
+
+# ── NER / memory graph ──────────────────────────────────────────────────
+NER_ENABLED: bool = os.environ.get("NER_ENABLED", "") == "1"
+NIMA_NER_BACKFILL_LIMIT: int = _get_env_int("NIMA_NER_BACKFILL_LIMIT", 50)
+NIMA_NER_BACKFILL_ENABLED: bool = os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1") == "1"
+NIMA_MEMORY_GRAPH_PATH: Path = Path(
+    os.path.expanduser(
+        os.environ.get(
+            "NIMA_MEMORY_GRAPH_PATH",
+            str(NIMA_HOME / "memory" / "memory_graph.db"),
+        )
+    )
+)
+
+# ── Delta scorer ─────────────────────────────────────────────────────────
+DELTA_DECAY_RATE: float = _get_env_float("DELTA_DECAY_RATE", 0.01)
+DELTA_GHOST_THRESH: float = _get_env_float("DELTA_GHOST_THRESH", 0.05)
+DELTA_BATCH_SIZE: int = _get_env_int("DELTA_BATCH_SIZE", 500)
+DELTA_DRY_RUN: bool = os.environ.get("DELTA_DRY_RUN", "0").strip() == "1"
+
+# ── Session key ──────────────────────────────────────────────────────────
+OPENCLAW_SESSION_KEY: str = os.environ.get("OPENCLAW_SESSION_KEY", "cron")
+
+# ── SOMNI consolidation (uncertainty-gated dream engine) ─────────────────
+SOMNI_ENABLED: bool = os.environ.get("SOMNI_ENABLED", "1") == "1"
+SOMNI_CONSOLIDATION_PERCENTILE: float = _get_env_float("SOMNI_CONSOLIDATION_PERCENTILE", 0.30)
+SOMNI_SLEEP_LEARNING_RATE: float = _get_env_float("SOMNI_SLEEP_LEARNING_RATE", 0.03)
+SOMNI_DREAM_RATIO: float = _get_env_float("SOMNI_DREAM_RATIO", 0.4)
+SOMNI_NOISE_STD: float = _get_env_float("SOMNI_NOISE_STD", 0.02)
+SOMNI_SLEEP_EPOCHS: int = _get_env_int("SOMNI_SLEEP_EPOCHS", 3)
+SOMNI_K_NEIGHBORS: int = _get_env_int("SOMNI_K_NEIGHBORS", 10)
+SOMNI_MAX_DREAM_MEMORIES: int = _get_env_int("SOMNI_MAX_DREAM_MEMORIES", 20)
+SOMNI_MIN_CLUSTER_SIZE: int = _get_env_int("SOMNI_MIN_CLUSTER_SIZE", 3)
+SOMNI_VOLATILITY_WINDOW_HOURS: float = _get_env_float("SOMNI_VOLATILITY_WINDOW_HOURS", 2.0)
+
+# Uncertainty component weights (must sum to 1.0)
+SOMNI_W_ISOLATION: float = _get_env_float("SOMNI_W_ISOLATION", 0.30)
+SOMNI_W_RECALL: float = _get_env_float("SOMNI_W_RECALL", 0.20)
+SOMNI_W_HEBBIAN: float = _get_env_float("SOMNI_W_HEBBIAN", 0.20)
+SOMNI_W_VOLATILITY: float = _get_env_float("SOMNI_W_VOLATILITY", 0.15)
+SOMNI_W_DRIFT: float = _get_env_float("SOMNI_W_DRIFT", 0.15)
