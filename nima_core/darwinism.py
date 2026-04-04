@@ -222,7 +222,7 @@ class DarwinianEngine:
         try:
             rows = conn.execute(
                 """
-                SELECT id, embedding, text, strength
+                SELECT id, embedding, text, strength, COALESCE(uncertainty, 0.5) as uncertainty
                 FROM memory_nodes
                 WHERE is_ghost = 0
                   AND strength > 0.1
@@ -250,6 +250,7 @@ class DarwinianEngine:
                 "embedding": r["embedding"],
                 "text": str(r["text"] or ""),
                 "strength": float(r["strength"] or 1.0),
+                "uncertainty": float(r["uncertainty"] if r["uncertainty"] is not None else 0.5),
             }
             for r in rows
         ]
@@ -315,10 +316,12 @@ class DarwinianEngine:
             if len(group) < 2:
                 continue
 
-            # Survivor: highest strength, then longest text
-            survivor = max(
-                group, key=lambda x: (x.get("strength", 1.0), len(x["text"]))
-            )
+            # Survivor: uncertainty-aware composite fitness
+            survivor = max(group, key=lambda x: (
+                (1.0 - x.get("uncertainty", 0.5)) * 0.4 +  # certainty bonus
+                x.get("strength", 1.0) * 0.4 +              # existing strength
+                min(1.0, len(x.get("text", "")) / 500) * 0.2  # text richness
+            ))
             losers = [m for m in group if m["id"] != survivor["id"]]
 
             logger.info(

@@ -571,6 +571,10 @@ class DreamConsolidator:
           8. (Optional) Sync to LadybugDB
           9. (Optional) Run Darwinian memory consolidation
 
+        When SOMNI_ENABLED is set, delegates to the three-phase
+        uncertainty-gated consolidator. Falls back to the linear
+        pipeline on any SOMNI failure.
+
         Args:
             hours: Lookback window in hours (default: from env or 24)
             verbose: If True, log progress messages
@@ -581,6 +585,25 @@ class DreamConsolidator:
                        vsa_available, insight_details, pattern_details,
                        dry_run, darwinism
         """
+        # SOMNI delegation: uncertainty-gated three-phase consolidation
+        from nima_core.config import SOMNI_ENABLED
+
+        if SOMNI_ENABLED:
+            try:
+                from nima_core.dream.somni_consolidator import SOMNIConsolidator
+                from nima_core.dream.uncertainty_scorer import UncertaintyScorer
+
+                scorer = UncertaintyScorer(db_path=str(self.db_path))
+                somni = SOMNIConsolidator(
+                    base_consolidator=self, uncertainty_scorer=scorer
+                )
+                return somni.run(hours=hours, verbose=verbose)
+            except Exception as e:
+                logger.warning(
+                    "SOMNI consolidation failed, falling back to linear: %s", e
+                )
+                # Fall through to existing pipeline
+
         if not self.db_path.exists():
             summary = f"Database not found: {self.db_path}"
             if self.dry_run:

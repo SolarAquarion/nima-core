@@ -52,6 +52,8 @@ _ALLOWED_TABLES = frozenset(
         "tool_call_memories",
         "memories_vec",
         "dream_vectors",
+        "somni_consolidation_runs",
+        "dream_memories",
     }
 )
 
@@ -312,6 +314,37 @@ def _create_schema(conn: Any) -> None:
             session_id TEXT PRIMARY KEY,
             vector BLOB NOT NULL,
             created_at INTEGER NOT NULL
+        );
+
+        -- SOMNI consolidation run tracking
+        CREATE TABLE IF NOT EXISTS somni_consolidation_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            ended_at INTEGER,
+            memories_scored INTEGER DEFAULT 0,
+            memories_selected INTEGER DEFAULT 0,
+            memories_reactivated INTEGER DEFAULT 0,
+            memories_integrated INTEGER DEFAULT 0,
+            memories_stabilized INTEGER DEFAULT 0,
+            uncertainty_threshold REAL,
+            dream_memories_generated INTEGER DEFAULT 0,
+            hebbian_edges_strengthened INTEGER DEFAULT 0,
+            bot_name TEXT
+        );
+
+        -- Dream-generated memories
+        CREATE TABLE IF NOT EXISTS dream_memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_cluster TEXT NOT NULL,
+            text TEXT NOT NULL,
+            embedding BLOB,
+            uncertainty REAL DEFAULT 0.3,
+            layer TEXT DEFAULT 'dream',
+            created_at INTEGER NOT NULL,
+            consolidation_session TEXT,
+            strength REAL DEFAULT 0.6
         );
 
         -- Indexes

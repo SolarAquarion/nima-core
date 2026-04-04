@@ -627,6 +627,30 @@ def get_default_migrations() -> List[Migration]:
         )
     )
 
+    # Migration 9: SOMNI uncertainty & consolidation columns on memory_nodes
+    migrations.append(
+        Migration(
+            version=9,
+            name="somni_uncertainty_columns",
+            description=(
+                "Add SOMNI-NIMA columns (uncertainty, consolidation_epoch, "
+                "last_consolidated, neighbor_mean_sim) to memory_nodes"
+            ),
+            sql="""
+            ALTER TABLE memory_nodes ADD COLUMN uncertainty REAL DEFAULT 0.5;
+            ALTER TABLE memory_nodes ADD COLUMN consolidation_epoch INTEGER DEFAULT 0;
+            ALTER TABLE memory_nodes ADD COLUMN last_consolidated INTEGER;
+            ALTER TABLE memory_nodes ADD COLUMN neighbor_mean_sim REAL;
+
+            CREATE INDEX IF NOT EXISTS idx_memory_nodes_uncertainty
+            ON memory_nodes(uncertainty);
+
+            CREATE INDEX IF NOT EXISTS idx_memory_nodes_consolidation_epoch
+            ON memory_nodes(consolidation_epoch)
+        """,
+        )
+    )
+
     return migrations
 
 

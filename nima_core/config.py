@@ -168,3 +168,22 @@ DELTA_DRY_RUN: bool = os.environ.get("DELTA_DRY_RUN", "0").strip() == "1"
 
 # ── Session key ──────────────────────────────────────────────────────────
 OPENCLAW_SESSION_KEY: str = os.environ.get("OPENCLAW_SESSION_KEY", "cron")
+
+# ── SOMNI consolidation (uncertainty-gated dream engine) ─────────────────
+SOMNI_ENABLED: bool = os.environ.get("SOMNI_ENABLED", "1") == "1"
+SOMNI_CONSOLIDATION_PERCENTILE: float = _get_env_float("SOMNI_CONSOLIDATION_PERCENTILE", 0.30)
+SOMNI_SLEEP_LEARNING_RATE: float = _get_env_float("SOMNI_SLEEP_LEARNING_RATE", 0.03)
+SOMNI_DREAM_RATIO: float = _get_env_float("SOMNI_DREAM_RATIO", 0.4)
+SOMNI_NOISE_STD: float = _get_env_float("SOMNI_NOISE_STD", 0.02)
+SOMNI_SLEEP_EPOCHS: int = _get_env_int("SOMNI_SLEEP_EPOCHS", 3)
+SOMNI_K_NEIGHBORS: int = _get_env_int("SOMNI_K_NEIGHBORS", 10)
+SOMNI_MAX_DREAM_MEMORIES: int = _get_env_int("SOMNI_MAX_DREAM_MEMORIES", 20)
+SOMNI_MIN_CLUSTER_SIZE: int = _get_env_int("SOMNI_MIN_CLUSTER_SIZE", 3)
+SOMNI_VOLATILITY_WINDOW_HOURS: float = _get_env_float("SOMNI_VOLATILITY_WINDOW_HOURS", 2.0)
+
+# Uncertainty component weights (must sum to 1.0)
+SOMNI_W_ISOLATION: float = _get_env_float("SOMNI_W_ISOLATION", 0.30)
+SOMNI_W_RECALL: float = _get_env_float("SOMNI_W_RECALL", 0.20)
+SOMNI_W_HEBBIAN: float = _get_env_float("SOMNI_W_HEBBIAN", 0.20)
+SOMNI_W_VOLATILITY: float = _get_env_float("SOMNI_W_VOLATILITY", 0.15)
+SOMNI_W_DRIFT: float = _get_env_float("SOMNI_W_DRIFT", 0.15)

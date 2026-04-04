@@ -200,7 +200,10 @@ class LucidMoments:
 
     # ── Candidate scoring ─────────────────────────────────────────────────────
 
-    def _score_memory(self, text: str, timestamp_ms: float, layer: str) -> float:
+    def _score_memory(
+        self, text: str, timestamp_ms: float, layer: str,
+        uncertainty: float = 0.5, last_consolidated: float = 0.0,
+    ) -> float:
         """Score a memory for flashback candidacy (0 = skip, >0 = candidate)."""
         now_ms = datetime.now().timestamp() * 1000
         age_days = (now_ms - float(timestamp_ms or now_ms)) / 86_400_000
@@ -228,8 +231,21 @@ class LucidMoments:
             sum(1 for w in self.warm_keywords if w in text_lower) / 3,
         )
 
+        certainty = 1.0 - uncertainty
+        # consolidation_recency: Gaussian peak at 7 days post-consolidation, spread 5
+        if last_consolidated:
+            days_since = (now_ms - last_consolidated) / 86_400_000
+            consol_recency = math.exp(-0.5 * ((days_since - 7.0) / 5.0) ** 2)
+        else:
+            consol_recency = 0.0  # never consolidated
+
         return round(
-            0.35 * age_score + 0.25 * layer_bonus + 0.20 * richness + 0.20 * warm_score,
+            0.25 * age_score +
+            0.20 * layer_bonus +
+            0.15 * richness +
+            0.15 * warm_score +
+            0.15 * certainty +
+            0.10 * consol_recency,
             3,
         )
 
@@ -269,7 +285,7 @@ class LucidMoments:
         try:
             rows = src.execute(
                 """
-                SELECT id, text, timestamp, layer
+                SELECT id, text, timestamp, layer, COALESCE(uncertainty, 0.5) as uncertainty, last_consolidated
                 FROM memory_nodes
                 WHERE is_ghost = 0
                   AND layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
@@ -297,6 +313,8 @@ class LucidMoments:
             text = row[1]
             ts_ms = row[2]
             layer = row[3]
+            unc = float(row[4]) if row[4] is not None else 0.5
+            last_consol = float(row[5]) if row[5] is not None else 0.0
             mid_str = str(mid) if mid is not None else ""
             if mid_str in suppressed or mid_str in recently_surfaced:
                 continue
@@ -305,7 +323,10 @@ class LucidMoments:
                 continue
             if not self._passes_safety(text):
                 continue
-            score = self._score_memory(str(text or ""), ts, str(layer or ""))
+            score = self._score_memory(
+                str(text or ""), ts, str(layer or ""),
+                uncertainty=unc, last_consolidated=last_consol,
+            )
             if score > 0.1:
                 candidates.append(
                     {

@@ -26,6 +26,7 @@ from typing import List, Optional
 
 __all__ = [
     "blend_dream_vector",
+    "blend_dream_vector_noisy",
     "has_numpy",
 ]
 
@@ -75,3 +76,21 @@ except ImportError:
 def has_numpy() -> bool:
     """Check if numpy-based VSA is available."""
     return _HAS_NUMPY
+
+
+def blend_dream_vector_noisy(embeddings: List, noise_std: float = 0.02) -> Optional["np.ndarray"]:
+    """VSA blend with Gaussian noise injection for generalization.
+
+    Blends embeddings via VSA binding, then adds Gaussian noise
+    and re-normalizes. Returns None if numpy is unavailable or
+    no valid embeddings are provided.
+    """
+    if not _HAS_NUMPY:
+        return None
+    base = blend_dream_vector(embeddings)
+    if base is None:
+        return None
+    noise = np.random.normal(0, noise_std, base.shape)
+    noisy = base + noise
+    norm = np.linalg.norm(noisy)
+    return noisy / norm if norm > 0 else noisy

@@ -99,6 +99,35 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
         vector BLOB NOT NULL,
         created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS somni_consolidation_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        memories_scored INTEGER DEFAULT 0,
+        memories_selected INTEGER DEFAULT 0,
+        memories_reactivated INTEGER DEFAULT 0,
+        memories_integrated INTEGER DEFAULT 0,
+        memories_stabilized INTEGER DEFAULT 0,
+        uncertainty_threshold REAL,
+        dream_memories_generated INTEGER DEFAULT 0,
+        hebbian_edges_strengthened INTEGER DEFAULT 0,
+        bot_name TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS dream_memories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_cluster TEXT NOT NULL,
+        text TEXT NOT NULL,
+        embedding BLOB,
+        uncertainty REAL DEFAULT 0.3,
+        layer TEXT DEFAULT 'dream',
+        created_at INTEGER NOT NULL,
+        consolidation_session TEXT,
+        strength REAL DEFAULT 0.6
+    );
     """)
     conn.commit()
 

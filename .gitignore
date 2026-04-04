@@ -112,8 +112,8 @@ nima_core/storage/data/*.sqlite
 scripts/migrate_to_*.py
 openclaw_hooks/nima-memory/migrate_to_ladybug.py
 
-# Loose root-level test/verify scripts
-test_*.py
-verify_*.py
+# Loose root-level test/verify scripts (not tests/ directory)
+/test_*.py
+/verify_*.py
 openclaw_hooks/skill-router/
 SIMPLIFIED_PLUGIN_PROPOSAL.md

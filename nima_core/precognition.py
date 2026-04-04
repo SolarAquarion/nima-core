@@ -213,7 +213,7 @@ class NimaPrecognition:
         try:
             rows = src.execute(
                 """
-                SELECT timestamp, who, text, summary, themes
+                SELECT timestamp, who, text, summary, themes, COALESCE(uncertainty, 0.5) as uncertainty
                 FROM memory_nodes
                 WHERE is_ghost = 0
                   AND timestamp >= ?
@@ -235,11 +235,12 @@ class NimaPrecognition:
             text = row[2]
             summary = row[3]
             themes = row[4]
+            unc = float(row[5]) if row[5] is not None else 0.5
             try:
                 dt = datetime.fromtimestamp(float(ts_ms) / 1000)
                 bucket = f"{dt.strftime('%A')}_{dt.hour:02d}"
                 time_buckets[bucket].append(
-                    {"who": who, "text": text, "summary": summary, "themes": themes}
+                    {"who": who, "text": text, "summary": summary, "themes": themes, "uncertainty": unc}
                 )
             except Exception:
                 continue
@@ -272,6 +273,8 @@ class NimaPrecognition:
                 theme_counts.items(), key=lambda x: x[1], reverse=True
             )[:5]
             if top_who or top_themes:
+                # Weight confidence by mean certainty of source memories
+                mean_certainty = sum(1.0 - m.get("uncertainty", 0.5) for m in mems) / max(len(mems), 1)
                 patterns.append(
                     {
                         "bucket": bucket,
@@ -281,7 +284,7 @@ class NimaPrecognition:
                         "sample_memories": [
                             (m["summary"] or m["text"] or "")[:100] for m in mems[:3]
                         ],
-                        "confidence": min(len(mems) / 10, 1.0),
+                        "confidence": min(len(mems) / 10, 1.0) * (0.5 + 0.5 * mean_certainty),
                     }
                 )
 
