@@ -44,6 +44,28 @@ except ImportError:
     from nima_core.precognition.predictor import PrecognitionPredictor, filter_patterns
     from nima_core.precognition.storage import PrecognitionStorage
 
+# V2 components — optional imports (graceful degradation if not yet available)
+_V2_AVAILABLE = False
+try:
+    from .miners import (
+        TemporalMarkov,
+        SequenceNGram,
+        EntityLifecycle,
+        AffectDynamics,
+        MinerResult,
+    )
+    from .predictors import (
+        CascadePredictor,
+        HebbianSpreader,
+        AffectTrajectory,
+        PredictionResult,
+    )
+    from .scoring import rrf_aggregate, EMAWeightTracker
+    from .feedback import FeedbackRecorder
+    _V2_AVAILABLE = True
+except ImportError:
+    pass
+
 
 def mine(**kwargs: Any) -> Dict[str, Any]:
     """Run the precognition mining cycle for cron-style callers.
@@ -93,3 +115,22 @@ __all__ = [
     "CircuitState",
     "filter_patterns",
 ]
+
+if _V2_AVAILABLE:
+    __all__.extend([
+        # V2 miners
+        "TemporalMarkov",
+        "SequenceNGram",
+        "EntityLifecycle",
+        "AffectDynamics",
+        "MinerResult",
+        # V2 predictors
+        "CascadePredictor",
+        "HebbianSpreader",
+        "AffectTrajectory",
+        "PredictionResult",
+        # V2 scoring & feedback
+        "rrf_aggregate",
+        "EMAWeightTracker",
+        "FeedbackRecorder",
+    ])

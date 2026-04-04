@@ -29,11 +29,14 @@ Usage:
 from __future__ import annotations
 
 import logging
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from nima_core.config import NIMA_DB_PATH
 from nima_core.llm_config import resolve_llm_config
+from nima_core.storage.unified_db import get_unified_conn
 
 from .circuit_breaker import CircuitBreaker
 from .context_generator import ContextGenerator
@@ -78,6 +81,7 @@ class NimaPrecognition:
         min_pattern_confidence: float = 0.35,
         min_prediction_confidence: float = 0.4,
         min_predictions_to_store: int = 1,
+        v2_enabled: bool = True,
     ):
         # Paths
         if db_path is not None:
@@ -104,11 +108,25 @@ class NimaPrecognition:
         self.min_prediction_confidence = float(min_prediction_confidence)
         self.min_predictions_to_store = max(1, int(min_predictions_to_store))
 
+        # V2 pipeline toggle
+        self.v2_enabled = v2_enabled
+
         # Component instances (lazy init)
         self._miner: Optional[PatternMiner] = None
         self._predictor: Optional[PrecognitionPredictor] = None
         self._storage: Optional[PrecognitionStorage] = None
         self._context_gen: Optional[ContextGenerator] = None
+
+        # V2 component instances (lazy init, all Optional)
+        self._temporal_markov: Optional[Any] = None
+        self._sequence_ngram: Optional[Any] = None
+        self._entity_lifecycle: Optional[Any] = None
+        self._affect_dynamics: Optional[Any] = None
+        self._cascade_predictor: Optional[Any] = None
+        self._hebbian_spreader: Optional[Any] = None
+        self._affect_trajectory: Optional[Any] = None
+        self._ema_tracker: Optional[Any] = None
+        self._feedback_recorder: Optional[Any] = None
 
         # Circuit breaker for storage operations
         self._storage_breaker = CircuitBreaker(
@@ -161,6 +179,16 @@ class NimaPrecognition:
         self._miner = None
         self._predictor = None
         self._context_gen = None
+        # V2 component cleanup
+        self._temporal_markov = None
+        self._sequence_ngram = None
+        self._entity_lifecycle = None
+        self._affect_dynamics = None
+        self._cascade_predictor = None
+        self._hebbian_spreader = None
+        self._affect_trajectory = None
+        self._ema_tracker = None
+        self._feedback_recorder = None
 
     def __enter__(self) -> "NimaPrecognition":
         return self
@@ -229,8 +257,7 @@ class NimaPrecognition:
             return 0
 
         try:
-            with self.storage:
-                return self.storage.store_predictions(precognitions)
+            return self.storage.store_predictions(precognitions)
         except Exception as e:
             logger.error("Failed to store precognitions: %s", e)
             self._storage_breaker._on_failure()
@@ -245,8 +272,7 @@ class NimaPrecognition:
             return []
 
         try:
-            with self.storage:
-                return self.storage.get_relevant(task, top_k=top_k)
+            return self.storage.get_relevant(task, top_k=top_k)
         except Exception as e:
             logger.error("Failed to retrieve precognitions: %s", e)
             self._storage_breaker._on_failure()
@@ -261,10 +287,314 @@ class NimaPrecognition:
 
         return self._context_gen.inject(task, relevant, top_k)
 
+    # ── V2 Pipeline ────────────────────────────────────────────────────────────
+
+    def _init_v2_miners(self) -> None:
+        """Lazily initialize V2 miner instances."""
+        if self._temporal_markov is None:
+            from .miners import TemporalMarkov
+            self._temporal_markov = TemporalMarkov(lookback_days=self.lookback_days)
+        if self._sequence_ngram is None:
+            from .miners import SequenceNGram
+            self._sequence_ngram = SequenceNGram()
+        if self._entity_lifecycle is None:
+            from .miners import EntityLifecycle
+            self._entity_lifecycle = EntityLifecycle()
+        if self._affect_dynamics is None:
+            from .miners import AffectDynamics
+            self._affect_dynamics = AffectDynamics(lookback_days=self.lookback_days)
+
+    def _init_v2_predictors(self) -> None:
+        """Lazily initialize V2 predictor instances."""
+        if self._cascade_predictor is None:
+            from .predictors import CascadePredictor
+            self._cascade_predictor = CascadePredictor()
+        if self._hebbian_spreader is None:
+            from .predictors import HebbianSpreader
+            self._hebbian_spreader = HebbianSpreader()
+        if self._affect_trajectory is None:
+            from .predictors import AffectTrajectory
+            self._affect_trajectory = AffectTrajectory()
+
+    def _init_v2_scoring(self) -> None:
+        """Lazily initialize V2 scoring/feedback instances."""
+        if self._ema_tracker is None:
+            from .scoring import EMAWeightTracker
+            self._ema_tracker = EMAWeightTracker(storage=self.storage)
+        if self._feedback_recorder is None:
+            try:
+                from .feedback import FeedbackRecorder
+                self._feedback_recorder = FeedbackRecorder(
+                    storage=self.storage, ema_tracker=self._ema_tracker
+                )
+            except ImportError:
+                logger.debug("FeedbackRecorder not available, skipping")
+
+    def _entity_names_to_node_ids(
+        self, conn: Any, names: List[str]
+    ) -> List[int]:
+        """Map entity names to recent memory node IDs."""
+        if not names:
+            return []
+        placeholders = ",".join("?" for _ in names)
+        try:
+            rows = conn.execute(
+                f"""SELECT DISTINCT mn.id FROM memory_nodes mn
+                    JOIN memory_entities me ON me.memory_id = mn.id
+                    JOIN entities e ON e.id = me.entity_id
+                    WHERE e.name IN ({placeholders}) AND mn.is_ghost = 0
+                    ORDER BY mn.timestamp DESC LIMIT 100""",
+                names,
+            ).fetchall()
+            return [r[0] for r in rows]
+        except Exception as exc:
+            logger.warning("Entity-to-node-id mapping failed: %s", exc)
+            return []
+
+    def run_v2_pipeline(self) -> Dict[str, Any]:
+        """Run the V2 algorithmic pipeline: miners -> predictors -> RRF -> store."""
+        from .scoring import rrf_aggregate
+        from .predictors import PredictionResult
+        from .miners import MinerResult
+
+        stats: Dict[str, Any] = {"timings_ms": {}}
+        pipeline_start = time.time()
+
+        if self.db_path is None:
+            return {"status": "error", "reason": "no db_path configured"}
+
+        # Open connection
+        t0 = time.time()
+        conn = get_unified_conn(self.db_path)
+        stats["timings_ms"]["conn"] = round((time.time() - t0) * 1000, 1)
+
+        try:
+            return self._run_v2_pipeline_body(conn, stats, pipeline_start)
+        finally:
+            conn.close()
+
+    def _run_v2_pipeline_body(
+        self,
+        conn: Any,
+        stats: Dict[str, Any],
+        pipeline_start: float,
+    ) -> Dict[str, Any]:
+        """Inner body of run_v2_pipeline, called within try/finally for conn.close()."""
+        from .scoring import rrf_aggregate
+        from .predictors import PredictionResult
+        from .miners import MinerResult
+
+        # Initialize V2 components lazily
+        self._init_v2_miners()
+        self._init_v2_predictors()
+        self._init_v2_scoring()
+
+        # ── Feedback pass ────────────────────────────────────────────────────
+        feedback_stats: Dict[str, int] = {}
+        if self._feedback_recorder is not None:
+            try:
+                t0 = time.time()
+                feedback_stats = self._feedback_recorder.record_matches(conn)
+                stats["timings_ms"]["feedback"] = round((time.time() - t0) * 1000, 1)
+            except Exception as exc:
+                logger.error("V2 feedback pass failed: %s", exc)
+        stats["feedback"] = feedback_stats
+
+        # ── Mining pass ──────────────────────────────────────────────────────
+        markov_result = MinerResult(pattern_type="temporal_markov")
+        ngram_result = MinerResult(pattern_type="sequence_ngram")
+        lifecycle_result = MinerResult(pattern_type="entity_lifecycle")
+        affect_result = MinerResult(pattern_type="affect_dynamics")
+        sessions: List[Any] = []
+
+        # 1. TemporalMarkov
+        try:
+            t0 = time.time()
+            markov_result = self._temporal_markov.mine(conn)
+            stats["timings_ms"]["temporal_markov"] = round((time.time() - t0) * 1000, 1)
+            sessions = markov_result.metadata.get("sessions", [])
+        except Exception as exc:
+            logger.error("TemporalMarkov failed: %s", exc)
+
+        # 2. SequenceNGram (uses sessions from Markov)
+        try:
+            t0 = time.time()
+            ngram_result = self._sequence_ngram.mine_from_sessions(sessions)
+            stats["timings_ms"]["sequence_ngram"] = round((time.time() - t0) * 1000, 1)
+        except Exception as exc:
+            logger.error("SequenceNGram failed: %s", exc)
+
+        # 3. EntityLifecycle (readiness-gated)
+        try:
+            t0 = time.time()
+            if self._entity_lifecycle.check_readiness(conn):
+                # Weekly extended lookback on Sundays
+                if datetime.now().weekday() == 6:
+                    original_window = self._entity_lifecycle.window_weeks
+                    self._entity_lifecycle.window_weeks = 90 // 7
+                    lifecycle_result = self._entity_lifecycle.mine(conn)
+                    self._entity_lifecycle.window_weeks = original_window
+                else:
+                    lifecycle_result = self._entity_lifecycle.mine(conn)
+            stats["timings_ms"]["entity_lifecycle"] = round((time.time() - t0) * 1000, 1)
+        except Exception as exc:
+            logger.error("EntityLifecycle failed: %s", exc)
+
+        # 4. AffectDynamics (readiness-gated)
+        affect_ready = False
+        try:
+            t0 = time.time()
+            if self._affect_dynamics.check_readiness(conn):
+                affect_result = self._affect_dynamics.mine(conn)
+                affect_ready = True
+            stats["timings_ms"]["affect_dynamics"] = round((time.time() - t0) * 1000, 1)
+        except Exception as exc:
+            logger.error("AffectDynamics failed: %s", exc)
+
+        # ── Detect active entities (last 48 hours) ──────────────────────────
+        active_entities: List[str] = []
+        try:
+            cutoff_ms = int((datetime.now().timestamp() - 48 * 3600) * 1000)
+            rows = conn.execute(
+                """SELECT DISTINCT e.name FROM entities e
+                   JOIN memory_entities me ON e.id = me.entity_id
+                   JOIN memory_nodes mn ON me.memory_id = mn.id
+                   WHERE mn.timestamp >= ? AND mn.is_ghost = 0
+                   GROUP BY e.name ORDER BY COUNT(*) DESC LIMIT 50""",
+                (cutoff_ms,),
+            ).fetchall()
+            active_entities = [r[0] for r in rows]
+        except Exception as exc:
+            logger.warning("Active entity detection failed: %s", exc)
+
+        stats["active_entities"] = len(active_entities)
+
+        # ── Prediction pass ──────────────────────────────────────────────────
+        prediction_results: List[PredictionResult] = []
+
+        # 5. CascadePredictor
+        try:
+            t0 = time.time()
+            cascade_result = self._cascade_predictor.predict(
+                active_entities, markov_result, ngram_result, lifecycle_result
+            )
+            if cascade_result.predictions:
+                cascade_result.weight = self._ema_tracker.get_weight("cascade") if self._ema_tracker else 0.5
+                prediction_results.append(cascade_result)
+            stats["timings_ms"]["cascade"] = round((time.time() - t0) * 1000, 1)
+        except Exception as exc:
+            logger.error("CascadePredictor failed: %s", exc)
+
+        # 6. HebbianSpreader (readiness-gated)
+        try:
+            t0 = time.time()
+            if self._hebbian_spreader.check_readiness(conn):
+                node_ids = self._entity_names_to_node_ids(conn, active_entities)
+                hebbian_result = self._hebbian_spreader.predict(conn, node_ids)
+                if hebbian_result.predictions:
+                    hebbian_result.weight = self._ema_tracker.get_weight("hebbian") if self._ema_tracker else 0.5
+                    prediction_results.append(hebbian_result)
+            stats["timings_ms"]["hebbian"] = round((time.time() - t0) * 1000, 1)
+        except Exception as exc:
+            logger.error("HebbianSpreader failed: %s", exc)
+
+        # 7. AffectTrajectory (only if affect mining passed)
+        if affect_ready:
+            try:
+                t0 = time.time()
+                affect_pred = self._affect_trajectory.predict(
+                    affect_result, active_entities
+                )
+                if affect_pred.predictions:
+                    affect_pred.weight = self._ema_tracker.get_weight("affect") if self._ema_tracker else 0.5
+                    prediction_results.append(affect_pred)
+                stats["timings_ms"]["affect_trajectory"] = round((time.time() - t0) * 1000, 1)
+            except Exception as exc:
+                logger.error("AffectTrajectory failed: %s", exc)
+
+        # ── RRF aggregation ──────────────────────────────────────────────────
+        t0 = time.time()
+        aggregated = rrf_aggregate(prediction_results)
+        stats["timings_ms"]["rrf"] = round((time.time() - t0) * 1000, 1)
+
+        # ── Store V2 predictions ─────────────────────────────────────────────
+        stored = 0
+        try:
+            t0 = time.time()
+            stored = self.storage.store_v2_predictions(aggregated)
+            stats["timings_ms"]["store"] = round((time.time() - t0) * 1000, 1)
+        except Exception as exc:
+            logger.error("V2 prediction storage failed: %s", exc)
+
+        # ── Expire stale ─────────────────────────────────────────────────────
+        expired = 0
+        try:
+            expired = self.storage.cleanup_expired()
+        except Exception as exc:
+            logger.error("V2 cleanup failed: %s", exc)
+
+        stats.update({
+            "markov_patterns": len(markov_result.patterns),
+            "ngram_patterns": len(ngram_result.patterns),
+            "lifecycle_patterns": len(lifecycle_result.patterns),
+            "affect_patterns": len(affect_result.patterns),
+            "predictions_generated": len(aggregated),
+            "stored": stored,
+            "expired": expired,
+            "total_ms": round((time.time() - pipeline_start) * 1000, 1),
+        })
+
+        logger.info(
+            "V2 pipeline: %d patterns -> %d predictions, %d stored in %.0fms",
+            len(markov_result.patterns) + len(ngram_result.patterns),
+            len(aggregated),
+            stored,
+            stats["total_ms"],
+        )
+
+        return stats
+
     # ── Full Cycle ────────────────────────────────────────────────────────────
 
     def run_mining_cycle(self) -> Dict[str, Any]:
-        """Full pipeline: mine patterns → generate predictions → store."""
+        """Full pipeline: mine patterns -> generate predictions -> store.
+
+        If v2_enabled, runs the V2 algorithmic pipeline instead of the
+        v1 LLM-based pipeline.
+        """
+        if self.v2_enabled:
+            v2_stats = self.run_v2_pipeline()
+            total_patterns = (
+                v2_stats.get("markov_patterns", 0)
+                + v2_stats.get("ngram_patterns", 0)
+                + v2_stats.get("lifecycle_patterns", 0)
+                + v2_stats.get("affect_patterns", 0)
+            )
+            generated = v2_stats.get("predictions_generated", 0)
+            stored = v2_stats.get("stored", 0)
+
+            if total_patterns == 0 and generated == 0:
+                return {
+                    "status": "no_signal",
+                    "reason": "v2_pipeline: no patterns or predictions generated",
+                    "memory_count": v2_stats.get("active_entities", 0),
+                    "patterns": 0,
+                    "generated": 0,
+                    "stored": 0,
+                    "v2_stats": v2_stats,
+                }
+
+            return {
+                "status": "ok",
+                "reason": "v2_pipeline",
+                "memory_count": v2_stats.get("active_entities", 0),
+                "patterns": total_patterns,
+                "generated": generated,
+                "stored": stored,
+                "v2_stats": v2_stats,
+            }
+
+        # ── V1 LLM pipeline (unchanged) ─────────────────────────────────────
         # Step 1: Check readiness
         readiness = self.assess_readiness()
         if not readiness.get("ready"):
@@ -335,8 +665,7 @@ class NimaPrecognition:
             return 0
 
         try:
-            with self.storage:
-                return self.storage.cleanup_expired()
+            return self.storage.cleanup_expired()
         except Exception as e:
             logger.error("Failed to cleanup expired precognitions: %s", e)
             self._storage_breaker._on_failure()

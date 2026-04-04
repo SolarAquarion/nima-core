@@ -34,7 +34,9 @@ class ContextGenerator:
         """Format a single precognition into a context line.
 
         Args:
-            precognition: Dict with keys 'what', 'confidence', 'who' (optional)
+            precognition: Dict with keys 'what', 'confidence', 'who' (optional).
+                V2 predictions may also include 'prediction_type' and
+                'source_predictors' for richer annotations.
 
         Returns:
             Formatted string
@@ -48,6 +50,13 @@ class ContextGenerator:
 
         if who:
             line += f" — likely involves {who}"
+
+        # V2 annotations: append source predictor tags if present
+        source_predictors = precognition.get("source_predictors")
+        if source_predictors and isinstance(source_predictors, list):
+            tags = "/".join(str(p) for p in source_predictors if p is not None)
+            if tags:
+                line += f" [{tags}]"
 
         return line
 
