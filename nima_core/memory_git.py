@@ -91,29 +91,29 @@ def setup_memory_repo() -> bool:
     """
     # Ensure directory exists
     NIMA_MEMORY_DIR.mkdir(parents=True, exist_ok=True)
-    
+
     # Check if already a git repo
     if _is_git_repo():
         return True
-    
+
     # Initialize git repo
     code, _, err = _run(["git", "init"])
     if code != 0:
         print(f"⚠️ Failed to initialize git repo: {err}")
         return False
-    
+
     # Create a .gitkeep or initial README if directory is empty
     gitkeep = NIMA_MEMORY_DIR / ".gitkeep"
     if not any(NIMA_MEMORY_DIR.iterdir()):
         gitkeep.touch()
-    
+
     # Stage all existing files
     _run(["git", "add", "--all"])
-    
+
     # Initial commit
     commit_msg = "🌱 [init] Initialized NIMA memory repository"
     code, _, err = _run(["git", "commit", "-m", commit_msg, "--allow-empty"])
-    
+
     if code == 0:
         print(f"✅ Initialized memory repo at {NIMA_MEMORY_DIR}")
         return True
@@ -142,7 +142,7 @@ def commit_memory(source: str, message: str, files: Optional[List[str]] = None) 
     if not _is_git_repo():
         if not setup_memory_repo():
             return False
-    
+
     emoji = SOURCE_EMOJI.get(source.lower(), "📝")
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 
@@ -183,7 +183,7 @@ def get_log(n: int = 10) -> List[Dict]:
     """Get the last N memory commits as structured dicts."""
     if not _is_git_repo():
         return []
-    
+
     code, out, _ = _run([
         "git", "log", f"-{n}",
         "--pretty=format:%h|%ai|%s",

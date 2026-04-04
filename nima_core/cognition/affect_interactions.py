@@ -86,34 +86,34 @@ def apply_cross_affect_interactions(
     """
     if affect_index is None:
         affect_index = AFFECT_INDEX
-    
+
     result = values.copy()
-    
+
     # Calculate all deltas first (to avoid sequential dependency)
     deltas = np.zeros(7, dtype=np.float32)
-    
+
     for source_affect, interactions in INTERACTION_MATRIX.items():
         source_idx = affect_index.get(source_affect)
         if source_idx is None:
             continue
-        
+
         source_val = values[source_idx]
-        
+
         # Only apply interactions if source is above threshold
         if source_val < INTERACTION_THRESHOLD:
             continue
-        
+
         for target_affect, strength in interactions.items():
             target_idx = affect_index.get(target_affect)
             if target_idx is None:
                 continue
-            
+
             # Accumulate delta (don't apply yet)
             deltas[target_idx] += source_val * strength
-    
+
     # Apply all deltas at once
     result = np.clip(result + deltas, 0.0, 1.0)
-    
+
     return result
 
 
@@ -129,25 +129,25 @@ def get_interaction_effects(values: np.ndarray) -> Dict[str, Dict[str, float]]:
         e.g., {"FEAR": {"PLAY": -0.24, "SEEKING": -0.12}}
     """
     result = {}
-    
+
     for source_affect, interactions in INTERACTION_MATRIX.items():
         source_idx = AFFECT_INDEX.get(source_affect)
         if source_idx is None:
             continue
-        
+
         source_val = values[source_idx]
         if source_val < INTERACTION_THRESHOLD:
             continue
-        
+
         effects = {}
         for target_affect, strength in interactions.items():
             delta = source_val * strength
             if abs(delta) > 0.05:  # Only report significant effects
                 effects[target_affect] = round(delta, 3)
-        
+
         if effects:
             result[source_affect] = effects
-    
+
     return result
 
 
@@ -162,25 +162,25 @@ def explain_interactions() -> str:
         "naturally suppress or amplify others:",
         "",
     ]
-    
+
     for source, targets in INTERACTION_MATRIX.items():
         suppressions = []
         amplifications = []
-        
+
         for target, strength in targets.items():
             if strength < 0:
                 suppressions.append(f"{target} ({strength:.1f})")
             else:
                 amplifications.append(f"{target} (+{strength:.1f})")
-        
+
         if suppressions:
             lines.append(f"- **{source}** suppresses: {', '.join(suppressions)}")
         if amplifications:
             lines.append(f"- **{source}** amplifies: {', '.join(amplifications)}")
-    
+
     lines.extend([
         "",
         f"Interactions only apply when source affect > {INTERACTION_THRESHOLD}",
     ])
-    
+
     return "\n".join(lines)

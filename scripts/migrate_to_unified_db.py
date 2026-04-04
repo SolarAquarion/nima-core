@@ -47,12 +47,15 @@ _spec.loader.exec_module(_init_db_mod)  # type: ignore[union-attr]
 init_database = _init_db_mod.init_database
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
-_NIMA_MEMORY_DIR = Path(os.environ.get("NIMA_DATA_DIR", os.path.expanduser("~/.nima"))) / "memory"
+_NIMA_MEMORY_DIR = (
+    Path(os.environ.get("NIMA_DATA_DIR", os.path.expanduser("~/.nima"))) / "memory"
+)
 DEFAULT_SOURCE_DB = str(_NIMA_MEMORY_DIR / "graph.sqlite")
 DEFAULT_TARGET_DB = str(_NIMA_MEMORY_DIR / "nima.db")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
 
 def get_table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
     """Return list of column names for a table."""
@@ -130,7 +133,117 @@ def migrate_table(
     return stats
 
 
+def migrate_entities(
+    src: sqlite3.Connection,
+    dst: sqlite3.Connection,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    """
+    Migrate entities from legacy schema to canonical schema.
+
+    Legacy schema: id, name, type, properties_json, created_at, updated_at
+    Canonical schema: id, name, type, attributes, first_seen, last_seen,
+                      occurrence_count, workspace_path
+    """
+    stats = {"total": 0, "inserted": 0, "skipped": 0, "errors": 0}
+
+    if not table_exists(src, "entities"):
+        print("  ⚠️  Source has no 'entities' table — skipping.")
+        return stats
+
+    if not table_exists(dst, "entities"):
+        print("  ⚠️  Target has no 'entities' table — run init_db first.")
+        return stats
+
+    src_cols = get_table_columns(src, "entities")
+    has_legacy_schema = "properties_json" in src_cols and "created_at" in src_cols
+    has_canonical_schema = "first_seen" in src_cols
+
+    if not has_legacy_schema:
+        print("  ⚠️  Source entities table not in expected legacy format — skipping.")
+        return stats
+
+    rows = src.execute(
+        "SELECT id, name, type, properties_json, created_at, updated_at FROM entities"
+    ).fetchall()
+    stats["total"] = len(rows)
+
+    if dry_run:
+        print(f"  [dry-run] Would migrate {stats['total']} entities")
+        return stats
+
+    import time
+
+    for row in rows:
+        try:
+            entity_id, name, entity_type, props_json, created_at, updated_at = row
+
+            # Transform: properties_json -> attributes
+            attributes = props_json if props_json else "{}"
+
+            # Transform: created_at/updated_at (TEXT ISO) -> first_seen/last_seen (INTEGER epoch ms)
+            def iso_to_epoch_ms(iso_str):
+                if not iso_str:
+                    return int(time.time() * 1000)
+                try:
+                    from datetime import datetime
+
+                    dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+                    return int(dt.timestamp() * 1000)
+                except Exception:
+                    return int(time.time() * 1000)
+
+            first_seen = iso_to_epoch_ms(created_at)
+            last_seen = iso_to_epoch_ms(updated_at)
+
+            # Insert into canonical schema
+            dst.execute(
+                """
+                INSERT OR IGNORE INTO entities
+                (id, name, type, attributes, first_seen, last_seen, occurrence_count, workspace_path)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entity_id,
+                    name,
+                    entity_type,
+                    attributes,
+                    first_seen,
+                    last_seen,
+                    1,
+                    None,
+                ),
+            )
+            stats["inserted"] += 1
+        except Exception as exc:
+            stats["errors"] += 1
+            print(f"  ❌ Error migrating entity {row[0]}: {exc}")
+
+    dst.commit()
+    return stats
+
+
+def migrate_hebbian_edges(
+    src: sqlite3.Connection,
+    dst: sqlite3.Connection,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    """Migrate hebbian_edges (co-activation patterns) if they exist."""
+    stats = {"total": 0, "inserted": 0, "skipped": 0, "errors": 0}
+
+    if not table_exists(src, "hebbian_edges"):
+        print("  ⚠️  Source has no 'hebbian_edges' table — skipping.")
+        return stats
+
+    if not table_exists(dst, "hebbian_edges"):
+        print("  ⚠️  Target has no 'hebbian_edges' table — skipping.")
+        return stats
+
+    return migrate_table(src, dst, "hebbian_edges", skip_cols=set(), dry_run=dry_run)
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(
@@ -181,7 +294,9 @@ def main() -> int:
     try:
         applied = run_all_migrations(str(target_path))
         if applied:
-            print(f"   Applied {len(applied)} migration(s): {[m.name for m in applied]}")
+            print(
+                f"   Applied {len(applied)} migration(s): {[m.name for m in applied]}"
+            )
         else:
             print("   Migrations already up-to-date.")
     except Exception as exc:
@@ -207,9 +322,9 @@ def main() -> int:
     # ── Migration plan ────────────────────────────────────────────────────────
     # (table_name, skip_cols)
     migration_plan = [
-        ("memory_nodes", {"embedding"}),   # skip old Voyage AI embeddings
+        ("memory_nodes", {"embedding"}),  # skip old Voyage AI embeddings
         ("memory_edges", set()),
-        ("nima_sessions", set()),           # optional — may not exist in source
+        ("nima_sessions", set()),  # optional — may not exist in source
         ("nima_dream_runs", set()),
         ("nima_pruner_runs", set()),
     ]
@@ -220,7 +335,9 @@ def main() -> int:
     print("🚀 Starting migration...\n")
     for table, skip_cols in migration_plan:
         print(f"→ {table}")
-        stats = migrate_table(src, dst, table, skip_cols=skip_cols, dry_run=args.dry_run)
+        stats = migrate_table(
+            src, dst, table, skip_cols=skip_cols, dry_run=args.dry_run
+        )
         all_stats[table] = stats
         if not args.dry_run:
             print(
@@ -232,6 +349,32 @@ def main() -> int:
         if stats["errors"] > 0:
             had_errors = True
         print()
+
+    # ── Migrate entities with schema transformation ────────────────────────────
+    print("→ entities (with schema transformation)")
+    entity_stats = migrate_entities(src, dst, dry_run=args.dry_run)
+    all_stats["entities"] = entity_stats
+    if not args.dry_run:
+        print(
+            f"   total={entity_stats['total']}  "
+            f"inserted={entity_stats['inserted']}  "
+            f"skipped={entity_stats['skipped']}  "
+            f"errors={entity_stats['errors']}"
+        )
+    print()
+
+    # ── Migrate hebbian_edges (co-activation patterns) ────────────────────────
+    print("→ hebbian_edges")
+    hebbian_stats = migrate_hebbian_edges(src, dst, dry_run=args.dry_run)
+    all_stats["hebbian_edges"] = hebbian_stats
+    if not args.dry_run:
+        print(
+            f"   total={hebbian_stats['total']}  "
+            f"inserted={hebbian_stats['inserted']}  "
+            f"skipped={hebbian_stats['skipped']}  "
+            f"errors={hebbian_stats['errors']}"
+        )
+    print()
 
     src.close()
     dst.close()
@@ -268,7 +411,9 @@ def main() -> int:
             print("⚠️  Migration completed with errors — review output above.")
             return 1
         else:
-            print("✅ Migration complete. Run backfill_embeddings.py to re-embed at 768D.")
+            print(
+                "✅ Migration complete. Run backfill_embeddings.py to re-embed at 768D."
+            )
     else:
         print("✅ Dry-run complete — no changes made.")
 

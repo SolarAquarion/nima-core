@@ -315,13 +315,13 @@ def _run_pipeline(
         f"Expected {len(LABELED_MEMORIES)} pending memories, got {len(pending)}"
     )
 
-    for memory_idx in pending:
-        text = LABELED_MEMORIES[memory_idx].text
+    for memory_id in pending:
+        text = LABELED_MEMORIES[memory_id].text
         started = time.perf_counter()
         result = fake_extractor.extract(text)
         latency_ms = int((time.perf_counter() - started) * 1000)
-        graph._log_ner_extraction(memory_idx, text, result, latency_ms=latency_ms)
-        graph.apply_ner_enrichment(memory_idx, result)
+        graph._log_ner_extraction(memory_id, text, result, latency_ms=latency_ms)
+        graph.apply_ner_enrichment(memory_id, result)
 
     conn = graph._connect()
     conn.row_factory = sqlite3.Row
@@ -353,17 +353,17 @@ class TestNerExtractionLogCount:
     def test_log_and_memory_entities_join_count(self, tmp_graph_db, fake_extractor):
         """
         The count of ner_extraction_log rows should be ≤ distinct
-        memory_idx values in memory_entities (seed + enriched).
+        memory_id values in memory_entities (seed + enriched).
         """
         conn = _run_pipeline(tmp_graph_db, fake_extractor)
         log_count = conn.execute(
             "SELECT COUNT(*) FROM ner_extraction_log"
         ).fetchone()[0]
         kernel_count = conn.execute(
-            "SELECT COUNT(DISTINCT memory_idx) FROM memory_entities"
+            "SELECT COUNT(DISTINCT memory_id) FROM memory_entities"
         ).fetchone()[0]
         assert log_count <= kernel_count, (
-            f"ner_extraction_log ({log_count}) > distinct memory_idx in "
+            f"ner_extraction_log ({log_count}) > distinct memory_id in "
             f"memory_entities ({kernel_count})"
         )
         conn.close()

@@ -1,5 +1,7 @@
 # NIMA Embedding Standard
 
+**Status:** ✅ NIMA 2.0 Unified — 768D nomic-embed-text standard active
+
 **Model:** nomic-embed-text (Ollama)  
 **Dimensions:** 768  
 **Provider:** http://localhost:11434  
@@ -45,12 +47,10 @@ def _register_embeddings(conn):
 
 ## Migration from Voyage AI (512D → 768D)
 
-Old embeddings stored as 512-float BLOBs are stale. On read, check `embedding_dim`:
+✅ **Migration Complete:** All embeddings now stored as 768D float[768] in `memories_vec` table.
 
-- `NULL` or `512` → treat as stale, re-embed on next write
-- `768` → current, use as-is
-
-Run `scripts/backfill_embeddings.py` to re-embed all stale nodes in batch.
+Old embeddings were re-embedded via `scripts/backfill_embeddings.py`. The unified
+DB schema stores dimension metadata — no manual checking needed.
 
 ## Available local models
 

@@ -159,7 +159,7 @@ class DreamConsolidator:
         self.insights:   deque = deque(maxlen=MAX_INSIGHTS)
         self.patterns:   deque = deque(maxlen=MAX_PATTERNS)
         self.dream_log:  deque = deque(maxlen=MAX_DREAM_LOG)
-        self._ner_extractor = None
+        self._knowledge_miner = None
 
         self._lock = threading.Lock()
         self._load_state()
@@ -399,7 +399,7 @@ class DreamConsolidator:
             return stats
 
         try:
-            from nima_core.cognition.ner_extractor import NERExtractor
+            from nima_core.cognition.knowledge_miner import KnowledgeMiner
             from nima_core.cognition.ontology import NIMA_ONTOLOGY
             from nima_core.llm_adapter import NIMALLMAdapter
             from nima_core.storage.memory_graph import MemoryGraph
@@ -411,26 +411,26 @@ class DreamConsolidator:
                 return stats
 
             memory_lookup = self._build_memory_text_lookup(memories)
-            if self._ner_extractor is None:
-                self._ner_extractor = NERExtractor(llm_client=NIMALLMAdapter())
+            if self._knowledge_miner is None:
+                self._knowledge_miner = KnowledgeMiner(llm_client=NIMALLMAdapter())
 
-            for memory_idx in pending:
-                text = memory_lookup.get(memory_idx, "").strip()
+            for memory_id in pending:
+                text = memory_lookup.get(memory_id, "").strip()
                 if not text:
                     stats["skipped"] += 1
                     continue
 
                 started = time.perf_counter()
                 try:
-                    result = self._ner_extractor.extract(text, NIMA_ONTOLOGY)
+                    result = self._knowledge_miner.extract(text, NIMA_ONTOLOGY)
                     latency_ms = int((time.perf_counter() - started) * 1000)
                     graph._log_ner_extraction(
-                        memory_idx,
+                        memory_id,
                         text,
                         result,
                         latency_ms=latency_ms,
                     )
-                    graph.apply_ner_enrichment(memory_idx, result)
+                    graph.apply_ner_enrichment(memory_id, result)
                     stats["processed"] += 1
                     if result.get("entities") or result.get("relations"):
                         stats["enriched"] += 1
@@ -438,12 +438,12 @@ class DreamConsolidator:
                     stats["failed"] += 1
                     logger.warning(
                         "Dream NER backfill failed for memory %s: %s",
-                        memory_idx,
+                        memory_id,
                         exc,
                     )
                     try:
                         graph._log_ner_extraction(
-                            memory_idx,
+                            memory_id,
                             text,
                             {"entities": [], "relations": []},
                             latency_ms=int((time.perf_counter() - started) * 1000),

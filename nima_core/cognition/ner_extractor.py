@@ -18,7 +18,15 @@ __all__ = [
     "NERRelation",
     "NERExtractionResult",
     "NERExtractor",
+    "KnowledgeMiner",
 ]
+
+
+def __getattr__(name: str):
+    if name == "KnowledgeMiner":
+        from nima_core.cognition.knowledge_miner import KnowledgeMiner
+        return KnowledgeMiner
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass

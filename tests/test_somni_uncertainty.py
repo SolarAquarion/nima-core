@@ -551,14 +551,14 @@ def test_migration_v9_adds_uncertainty_columns(tmp_path):
     mm = MigrationManager(str(db))
     mm.initialize()
 
-    # Register only migration 9
+    # Register only the SOMNI uncertainty migration (v11)
     migrations = get_default_migrations()
-    v9 = [m for m in migrations if m.version == 9][0]
+    v11 = [m for m in migrations if m.version == 11][0]
     mm.register_migration(
-        version=v9.version,
-        name=v9.name,
-        description=v9.description,
-        sql=v9.sql,
+        version=v11.version,
+        name=v11.name,
+        description=v11.description,
+        sql=v11.sql,
     )
     applied = mm.run_migrations()
 
@@ -577,14 +577,14 @@ def test_migration_v9_adds_uncertainty_columns(tmp_path):
 
 
 def test_migration_v9_sql_structure():
-    """Migration v9 SQL should reference the expected columns and indexes."""
+    """SOMNI uncertainty migration SQL should reference the expected columns and indexes."""
     from nima_core.storage.migration_manager import get_default_migrations
 
     migrations = get_default_migrations()
-    v9 = [m for m in migrations if m.version == 9]
-    assert len(v9) == 1, "Migration v9 not found"
+    v11 = [m for m in migrations if m.version == 11]
+    assert len(v11) == 1, "Migration v11 (SOMNI uncertainty) not found"
 
-    sql = v9[0].sql
+    sql = v11[0].sql
     assert "uncertainty" in sql
     assert "consolidation_epoch" in sql
     assert "last_consolidated" in sql

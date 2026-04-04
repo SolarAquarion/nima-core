@@ -4,11 +4,12 @@ RRF Retriever
 =============
 Reciprocal Rank Fusion retrieval for NIMA 2.0.
 
-Combines four ranked memory signals:
+Combines five ranked memory signals:
   1. Vector  — SQLite cosine similarity (memory_nodes embedding blob)
   2. Keyword — BM25 FTS5 full-text search
   3. Graph   — 2-hop Hebbian co-activation traversal
   4. Hebbian — Direct Hebbian boost from HebbianGraphUpdater
+  5. Patterns — Learned response-pattern matches for current user affect
 
 RRF formula:
     score(d) = Σ  1 / (k + rank_i(d))    where k = 60
@@ -31,7 +32,6 @@ Date: 2026-03-27
 
 import concurrent.futures
 import logging
-import sqlite3
 import struct
 from collections import defaultdict
 from pathlib import Path
@@ -39,11 +39,16 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from nima_core.config import get_db_path, NIMA_DB_PATH
+from nima_core.cognition.emotion_detection import detect_affect_from_text
+from nima_core.config import NIMA_DB_PATH
 from nima_core.embeddings import embed
-from nima_core.storage.hebbian_updater import HebbianGraphUpdater
-from nima_core.cognition.keyword_retriever import KeywordRetriever
 from nima_core.cognition.graph_retriever import GraphRetriever
+from nima_core.cognition.keyword_retriever import KeywordRetriever
+from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+from nima_core.storage.unified_db import (
+    get_memories_by_response_pattern,
+    get_unified_conn,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +84,7 @@ class RRFRetriever:
     """
     Multi-signal Reciprocal Rank Fusion retriever.
 
-    Runs all four retrieval methods concurrently and fuses with RRF.
+    Runs all five retrieval methods concurrently and fuses with RRF.
     Gracefully degrades when individual sources are unavailable.
 
     Retrieval signals:
@@ -87,6 +92,7 @@ class RRFRetriever:
       - ``keyword``  SQLite FTS5 BM25
       - ``graph``    Hebbian 2-hop traversal (seeded from vector results)
       - ``hebbian``  HebbianGraphUpdater boost scores
+      - ``response_patterns``  Learned affective response matches
 
     Config:
       - ``k``              RRF smoothing constant (default 60)
@@ -104,30 +110,32 @@ class RRFRetriever:
         vector_top_k: int = 40,
         keyword_top_k: int = 40,
         graph_top_k: int = 40,
+        response_pattern_top_k: int = 40,
         parallel: bool = True,
     ) -> None:
         """
         Args:
-            graph_db:      Path to graph.sqlite.     Defaults to NIMA_DB_PATH.
-            fts_db:        Path to FTS5 SQLite.      Defaults to ~/.openclaw/memory/main.sqlite.
+            graph_db:      Optional unified DB path override for graph traversal.
+            fts_db:        Optional unified DB path override for keyword retrieval.
             k:             RRF rank-smoothing constant.
             vector_top_k:  Max candidates from vector search.
             keyword_top_k: Max candidates from keyword search.
             graph_top_k:   Max candidates from graph expansion.
+            response_pattern_top_k: Max candidates from learned response patterns.
             parallel:      Run retrieval sources concurrently.
         """
         self._k = k
         self._vector_top_k = vector_top_k
         self._keyword_top_k = keyword_top_k
         self._graph_top_k = graph_top_k
+        self._response_pattern_top_k = response_pattern_top_k
         self._parallel = parallel
+        self._db_path = str(graph_db or fts_db or NIMA_DB_PATH)
 
         # Sub-retrievers
-        self._keyword = KeywordRetriever(db_path=fts_db)
-        self._graph = GraphRetriever(db_path=graph_db)
-        self._hebbian = HebbianGraphUpdater(
-            db_path=str(graph_db) if graph_db else str(NIMA_DB_PATH)
-        )
+        self._keyword = KeywordRetriever(db_path=Path(self._db_path))
+        self._graph = GraphRetriever(db_path=Path(self._db_path))
+        self._hebbian = HebbianGraphUpdater(db_path=self._db_path)
 
     # ------------------------------------------------------------------
     # Vector retrieval (SQLite cosine similarity)
@@ -142,9 +150,8 @@ class RRFRetriever:
             logger.debug("[rrf_retriever] Embedding failed: %s", exc)
             return []
 
-        db_path = get_db_path()
         try:
-            conn = sqlite3.connect(db_path)
+            conn = get_unified_conn(self._db_path)
             try:
                 rows = conn.execute(
                     "SELECT id, embedding FROM memory_nodes WHERE embedding IS NOT NULL"
@@ -173,6 +180,31 @@ class RRFRetriever:
         scored.sort(reverse=True)
         return [row_id for _, row_id in scored[:top_k]]
 
+    def _retrieve_response_patterns(self, query: str, top_k: int) -> List[int]:
+        affects = detect_affect_from_text(query)
+        if not affects:
+            return []
+
+        dominant_affect, intensity = max(affects.items(), key=lambda item: item[1])
+        if intensity <= 0:
+            return []
+
+        user_affect_sig = f"{dominant_affect}-{float(intensity):.1f}"
+
+        try:
+            conn = get_unified_conn(self._db_path)
+            try:
+                return get_memories_by_response_pattern(
+                    conn,
+                    user_affect_sig=user_affect_sig,
+                    limit=top_k,
+                )
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.debug("[rrf_retriever] response-pattern lookup failed: %s", exc)
+            return []
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -189,7 +221,8 @@ class RRFRetriever:
         Args:
             query:   Natural-language query string.
             top_k:   Number of fused results to return.
-            methods: Subset of ``["vector", "keyword", "graph", "hebbian"]``
+            methods: Subset of
+                     ``["vector", "keyword", "graph", "hebbian", "response_patterns"]``
                      to use. Defaults to all available methods.
 
         Returns:
@@ -198,7 +231,17 @@ class RRFRetriever:
         if not query or not query.strip():
             return []
 
-        enabled = set(methods) if methods else {"vector", "keyword", "graph", "hebbian"}
+        enabled = (
+            set(methods)
+            if methods
+            else {
+                "vector",
+                "keyword",
+                "graph",
+                "hebbian",
+                "response_patterns",
+            }
+        )
 
         if self._parallel:
             ranked_lists = self._run_parallel(query, enabled)
@@ -237,7 +280,7 @@ class RRFRetriever:
 
         futures: Dict[str, concurrent.futures.Future] = {}
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
             if "vector" in enabled:
                 futures["vector"] = pool.submit(
                     self._retrieve_vector, query, self._vector_top_k
@@ -245,6 +288,12 @@ class RRFRetriever:
             if "keyword" in enabled and self._keyword.available:
                 futures["keyword"] = pool.submit(
                     self._keyword.retrieve, query, self._keyword_top_k
+                )
+            if "response_patterns" in enabled:
+                futures["response_patterns"] = pool.submit(
+                    self._retrieve_response_patterns,
+                    query,
+                    self._response_pattern_top_k,
                 )
 
             # Resolve vector results first so graph can use them as seeds.
@@ -266,7 +315,7 @@ class RRFRetriever:
                 futures["hebbian"] = pool.submit(self._get_hebbian_ranked, vector_ids)
 
             # Collect remaining futures
-            for name in ("keyword", "graph", "hebbian"):
+            for name in ("keyword", "response_patterns", "graph", "hebbian"):
                 if name in futures:
                     try:
                         result = futures[name].result(timeout=10.0)
@@ -291,6 +340,11 @@ class RRFRetriever:
             kw = self._keyword.retrieve(query, self._keyword_top_k)
             if kw:
                 ranked_lists.append(kw)
+
+        if "response_patterns" in enabled:
+            rp = self._retrieve_response_patterns(query, self._response_pattern_top_k)
+            if rp:
+                ranked_lists.append(rp)
 
         if "graph" in enabled and self._graph.available and vector_ids:
             gr = self._graph.retrieve(vector_ids[:20], self._graph_top_k)

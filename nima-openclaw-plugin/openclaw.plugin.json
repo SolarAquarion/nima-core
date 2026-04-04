@@ -1,15 +1,13 @@
 {
   "id": "nima-openclaw-plugin",
   "name": "NIMA 2.0 Memory + Affect Plugin",
-  "description": "Unified NIMA plugin: memory retrieval/persistence + Panksepp affect system. Supersedes nima-recall-live and nima-affect.",
-  "version": "3.0.0",
+  "description": "Unified NIMA plugin: memory retrieval/persistence + Panksepp affect system. Uses modern capability hooks (onMessageReceived, onBeforePromptBuild, onAfterModelResponse).",
+  "version": "3.2.0",
   "kind": "memory",
   "slot": "memory",
-  "events": [
-    "message_received",
-    "before_agent_start",
-    "agent_end"
-  ],
+  "contracts": {
+    "hooks": ["onMessageReceived", "onBeforePromptBuild", "onAfterModelResponse"]
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -33,6 +31,8 @@
       "retrieveEnabled": { "type": "boolean", "default": true },
       "memorizeEnabled": { "type": "boolean", "default": true },
       "injectFormat": { "type": "string", "enum": ["compact","grouped"], "default": "compact" },
+      "pythonPath": { "type": "string", "description": "Python executable used for precognitive prep commands" },
+      "nimaCoreDir": { "type": "string", "description": "Repo root added to PYTHONPATH for precognitive prep commands" },
       "boundaryDetection": { "type": "boolean", "default": false, "description": "Phase 8: buffer messages until topic segment is complete before crystallizing memory" },
       "affectEnabled": { "type": "boolean", "default": true, "description": "Enable Panksepp 7-affect emotion system" },
       "identityName": { "type": "string", "default": "nova", "description": "Identity name for affect state persistence" },

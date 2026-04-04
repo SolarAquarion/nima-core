@@ -73,21 +73,33 @@ from .dynamic_affect import (
 )
 from .personality_profiles import PersonalityManager, get_profile, list_profiles
 from .emotion_detection import map_emotions_to_affects, detect_affect_from_text
-from .response_modulator_v2 import GenericResponseModulator, ResponseGuidance, modulate_response
+from .response_modulator_v2 import (
+    GenericResponseModulator,
+    ResponseGuidance,
+    modulate_response,
+)
 from .archetypes import (
     ARCHETYPES,
     get_archetype,
     list_archetypes,
     baseline_from_archetype,
-    baseline_from_description
+    baseline_from_description,
+)
+
+# Knowledge Miner (NER Extractor)
+from .knowledge_miner import (
+    KnowledgeMiner,
+    KnowledgeEntity,
+    KnowledgeRelation,
+    KnowledgeExtractionResult,
 )
 
 __all__ = [
     # Sparse Block VSA
     "SparseBlockHDVector",
-    "SparseBlockConfig",
     # Sparse Block Memory
     "SparseBlockMemory",
+    "SparseBlockConfig",
     "BlockSelectionLearner",
     # Schema Extractor
     "SchemaExtractor",
@@ -142,4 +154,9 @@ __all__ = [
     "list_archetypes",
     "baseline_from_archetype",
     "baseline_from_description",
+    # Knowledge Miner
+    "KnowledgeMiner",
+    "KnowledgeEntity",
+    "KnowledgeRelation",
+    "KnowledgeExtractionResult",
 ]

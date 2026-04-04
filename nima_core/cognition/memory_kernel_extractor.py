@@ -555,3 +555,8 @@ class MemCellExtractor:
         except Exception:
             pass
         return None
+
+
+# Backwards-compatible aliases used by tests and older modules
+MemoryKernel = MemCell
+MemoryKernelExtractor = MemCellExtractor

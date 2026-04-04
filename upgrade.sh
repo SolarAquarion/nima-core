@@ -104,7 +104,7 @@ fi
 if [ -f "$LADYBUG_DB" ]; then
     HAS_LADYBUG=true
     LADYBUG_SIZE=$(du -h "$LADYBUG_DB" 2>/dev/null | cut -f1)
-    echo "   ✅ LadybugDB: $LADYBUG_DB ($LADYBUG_SIZE)"
+    echo "   ℹ️  Legacy Ladybug archive detected: $LADYBUG_DB ($LADYBUG_SIZE)"
 fi
 
 for hook in nima-memory nima-recall-live nima-affect; do
@@ -338,45 +338,11 @@ if ! $SKIP_DB; then
             # Run init_db.py — it only uses CREATE TABLE IF NOT EXISTS
             NIMA_HOME="$NIMA_HOME" python3 "$SCRIPT_DIR/scripts/init_db.py" --verbose 2>&1 | sed 's/^/   /'
         fi
-        # Run init_ladybug.py — independent of SQLite; only when NIMA_DB_BACKEND=ladybug
-        if [ "${NIMA_DB_BACKEND:-sqlite}" = "ladybug" ]; then
-            _LADYBUG_PATH="${NIMA_LADYBUG_DB:-$LADYBUG_DB}"
-            if python3 -c "import real_ladybug" 2>/dev/null && [ -f "$_LADYBUG_PATH" ]; then
-                echo "   🗄️  Migrating LadybugDB schema (NIMA_DB_BACKEND=ladybug)..."
-                NIMA_HOME="$NIMA_HOME" python3 "$SCRIPT_DIR/scripts/init_ladybug.py" --db "$_LADYBUG_PATH" 2>&1 | sed 's/^/   /'
-            else
-                echo "   ⚠️  NIMA_DB_BACKEND=ladybug but real_ladybug not installed or .lbug not found — skipping"
-            fi
-        fi
-            # Migration offer: prompt to switch to LadybugDB if currently on SQLite
-            if [ "${NIMA_DB_BACKEND:-sqlite}" != "ladybug" ] && [ -t 0 ]; then
-                echo ""
-                echo "   💡 LadybugDB is available (not currently enabled)."
-                printf "   Migrate SQLite memories to LadybugDB? [y/N]: "
-                read -r _migrate_choice
-                case "$_migrate_choice" in
-                    [yY]|[yY][eE][sS])
-                        echo "   📦 Installing real-ladybug..."
-                        pip install real-ladybug --quiet || pip install real-ladybug --quiet --break-system-packages
-                        echo "   🗄️  Initialising LadybugDB schema..."
-                        NIMA_HOME="$NIMA_HOME" python3 "$SCRIPT_DIR/scripts/init_ladybug.py" --db "$LADYBUG_DB" 2>&1 | sed 's/^/   /'
-                        echo "   🔄 Running SQLite → LadybugDB migration..."
-                        NIMA_HOME="$NIMA_HOME" python3 "$SCRIPT_DIR/scripts/migrate_sqlite_to_ladybug.py" 2>&1 | sed 's/^/   /'
-                        _set_env_var "NIMA_DB_BACKEND" "ladybug" "$NIMA_HOME/.env"
-                        echo "   ✅ NIMA_DB_BACKEND=ladybug written to $NIMA_HOME/.env"
-                        ;;
-                    *)
-                        echo "   ⏭️  Skipped LadybugDB migration."
-                        ;;
-                esac
-            fi
+        # Unified SQLite only: no Ladybug schema or migration steps remain.
     else
         if $HAS_SQLITE; then
             echo "   [dry-run] Would run: python3 scripts/init_db.py"
             echo "   All CREATE TABLE IF NOT EXISTS — safe on existing databases"
-        fi
-        if [ "${NIMA_DB_BACKEND:-sqlite}" = "ladybug" ]; then
-            echo "   [dry-run] Would run: python3 scripts/init_ladybug.py (LadybugDB column migrations)"
         fi
     fi
 else

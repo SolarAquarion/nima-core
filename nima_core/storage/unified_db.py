@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
-from typing import Any
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 
 import logging
 import sqlite3 as _stdlib_sqlite3
@@ -56,6 +57,18 @@ _ALLOWED_TABLES = frozenset(
         "dream_vectors",
         "somni_consolidation_runs",
         "dream_memories",
+        "entities",
+        "edges",
+        "entity_versions",
+        "memory_entities",
+        "knowledge_relations",
+        "memory_kernels",
+        "ner_extraction_log",
+        "entity_processing_log",
+        # Affective Core tables
+        "memory_affective_tags",
+        "entity_affective_profiles",
+        "response_patterns",
     }
 )
 
@@ -106,8 +119,47 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
             "sqlite_vec not available — vector similarity search disabled"
         )
 
+    _migrate_memory_node_columns(conn)
     _create_schema(conn)
     return conn
+
+
+_MEMORY_NODE_COLUMN_MIGRATIONS = (
+    ("workspace_path", "TEXT"),
+    ("core_fact", "TEXT"),
+    ("extraction_status", "TEXT DEFAULT 'pending'"),
+    ("topic", "TEXT"),
+    ("affect_signal", "TEXT"),
+    ("importance_hint", "REAL"),
+    ("memory_type", "TEXT"),
+    ("relationships", "TEXT"),
+    ("entities", "TEXT"),
+)
+
+
+def _table_exists(conn: Any, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _migrate_memory_node_columns(conn: Any) -> None:
+    """Add any missing columns to memory_nodes for forward-compatibility."""
+    if not _table_exists(conn, "memory_nodes"):
+        return
+
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_nodes)")}
+
+    for col_name, column_sql in _MEMORY_NODE_COLUMN_MIGRATIONS:
+        if col_name in existing_cols:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE memory_nodes ADD COLUMN {col_name} {column_sql}")
+        except Exception:
+            pass  # Column already exists or other benign error
+    conn.commit()
 
 
 def _create_schema(conn: Any) -> None:
@@ -137,7 +189,16 @@ def _create_schema(conn: Any) -> None:
             themes TEXT,
             recall_total INTEGER DEFAULT 0,
             recall_successes INTEGER DEFAULT 0,
-            bayes_confidence REAL DEFAULT 0.5
+            bayes_confidence REAL DEFAULT 0.5,
+            workspace_path TEXT,  -- NIMA 2.0: Project/workspace location
+            core_fact TEXT,       -- Distilled one-sentence fact
+            extraction_status TEXT DEFAULT 'pending',
+            topic TEXT,
+            affect_signal TEXT,
+            importance_hint REAL,
+            memory_type TEXT,
+            relationships TEXT,   -- JSON cache of extracted relationships
+            entities TEXT         -- JSON cache of extracted entities
         );
 
         -- Semantic edges between memories
@@ -302,13 +363,120 @@ def _create_schema(conn: Any) -> None:
         -- Tool call memories (Phase 3)
         CREATE TABLE IF NOT EXISTS tool_call_memories (
             id INTEGER PRIMARY KEY,
-            turn_id TEXT,
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
             tool_name TEXT,
-            input_json TEXT,
-            output_json TEXT,
+            tool_params TEXT,
+            tool_result TEXT,
+            success INTEGER DEFAULT 1,
             timestamp INTEGER,
             session_key TEXT,
+            turn_id TEXT,
             created_at INTEGER  -- Unix epoch
+        );
+
+        -- NIMA 2.0: Knowledge Graph Entities (from KnowledgeMiner)
+        CREATE TABLE IF NOT EXISTS entities (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL,
+            attributes TEXT,
+            first_seen INTEGER,
+            last_seen INTEGER,
+            occurrence_count INTEGER DEFAULT 1,
+            workspace_path TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS edges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            target_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            relationship TEXT NOT NULL,
+            weight REAL DEFAULT 1.0,
+            fact TEXT,
+            directed INTEGER DEFAULT 0,
+            ner_source INTEGER DEFAULT 0,
+            timestamp TEXT,
+            UNIQUE(source_id, target_id, relationship)
+        );
+
+        -- NIMA 2.0: Temporal attribute history for entities
+        CREATE TABLE IF NOT EXISTS entity_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            version_number INTEGER NOT NULL,
+            attributes TEXT,
+            changed_fields TEXT,
+            changed_by TEXT,
+            change_reason TEXT,
+            valid_from INTEGER NOT NULL,
+            valid_to INTEGER,
+            UNIQUE(entity_id, version_number)
+        );
+
+        -- NIMA 2.0: Junction table for memory-entity relationships
+        CREATE TABLE IF NOT EXISTS memory_entities (
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            extraction_confidence REAL DEFAULT 1.0,
+            role TEXT,
+            extracted_at INTEGER,
+            enriched_at TEXT DEFAULT NULL,
+            PRIMARY KEY (memory_id, entity_id)
+        );
+
+        -- NIMA 2.0: Knowledge Relations (from KnowledgeMiner relationships)
+        CREATE TABLE IF NOT EXISTS knowledge_relations (
+            id INTEGER PRIMARY KEY,
+            source_entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            target_entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+            relation TEXT NOT NULL,
+            confidence REAL DEFAULT 1.0,
+            memory_id INTEGER REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            first_seen INTEGER,
+            occurrence_count INTEGER DEFAULT 1
+        );
+
+        -- NIMA 2.0: MemoryKernel structured data
+        CREATE TABLE IF NOT EXISTS memory_kernels (
+            memory_id INTEGER PRIMARY KEY REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            core_fact TEXT,
+            memory_type TEXT,
+            topic TEXT,
+            importance_hint REAL,
+            affect_signal TEXT,
+            entities_json TEXT,
+            relations_json TEXT,
+            extracted_at INTEGER,
+            extraction_latency_ms INTEGER
+        );
+
+        -- NIMA 2.0: NER extraction audit log
+        CREATE TABLE IF NOT EXISTS ner_extraction_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            memory_id INTEGER,
+            text_hash TEXT,
+            entities_found INTEGER DEFAULT 0,
+            relations_found INTEGER DEFAULT 0,
+            model_used TEXT,
+            latency_ms INTEGER,
+            timestamp INTEGER,
+            attempted_at INTEGER,
+            status TEXT,
+            error TEXT,
+            entities_added INTEGER,
+            relations_added INTEGER,
+            confidence_avg REAL DEFAULT 1.0,
+            person_count INTEGER DEFAULT 0,
+            org_count INTEGER DEFAULT 0,
+            location_count INTEGER DEFAULT 0,
+            source_type TEXT DEFAULT 'episodic'
+        );
+
+        CREATE TABLE IF NOT EXISTS entity_processing_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            idempotent_key TEXT UNIQUE NOT NULL,
+            entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            processed_at TEXT NOT NULL
         );
 
         -- Dream VSA vectors (AC-12)
@@ -349,15 +517,84 @@ def _create_schema(conn: Any) -> None:
             strength REAL DEFAULT 0.6
         );
 
+        -- Affective Core: Memory affective tagging
+        CREATE TABLE IF NOT EXISTS memory_affective_tags (
+            memory_id INTEGER PRIMARY KEY REFERENCES memory_nodes(id) ON DELETE CASCADE,
+            affect_vector TEXT NOT NULL,
+            dominant_affect TEXT,
+            intensity REAL,
+            valence TEXT,
+            captured_at INTEGER
+        );
+
+        -- Affective Core: Entity affective profiles
+        CREATE TABLE IF NOT EXISTS entity_affective_profiles (
+            entity_id INTEGER PRIMARY KEY REFERENCES entities(id) ON DELETE CASCADE,
+            affect_signature TEXT NOT NULL,
+            contextual_signatures TEXT,
+            total_interactions INTEGER DEFAULT 0,
+            positive_ratio REAL DEFAULT 0.5,
+            last_interaction INTEGER,
+            updated_at INTEGER
+        );
+
+        -- Affective Core: Hebbian response pattern learning
+        CREATE TABLE IF NOT EXISTS response_patterns (
+            id INTEGER PRIMARY KEY,
+            pattern_key TEXT UNIQUE,
+            user_affect_sig TEXT,
+            response_affect_sig TEXT,
+            context_topic TEXT,
+            occurrence_count INTEGER DEFAULT 0,
+            positive_count INTEGER DEFAULT 0,
+            total_engagement REAL DEFAULT 0.0,
+            first_seen INTEGER,
+            last_seen INTEGER
+        );
+
         -- Indexes
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_layer ON memory_nodes(layer);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_timestamp ON memory_nodes(timestamp);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_who ON memory_nodes(who);
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_workspace ON memory_nodes(workspace_path);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_source ON memory_edges(source_id);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_target ON memory_edges(target_id);
         CREATE INDEX IF NOT EXISTS idx_tool_call_memories_turn ON tool_call_memories(turn_id);
         CREATE INDEX IF NOT EXISTS idx_tool_call_memories_tool ON tool_call_memories(tool_name);
         CREATE INDEX IF NOT EXISTS idx_embedding_cache_last_accessed ON embedding_cache(last_accessed);
+
+        -- NIMA 2.0: Knowledge graph indexes
+        CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
+        CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(type);
+        CREATE INDEX IF NOT EXISTS idx_entities_name_type ON entities(name, type);
+        CREATE INDEX IF NOT EXISTS idx_entities_workspace ON entities(workspace_path);
+        CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
+        CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
+        CREATE INDEX IF NOT EXISTS idx_edges_relationship ON edges(relationship);
+        CREATE INDEX IF NOT EXISTS idx_edges_ner_source ON edges(ner_source);
+        CREATE INDEX IF NOT EXISTS idx_edges_timestamp ON edges(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_entity_versions_entity ON entity_versions(entity_id);
+        CREATE INDEX IF NOT EXISTS idx_entity_versions_valid ON entity_versions(valid_from, valid_to);
+        CREATE INDEX IF NOT EXISTS idx_memory_entities_memory ON memory_entities(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_memory_entities_entity ON memory_entities(entity_id);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_source ON knowledge_relations(source_entity_id);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_target ON knowledge_relations(target_entity_id);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_relation ON knowledge_relations(relation);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_relations_memory ON knowledge_relations(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_memory_kernels_type ON memory_kernels(memory_type);
+        CREATE INDEX IF NOT EXISTS idx_memory_kernels_topic ON memory_kernels(topic);
+        CREATE INDEX IF NOT EXISTS idx_memory_kernels_importance ON memory_kernels(importance_hint);
+        CREATE INDEX IF NOT EXISTS idx_ner_log_timestamp ON ner_extraction_log(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_ner_log_memory_id ON ner_extraction_log(memory_id);
+        CREATE INDEX IF NOT EXISTS idx_entity_processing_key ON entity_processing_log(idempotent_key);
+
+        -- Affective Core: Indexes
+        CREATE INDEX IF NOT EXISTS idx_mem_affect_dominant ON memory_affective_tags(dominant_affect);
+        CREATE INDEX IF NOT EXISTS idx_mem_affect_intensity ON memory_affective_tags(intensity);
+        CREATE INDEX IF NOT EXISTS idx_mem_affect_valence ON memory_affective_tags(valence);
+        CREATE INDEX IF NOT EXISTS idx_entity_affect_updated ON entity_affective_profiles(updated_at);
+        CREATE INDEX IF NOT EXISTS idx_response_patterns_key ON response_patterns(pattern_key);
+        CREATE INDEX IF NOT EXISTS idx_response_patterns_topic ON response_patterns(context_topic);
     """)
 
     # Vector table — created separately (sqlite-vec syntax)
@@ -503,3 +740,431 @@ def unified_retrieve(
         }
         for r in rows
     ]
+
+
+def get_memories_by_entity(
+    conn: Any,
+    entity_name: str,
+    entity_type: Optional[str] = None,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Find all memories that mention a specific entity."""
+    if entity_type:
+        rows = conn.execute(
+            """SELECT mn.id, mn.text, mn.who, mn.timestamp,
+                      COALESCE(mn.workspace_path, '') as workspace_path
+               FROM memory_nodes mn
+               JOIN memory_entities me ON me.memory_id = mn.id
+               JOIN entities e ON e.id = me.entity_id
+               WHERE e.name = ? AND e.type = ? AND mn.is_ghost = 0
+               ORDER BY mn.timestamp DESC LIMIT ?""",
+            (entity_name, entity_type, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT mn.id, mn.text, mn.who, mn.timestamp,
+                      COALESCE(mn.workspace_path, '') as workspace_path
+               FROM memory_nodes mn
+               JOIN memory_entities me ON me.memory_id = mn.id
+               JOIN entities e ON e.id = me.entity_id
+               WHERE e.name = ? AND mn.is_ghost = 0
+               ORDER BY mn.timestamp DESC LIMIT ?""",
+            (entity_name, limit),
+        ).fetchall()
+    return [
+        {"id": r[0], "text": r[1], "who": r[2], "timestamp": r[3], "workspace_path": r[4]}
+        for r in rows
+    ]
+
+
+def store_memory_affective_tag(
+    conn: Any,
+    memory_id: int,
+    affect_vector: List[float],
+    valence: str = "neutral",
+) -> None:
+    """Store affective tag for a memory at capture time.
+
+    Args:
+        conn: Database connection
+        memory_id: The memory to tag
+        affect_vector: 7D Panksepp affect vector [SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY]
+        valence: "positive", "negative", or "neutral"
+    """
+    import json
+
+    now = int(datetime.now().timestamp())
+
+    # Determine dominant affect and intensity
+    affects = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+    dominant_idx = int(max(range(7), key=lambda i: affect_vector[i]))
+    dominant_affect = affects[dominant_idx]
+    intensity = float(affect_vector[dominant_idx])
+
+    conn.execute(
+        """INSERT OR REPLACE INTO memory_affective_tags
+           (memory_id, affect_vector, dominant_affect, intensity, valence, captured_at)
+           VALUES (?,?,?,?,?,?)""",
+        (
+            memory_id,
+            json.dumps(affect_vector),
+            dominant_affect,
+            intensity,
+            valence,
+            now,
+        ),
+    )
+
+
+def get_memory_affective_tag(conn: Any, memory_id: int) -> Optional[Dict[str, Any]]:
+    """Retrieve affective tag for a memory."""
+    import json
+
+    row = conn.execute(
+        """SELECT affect_vector, dominant_affect, intensity, valence, captured_at
+           FROM memory_affective_tags WHERE memory_id = ?""",
+        (memory_id,),
+    ).fetchone()
+
+    if not row:
+        return None
+
+    return {
+        "memory_id": memory_id,
+        "affect_vector": json.loads(row[0]),
+        "dominant_affect": row[1],
+        "intensity": row[2],
+        "valence": row[3],
+        "captured_at": row[4],
+    }
+
+
+def get_entity_affective_profile(conn: Any, entity_id: int) -> Optional[Dict[str, Any]]:
+    """Retrieve affective profile for an entity."""
+    import json
+
+    row = conn.execute(
+        """SELECT affect_signature, contextual_signatures, total_interactions,
+                  positive_ratio, last_interaction, updated_at
+           FROM entity_affective_profiles WHERE entity_id = ?""",
+        (entity_id,),
+    ).fetchone()
+
+    if not row:
+        return None
+
+    return {
+        "entity_id": entity_id,
+        "affect_signature": json.loads(row[0]),
+        "contextual_signatures": json.loads(row[1]) if row[1] else {},
+        "total_interactions": row[2],
+        "positive_ratio": row[3],
+        "last_interaction": row[4],
+        "updated_at": row[5],
+    }
+
+
+def update_entity_affective_profile(
+    conn: Any,
+    entity_id: int,
+    interaction_affect: List[float],
+    outcome: str,
+) -> None:
+    """Update entity affective profile based on interaction (Hebbian learning)."""
+    import json
+
+    now = int(datetime.now().timestamp())
+
+    # Learning rate based on outcome
+    learning_rate = {"positive": 0.15, "neutral": 0.05, "negative": -0.10}.get(
+        outcome, 0.05
+    )
+
+    # Get existing profile or create new
+    existing = get_entity_affective_profile(conn, entity_id)
+
+    if existing:
+        # Update with moving average (pure Python, no numpy)
+        old_sig = existing["affect_signature"]
+        new_sig = [
+            (1 - learning_rate) * old + learning_rate * new
+            for old, new in zip(old_sig, interaction_affect)
+        ]
+        total = existing["total_interactions"] + 1
+
+        # Update positive ratio
+        if outcome == "positive":
+            positive_ratio = (
+                existing["total_interactions"] * existing["positive_ratio"] + 1
+            ) / total
+        elif outcome == "negative":
+            positive_ratio = (
+                existing["total_interactions"] * existing["positive_ratio"]
+            ) / total
+        else:
+            positive_ratio = existing["positive_ratio"]
+
+        conn.execute(
+            """UPDATE entity_affective_profiles
+               SET affect_signature = ?, total_interactions = ?, positive_ratio = ?,
+                   last_interaction = ?, updated_at = ?
+               WHERE entity_id = ?""",
+            (
+                json.dumps(new_sig),
+                total,
+                positive_ratio,
+                now,
+                now,
+                entity_id,
+            ),
+        )
+    else:
+        # Create new profile
+        total = 1
+        positive_ratio = 1.0 if outcome == "positive" else 0.0
+
+        conn.execute(
+            """INSERT INTO entity_affective_profiles
+               (entity_id, affect_signature, total_interactions, positive_ratio,
+                last_interaction, updated_at)
+               VALUES (?,?,?,?,?,?)""",
+            (
+                entity_id,
+                json.dumps(interaction_affect),
+                total,
+                positive_ratio,
+                now,
+                now,
+            ),
+        )
+
+
+def retrieve_affectively_resonant_memories(
+    conn: Any,
+    target_affect: List[float],
+    top_k: int = 10,
+    valence_filter: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Retrieve memories that resonate with target affect (emotional similarity)."""
+    import json
+
+    # Get candidate memories
+    query = """SELECT m.id, m.text, m.timestamp, m.who, mat.affect_vector
+               FROM memory_nodes m
+               JOIN memory_affective_tags mat ON m.id = mat.memory_id"""
+
+    params: List[Any] = []
+    if valence_filter:
+        query += " WHERE mat.valence = ?"
+        params.append(valence_filter)
+
+    query += " ORDER BY m.timestamp DESC LIMIT 1000"
+
+    rows = conn.execute(query, params).fetchall()
+
+    scored = []
+
+    # Pure Python cosine similarity (no numpy)
+    target = target_affect
+    target_norm = sum(x * x for x in target) ** 0.5
+
+    for row in rows:
+        memory_id, text, timestamp, who, affect_json = row
+        memory_affect = json.loads(affect_json)
+
+        # Cosine similarity
+        dot_product = sum(t * m for t, m in zip(target, memory_affect))
+        memory_norm = sum(x * x for x in memory_affect) ** 0.5
+        similarity = dot_product / (target_norm * memory_norm + 1e-8)
+
+        scored.append(
+            {
+                "id": memory_id,
+                "text": text,
+                "timestamp": timestamp,
+                "who": who,
+                "affect_match_score": float(similarity),
+            }
+        )
+
+    scored.sort(key=lambda x: x["affect_match_score"], reverse=True)
+    return scored[:top_k]
+
+
+def record_response_pattern(
+    conn: Any,
+    user_affect_sig: str,
+    response_affect_sig: str,
+    context_topic: str,
+    outcome: str,
+    engagement_score: float,
+) -> None:
+    """Record a response pattern for Hebbian learning."""
+    now = int(datetime.now().timestamp())
+    pattern_key = f"{user_affect_sig}-to-{response_affect_sig}-{context_topic}"
+
+    # Check if pattern exists
+    existing = conn.execute(
+        """SELECT id, occurrence_count, positive_count, total_engagement
+           FROM response_patterns WHERE pattern_key = ?""",
+        (pattern_key,),
+    ).fetchone()
+
+    if existing:
+        pattern_id, count, positive_count, total_eng = existing
+        new_count = count + 1
+        new_positive = positive_count + (1 if outcome == "positive" else 0)
+        new_engagement = total_eng + engagement_score
+
+        conn.execute(
+            """UPDATE response_patterns
+               SET occurrence_count = ?, positive_count = ?,
+                   total_engagement = ?, last_seen = ?
+               WHERE id = ?""",
+            (new_count, new_positive, new_engagement, now, pattern_id),
+        )
+    else:
+        positive_count = 1 if outcome == "positive" else 0
+        conn.execute(
+            """INSERT INTO response_patterns
+               (pattern_key, user_affect_sig, response_affect_sig, context_topic,
+                occurrence_count, positive_count, total_engagement, first_seen, last_seen)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (
+                pattern_key,
+                user_affect_sig,
+                response_affect_sig,
+                context_topic,
+                1,
+                positive_count,
+                engagement_score,
+                now,
+                now,
+            ),
+        )
+
+
+def get_optimal_response_pattern(
+    conn: Any, user_affect_sig: str, context_topic: str
+) -> Optional[Dict[str, Any]]:
+    """Get the optimal response affect pattern for given user state and context."""
+    rows = conn.execute(
+        """SELECT response_affect_sig, occurrence_count, positive_count, total_engagement
+           FROM response_patterns
+           WHERE user_affect_sig = ? AND context_topic = ?
+           ORDER BY occurrence_count DESC""",
+        (user_affect_sig, context_topic),
+    ).fetchall()
+
+    if not rows:
+        return None
+
+    # Score by success rate and engagement
+    best = None
+    best_score = -1.0
+
+    for row in rows:
+        response_sig, count, positive, total_eng = row
+        if count > 0:
+            success_rate = positive / count
+            avg_engagement = total_eng / count
+            score = success_rate * 0.6 + avg_engagement * 0.4
+
+            if score > best_score:
+                best_score = score
+                best = {
+                    "response_affect_sig": response_sig,
+                    "occurrence_count": count,
+                    "success_rate": success_rate,
+                    "avg_engagement": avg_engagement,
+                }
+
+    return best
+
+
+def get_memories_by_response_pattern(
+    conn: Any,
+    user_affect_sig: str,
+    limit: int = 10,
+) -> List[int]:
+    """Get memory IDs by response pattern matching."""
+    pattern_rows = conn.execute(
+        """SELECT response_affect_sig, context_topic, occurrence_count,
+                  positive_count, total_engagement
+           FROM response_patterns
+           WHERE user_affect_sig = ?
+           ORDER BY occurrence_count DESC, total_engagement DESC, last_seen DESC
+           LIMIT ?""",
+        (user_affect_sig, max(limit * 3, 10)),
+    ).fetchall()
+
+    if not pattern_rows:
+        return []
+
+    scored: Dict[int, Dict[str, float]] = {}
+    candidate_limit = max(limit, 5)
+
+    for response_sig, context_topic, count, positive, total_engagement in pattern_rows:
+        if not response_sig or count <= 0:
+            continue
+
+        dominant_affect, _, intensity_text = response_sig.partition("-")
+        if not dominant_affect:
+            continue
+
+        try:
+            target_intensity = float(intensity_text or 0.0)
+        except ValueError:
+            target_intensity = 0.0
+
+        success_rate = positive / count
+        avg_engagement = total_engagement / count
+        pattern_score = success_rate * 0.6 + avg_engagement * 0.4
+
+        memory_rows = conn.execute(
+            """SELECT mn.id,
+                      mn.timestamp,
+                      ABS(mat.intensity - ?) AS intensity_delta,
+                      CASE
+                          WHEN ? != '' AND LOWER(COALESCE(mk.topic, '')) = LOWER(?)
+                          THEN 1
+                          ELSE 0
+                      END AS topic_match
+               FROM memory_nodes mn
+               JOIN memory_affective_tags mat ON mat.memory_id = mn.id
+               LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
+               WHERE mn.is_ghost = 0
+                 AND (mn.layer = 'output' OR mn.who = 'self')
+                 AND mat.dominant_affect = ?
+               ORDER BY topic_match DESC, intensity_delta ASC, mn.timestamp DESC
+               LIMIT ?""",
+            (
+                target_intensity,
+                context_topic or "",
+                context_topic or "",
+                dominant_affect,
+                candidate_limit,
+            ),
+        ).fetchall()
+
+        for rank, (memory_id, timestamp, intensity_delta, topic_match) in enumerate(
+            memory_rows
+        ):
+            intensity_bonus = max(0.0, 1.0 - float(intensity_delta)) * 0.2
+            topic_bonus = 0.2 if topic_match else 0.0
+            rank_bonus = 0.05 / (rank + 1)
+            score = pattern_score + intensity_bonus + topic_bonus + rank_bonus
+
+            existing = scored.get(memory_id)
+            if existing is None or score > existing["score"]:
+                scored[memory_id] = {
+                    "score": score,
+                    "timestamp": float(timestamp or 0),
+                }
+
+    ranked = sorted(
+        scored.items(),
+        key=lambda item: (item[1]["score"], item[1]["timestamp"]),
+        reverse=True,
+    )
+    return [memory_id for memory_id, _ in ranked[:limit]]

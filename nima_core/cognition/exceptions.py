@@ -21,7 +21,7 @@ class AffectVectorError(NimaError):
 
 class InvalidAffectNameError(AffectVectorError):
     """Raised when an unknown affect name is used."""
-    
+
     def __init__(self, name: str, valid_names: Optional[List[str]] = None):
         self.name = name
         self.valid_names = valid_names
@@ -33,7 +33,7 @@ class InvalidAffectNameError(AffectVectorError):
 
 class AffectValueError(AffectVectorError):
     """Raised when an affect value is out of range."""
-    
+
     def __init__(self, affect: str, value: float):
         self.affect = affect
         self.value = value
@@ -44,14 +44,14 @@ class AffectValueError(AffectVectorError):
 
 class BaselineValidationError(AffectVectorError):
     """Raised when a baseline vector is invalid."""
-    
+
     def __init__(self, reason: str):
         super().__init__(f"Invalid baseline: {reason}")
 
 
 class StatePersistenceError(NimaError):
     """Raised when state cannot be saved or loaded."""
-    
+
     def __init__(self, path: str, operation: str, reason: str):
         self.path = path
         self.operation = operation
@@ -63,7 +63,7 @@ class StatePersistenceError(NimaError):
 
 class ProfileNotFoundError(NimaError):
     """Raised when a requested personality profile doesn't exist."""
-    
+
     def __init__(self, profile_name: str, available: Optional[List[str]] = None):
         self.profile_name = profile_name
         self.available = available
@@ -85,7 +85,7 @@ class ArchetypeError(NimaError):
 
 class UnknownArchetypeError(ArchetypeError):
     """Raised when an unknown archetype is requested."""
-    
+
     def __init__(self, name: str, available: Optional[List[str]] = None):
         self.name = name
         self.available = available

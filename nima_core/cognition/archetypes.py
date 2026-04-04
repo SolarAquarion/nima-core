@@ -91,7 +91,7 @@ def baseline_from_archetype(name: str, modifiers: Optional[Dict[str, float]] = N
     """
     archetype = get_archetype(name)
     baseline = list(archetype["baseline"])  # Copy to avoid mutation
-    
+
     if modifiers:
         for affect, delta in modifiers.items():
             affect_upper = affect.upper()
@@ -99,7 +99,7 @@ def baseline_from_archetype(name: str, modifiers: Optional[Dict[str, float]] = N
                 idx = AFFECT_MAP[affect_upper]
                 baseline[idx] = max(0.0, min(1.0, baseline[idx] + delta))
             # Ignore unknown affects quietly or log? For simplicity, ignore.
-            
+
     return baseline
 
 _ARCHETYPE_KEYWORDS = {
