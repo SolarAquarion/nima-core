@@ -30,20 +30,11 @@ fi
 
 python3 -c "import numpy" 2>/dev/null && echo "   ✅ numpy" || { echo "   ❌ numpy missing"; echo "      FIX: pip install numpy"; ISSUES=$((ISSUES + 1)); }
 
-# real_ladybug — check version (0.15.2+ required for parameters= keyword arg)
-python3 -c "
-import real_ladybug as lb
-v = getattr(lb, 'version', getattr(lb, '__version__', '?'))
-parts = [int(x) for x in str(v).split('.')[:3] if x.isdigit()]
-ok = parts >= [0, 15, 2]
-icon = '✅' if ok else '❌'
-note = '' if ok else ' (0.15.2+ required — older versions silently fail kuzu param binding)'
-print(f'   {icon} real_ladybug {v}{note}')
-if not ok:
-    print('      FIX: pip install real-ladybug==0.15.2')
-    exit(1)
-" 2>/dev/null || { ISSUES=$((ISSUES + 1)); }
-python3 -c "import real_ladybug" 2>/dev/null || echo "   ℹ️  real_ladybug not installed (optional — needed for LadybugDB)"
+# sqlean — check availability
+python3 -c "import sqlean" 2>/dev/null && echo "   ✅ sqlean" || echo "   ⚠️  sqlean not installed (optional — enhanced SQLite functions)"
+
+# sqlite_vec — check availability
+python3 -c "import sqlite_vec" 2>/dev/null && echo "   ✅ sqlite_vec" || echo "   ⚠️  sqlite_vec not installed (optional — native vector search)"
 echo ""
 
 # ── uv Environment (Standard) ───────────────────────────────────────────────
@@ -65,11 +56,18 @@ if command -v uv &> /dev/null; then
             ISSUES=$((ISSUES + 1))
         fi
         
-        if "$REPO_DIR/.venv/bin/python" -c "import real_ladybug" 2>/dev/null; then
-            echo "   ✅ real_ladybug in .venv"
+        if "$REPO_DIR/.venv/bin/python" -c "import sqlean" 2>/dev/null; then
+            echo "   ✅ sqlean in .venv"
         else
-            echo "   ⚠️  real_ladybug not in .venv"
-            echo "      FIX: cd $REPO_DIR && uv pip install real-ladybug==0.15.2"
+            echo "   ⚠️  sqlean not in .venv"
+            echo "      FIX: cd $REPO_DIR && uv pip install sqlean.py"
+        fi
+
+        if "$REPO_DIR/.venv/bin/python" -c "import sqlite_vec" 2>/dev/null; then
+            echo "   ✅ sqlite_vec in .venv"
+        else
+            echo "   ⚠️  sqlite_vec not in .venv"
+            echo "      FIX: cd $REPO_DIR && uv pip install sqlite-vec"
         fi
     else
         echo "   ❌ .venv not found at $REPO_DIR/.venv"
@@ -189,106 +187,17 @@ else
     WARNINGS=$((WARNINGS + 1))
 fi
 
-LADYBUG_DB="${NIMA_LADYBUG_DB:-$NIMA_HOME/memory/ladybug.lbug}"
-if [ "${NIMA_DB_BACKEND:-sqlite}" = "ladybug" ]; then
-    if [ -f "$LADYBUG_DB" ]; then
-        SIZE=$(du -h "$LADYBUG_DB" | cut -f1)
-        echo "   ✅ LadybugDB: $LADYBUG_DB ($SIZE)"
-        LB_EXIT=$(python3 << LBEOF
-import sys, sqlite3
-try:
-    import real_ladybug as lb
-except ImportError:
-    print("   ❌ real_ladybug not installed — cannot open LadybugDB")
-    print("      FIX: pip install real-ladybug==0.15.2")
-    sys.exit(3)
-
-db = lb.Database("$LADYBUG_DB")
-conn = lb.Connection(db)
-
-# 1. INSTALL + LOAD VECTOR
-try:
-    conn.execute("INSTALL vector")
-except Exception:
-    pass
-try:
-    conn.execute("LOAD VECTOR")
-    print("   ✅ LOAD VECTOR: OK")
-except Exception as e:
-    print(f"   ❌ LOAD VECTOR failed: {e}")
-    print("      FIX: Recreate the DB — real_ladybug version mismatch likely")
-    sys.exit(2)
-
-# 2. INSERT smoke test (catches the 0.15.1 vector-index-not-loaded bug)
-try:
-    conn.execute("CREATE (n:MemoryNode {id: -999, text: 'doctor_smoke_test', layer: 0, timestamp: 0})")
-    conn.execute("MATCH (n:MemoryNode WHERE n.id = -999) DETACH DELETE n")
-    print("   ✅ Insert smoke test: OK")
-except Exception as e:
-    print(f"   ❌ Insert smoke test FAILED: {e}")
-    print("      This usually means the DB was created with an older real_ladybug.")
-    print("      FIX: Backup + recreate DB:")
-    print(f"        cp $LADYBUG_DB $LADYBUG_DB.bak && rm -rf $LADYBUG_DB")
-    print(f"        python3 scripts/init_ladybug.py --db $LADYBUG_DB")
-    print(f"        python3 scripts/migrate_sqlite_to_ladybug.py --db $SQLITE_DB --ladybug $LADYBUG_DB")
-    sys.exit(2)
-
-# 3. Node count
-lbug_nodes = list(conn.execute("MATCH (n:MemoryNode) RETURN count(n)"))[0][0]
-lbug_non_ghost = list(conn.execute("MATCH (n:MemoryNode) WHERE n.is_ghost = false RETURN count(n)"))[0][0]
-print(f"   📊 {lbug_nodes} LadybugDB nodes ({lbug_non_ghost} non-ghost)")
-
-# 4. Schema drift — all columns from MEMORYNODE_COLUMN_MIGRATIONS plus base columns
-ALL_COLS = [
-    'is_ghost','strength','decay_rate','last_accessed','dismissal_count','recall_count',
-    'recall_total','recall_successes','bayes_confidence',
-    'memory_type','importance','emotions','themes','source_agent','model',
-    'affect_json','session_key','conversation_id','turn_id','summary','who','fe_score',
-]
-missing = []
-for col in ALL_COLS:
-    try:
-        conn.execute(f"MATCH (n:MemoryNode) RETURN n.{col} LIMIT 0")
-    except Exception:
-        missing.append(col)
-if missing:
-    print(f"   ❌ Schema drift — missing columns: {', '.join(missing)}")
-    print("      FIX: python3 scripts/init_ladybug.py --db $LADYBUG_DB")
-    sys.exit(2)
-else:
-    print("   ✅ Schema: all required columns present")
-
-# 5. SQLite vs LadybugDB node count drift
-try:
-    sq = sqlite3.connect("$SQLITE_DB")
-    sqlite_count = sq.execute("SELECT COUNT(*) FROM memory_nodes WHERE is_ghost = 0").fetchone()[0]
-    sq.close()
-    diff = sqlite_count - lbug_non_ghost
-    if diff > 100:
-        print(f"   ⚠️  SQLite has {sqlite_count} nodes but LadybugDB has {lbug_non_ghost} — {diff} un-migrated")
-        print(f"      FIX: python3 scripts/migrate_sqlite_to_ladybug.py --db $SQLITE_DB --ladybug $LADYBUG_DB")
-    elif diff > 0:
-        print(f"   ✅ Node sync: {diff} SQLite nodes pending migration (within tolerance)")
-    else:
-        print(f"   ✅ Node sync: LadybugDB in sync with SQLite ({lbug_non_ghost} nodes)")
-except Exception as e:
-    print(f"   ⚠️  Could not compare SQLite vs LadybugDB counts: {e}")
-
-sys.exit(0)
-LBEOF
-)
-        LB_STATUS=$?
-        if [ $LB_STATUS -eq 2 ]; then ISSUES=$((ISSUES + 1)); fi
-        if [ $LB_STATUS -eq 3 ]; then ISSUES=$((ISSUES + 1)); fi
-    else
-        echo "   ❌ NIMA_DB_BACKEND=ladybug but $LADYBUG_DB not found"
-        echo "      FIX: python3 scripts/init_ladybug.py --db $LADYBUG_DB"
-        ISSUES=$((ISSUES + 1))
-    fi
-elif [ -f "$LADYBUG_DB" ]; then
-    echo "   ℹ️  LadybugDB file exists but NIMA_DB_BACKEND=sqlite — set NIMA_DB_BACKEND=ladybug to enable"
+# Check nima.db exists and is readable
+NIMA_DB="$NIMA_HOME/memory/nima.db"
+if [ -f "$NIMA_DB" ]; then
+    SIZE=$(du -h "$NIMA_DB" | cut -f1)
+    echo "   ✅ nima.db: $NIMA_DB ($SIZE)"
+elif [ -f "$SQLITE_DB" ]; then
+    echo "   ℹ️  nima.db not found — using legacy graph.sqlite"
 else
-    echo "   ℹ️  LadybugDB not configured (set NIMA_DB_BACKEND=ladybug to enable)"
+    echo "   ⚠️  No database found (nima.db or graph.sqlite)"
+    echo "      FIX: python3 scripts/init_db.py --verbose"
+    WARNINGS=$((WARNINGS + 1))
 fi
 echo ""
 
@@ -554,13 +463,10 @@ fi
 
 # NIMA_DB_BACKEND
 DB_BACKEND="${NIMA_DB_BACKEND:-sqlite}"
-if [ "$DB_BACKEND" = "ladybug" ]; then
-    echo "   ✅ NIMA_DB_BACKEND=ladybug"
-elif [ "$DB_BACKEND" = "sqlite" ]; then
+if [ "$DB_BACKEND" = "sqlite" ]; then
     echo "   ✅ NIMA_DB_BACKEND=sqlite"
-    [ -f "$LADYBUG_DB" ] && echo "   ℹ️  LadybugDB file exists — consider setting NIMA_DB_BACKEND=ladybug"
 else
-    echo "   ❌ NIMA_DB_BACKEND=$DB_BACKEND (invalid — use 'ladybug' or 'sqlite')"
+    echo "   ❌ NIMA_DB_BACKEND=$DB_BACKEND (invalid — use 'sqlite')"
     ISSUES=$((ISSUES + 1))
 fi
 
@@ -568,7 +474,7 @@ fi
 python3 -c "
 import os
 old_vars = {
-    'NIMA_LADYBUG_ENABLED': 'use NIMA_DB_BACKEND=ladybug instead',
+    'NIMA_LADYBUG_ENABLED': 'removed — LadybugDB is no longer supported',
     'NIMA_STORE':           'use NIMA_DB_BACKEND instead',
     'NIMA_LLM_BASE':        'use NIMA_LLM_BASE_URL instead (missing _URL suffix)',
     'NIMA_LLM_KEY':         'use NIMA_LLM_API_KEY instead',
@@ -719,7 +625,8 @@ import importlib, sys
 packages = [
     ('voyageai', '⚠️  voyageai not installed — embedding backfill will fail', 'pip install voyageai', False),
     ('faiss', '⚠️  faiss-cpu not installed — semantic search uses brute force (slow)', 'pip install faiss-cpu', False),
-    ('real_ladybug', '❌ real_ladybug not installed — LadybugDB backend will fail', 'pip install real-ladybug==0.15.2', True),
+    ('sqlean', '⚠️  sqlean not installed — enhanced SQLite functions unavailable', 'pip install sqlean.py', False),
+    ('sqlite_vec', '⚠️  sqlite_vec not installed — native vector search unavailable', 'pip install sqlite-vec', False),
 ]
 
 issues = 0

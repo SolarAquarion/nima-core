@@ -75,15 +75,12 @@ function shouldSkipNimaRuntime(ctx, skipSubagents = true, allowSubagentRecall = 
 
 const GRAPH_DB = join(os.homedir(), ".nima", "memory", "graph.sqlite");
 const DEBUG_RECALL = process.env.NIMA_DEBUG_RECALL === "1" || process.env.NIMA_DEBUG_RECALL === "true";
-const LADYBUG_DB = join(os.homedir(), ".nima", "memory", "ladybug.lbug");
 const MAX_RESULTS = 7; // Increased from 3 for richer context
 const QUERY_TIMEOUT = 10000; // 10s max — includes Voyage embedding call
 const MIN_QUERY_LENGTH = 3; // Skip very short messages (was 10, lowered for testing)
 const COOLDOWN_MS = 10000; // Reduced from 30s for more responsive conversations
 const MAX_QUERY_CHARS = 300;
 const FTS_ONLY_MODE = false; // Hybrid mode: FTS first, then Voyage if needed (uses pre-computed index)
-const USE_LADYBUG = true; // LadybugDB backend (13K+ memories) — multi-word CONTAINS bug fixed
-
 // ─── Adaptive Threshold (Trajectory Engineering) ──────────────────────────
 // As context fills toward compaction ("dumb zone"), lower the push trigger
 // threshold so relevant memories surface more aggressively.
@@ -276,28 +273,7 @@ function extractUserMessage(prompt) {
 async function quickRecall(query) {
   console.error(`[nima-recall-live] 🚀 LAZY RECALL with: "${query.substring(0,50)}"`);
   
-  // Try LadybugDB backend first (if enabled and available)
-  if (USE_LADYBUG && existsSync(LADYBUG_DB)) {
-    const ladybugPath = join(os.homedir(), ".openclaw", "extensions", "nima-recall-live", "ladybug_recall.py");
-    if (existsSync(ladybugPath)) {
-      try {
-        const result = await execPython(ladybugPath, [query, "--top", String(MAX_RESULTS), "--json"], {
-          timeout: QUERY_TIMEOUT,
-          encoding: "utf-8",
-          breakerId: "recall-ladybug"
-        });
-        
-        if (result && result.trim() !== "[]") {
-          console.error(`[nima-recall-live] ✅ LadybugDB backend`);
-          return JSON.parse(result.trim());
-        }
-      } catch (err) {
-        console.error(`[nima-recall-live] LadybugDB recall failed: ${err.message}, trying SQLite fallback`);
-      }
-    }
-  }
-  
-  // Fallback to SQLite backend
+  // SQLite backend
   if (!existsSync(GRAPH_DB)) {
     console.error(`[nima-recall-live] ❌ Graph DB not found at ${GRAPH_DB}`);
     return null;

@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.3.0-blue" alt="Version" />
-  <img src="https://img.shields.io/badge/python-3.8%2B-green" alt="Python" />
+  <img src="https://img.shields.io/badge/version-4.0.0-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/python-3.9%2B-green" alt="Python" />
   <img src="https://img.shields.io/badge/node-18%2B-green" alt="Node" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
 </p>
@@ -51,12 +51,13 @@ git clone https://github.com/lilubot/nima-core.git && cd nima-core
 
 ---
 
-## 🆕 What's New in v2.3.0
+## 🆕 What's New in v4.0.0
 
-- **Memory Pruner** — LLM-distills aging transcripts into compact gists; raw turns enter 30-day suppression limbo (restorable)
-- **Structured Logging** — Singleton logger, file + console, `NIMA_LOG_LEVEL` env var
-- **Metrics** — Thread-safe counters and timings with `Timer` context manager
-- **SQLite Connection Pool** — WAL mode, up to 5 connections, no more lock contention
+- **SOMNI-NIMA** — Dream consolidation with Hebbian learning, vector-space clustering, and synthetic memory generation
+- **Unified SQLite Backend** — Single database with sqlean + sqlite_vec extensions; LadybugDB removed
+- **NER Enrichment** — Named entity recognition pipeline with audit gates for memory annotation
+- **Dream Vectors** — Embedding-based dream clustering for cross-memory pattern discovery
+- **Schema v4 Migration** — New tables: `dream_vectors`, `somni_consolidation_runs`, `dream_memories`, `hebbian_edges`, `ner_annotations`
 
 [Full changelog →](./CHANGELOG.md)
 
@@ -115,22 +116,17 @@ affect = DynamicAffectSystem(identity_name="my_bot", baseline="guardian")
 
 ## 🚀 Performance That Doesn't Slow You Down
 
-| Metric | SQLite | LadybugDB |
-|--------|--------|-----------|
-| Text search | 31ms | **9ms** (3.4× faster) |
-| Vector search | — | **18ms** native HNSW |
-| Full recall cycle | ~50ms | **<30ms** |
-| Recall context overhead | ~180 tokens | ~30 tokens |
-| Memory footprint (10K) | 91 MB | **50 MB** (44% smaller) |
+Unified SQLite backend with optional extensions for production workloads:
 
-LadybugDB is optional but recommended for production:
+| Metric | SQLite (base) | SQLite + sqlite_vec |
+|--------|--------------|---------------------|
+| Text search (FTS5) | **9ms** | **9ms** |
+| Vector search | brute-force ~50ms | **native HNSW ~18ms** |
+| Full recall cycle | ~50ms | **~25ms** |
+| Recall context overhead | ~30 tokens | ~30 tokens |
+| Memory footprint (10K) | ~60 MB | ~65 MB |
 
-```bash
-pip install real-ladybug
-python scripts/ladybug_parallel.py --migrate
-```
-
-Default SQLite works great to start. Zero config, zero cost.
+Single file. Zero config. WAL mode for concurrent access.
 
 ---
 
@@ -210,13 +206,11 @@ Full hook config in `openclaw.json`:
 ## 🔄 Upgrading
 
 ```bash
-# v2.2.x → v2.3.x (no config changes needed)
-git pull origin main && pip install -e . && openclaw gateway restart
-
-# v1.x → v2.x: see MIGRATION_GUIDE.md
+# v3.x → v4.0.0 (runs schema migration automatically)
+git pull origin main && pip install -e . && python scripts/init_db.py --verbose && openclaw gateway restart
 ```
 
-[Migration guide →](./MIGRATION_GUIDE.md)
+See [CHANGELOG.md](./CHANGELOG.md) for migration details.
 
 ---
 
@@ -227,7 +221,7 @@ git pull origin main && pip install -e . && openclaw gateway restart
 | [SETUP_GUIDE.md](./SETUP_GUIDE.md) | Step-by-step installation |
 | [QUICK_REFERENCE.md](./QUICK_REFERENCE.md) | Command cheat sheet |
 | [docs/AFFECTIVE_CORE_PROFILES_GUIDE.md](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md) | Full personality archetypes guide |
-| [docs/DATABASE_OPTIONS.md](./docs/DATABASE_OPTIONS.md) | SQLite vs LadybugDB deep dive |
+| [INSTALL.md](./INSTALL.md) | Database setup and schema reference |
 | [docs/EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) | All embedding options |
 | [CHANGELOG.md](./CHANGELOG.md) | What's new |
 
@@ -235,7 +229,7 @@ git pull origin main && pip install -e . && openclaw gateway restart
 
 ## 🤝 Contributing
 
-PRs welcome. Python 3.8+, conventional commits, no walrus operators.
+PRs welcome. Python 3.9+, conventional commits.
 
 ```bash
 git clone https://github.com/lilubot/nima-core.git

@@ -5,6 +5,74 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-04-04
+
+### Breaking Changes
+
+- **LadybugDB backend removed** — `NIMA_DB_BACKEND`, `NIMA_LADYBUG_DB`, and `NIMA_USE_LADYBUG` env vars are no longer recognized. Unified SQLite is now the sole backend.
+- **HiveBus removed** — Redis pub/sub class removed from `hive_mind.py`; Redis is no longer a dependency.
+- **Store path changed** — `ladybug_store.py` → `unified_store.py`.
+- **Recall path changed** — `ladybug_recall.py` → `unified_recall.py` (RRF 4-signal retrieval).
+- **kuzu / real_ladybug / Redis dependencies** — no longer required and should be removed from any custom environments.
+
+### Added
+
+- **SOMNI-NIMA uncertainty-gated dream consolidation engine**
+  - `UncertaintyScorer` with 5-signal scoring: embedding isolation, recall frequency, Hebbian connectivity, affect volatility, and embedding drift.
+  - `SOMNIConsolidator`: three-phase consolidation pipeline (reactivation → integration → stabilization).
+  - Dream memory generation from cluster Gaussians (generative replay).
+  - Uncertainty-aware Darwinism fitness scoring.
+  - Uncertainty-modulated decay rates.
+  - Enhanced Lucid Moments scoring (certainty + consolidation recency).
+  - Uncertainty-weighted precognition confidence.
+- **PrecogActions** wired into the recall hook pipeline.
+- **ResponseModulator** wired into response generation.
+- **VSA dream vectors** stored in `dream_vectors` table; queryable via cosine similarity.
+- **Precognition retrieval** now uses embedding cosine similarity (was bag-of-words).
+- **15 `SOMNI_*` configuration parameters** added to `config.py`.
+- **Graceful `sqlean` / `sqlite_vec` import fallback** — process no longer crashes when extensions are absent.
+- **Migration v8** — `hebbian_edges` schema unification.
+- **Migration v9** — SOMNI columns.
+- **`dream_memories` table** for generative replay storage.
+- **`somni_consolidation_runs` table** for consolidation run tracking.
+- **49 new test files** covering all changes in this release.
+
+### Changed
+
+- Unified SQLite is now the sole storage backend; all LadybugDB code paths removed.
+- **RRF retrieval** with 4 signals (vector ANN, FTS5 BM25, graph traversal, Hebbian boost) replaces LadybugDB hybrid search.
+- `KeywordRetriever` now queries `memory_fts` (was `chunks_fts`).
+- `hebbian_edges` schema unified to `node_a` / `node_b` / `co_activations` column names.
+- `memories_vec` populated at store time via `insert_memory_vec()` (previously never written on store).
+- `build_from_memories()` is now incremental (was a destructive full wipe).
+- Darwinism runs on SQLite paths (was gated to `.lbug` only).
+- 60+ direct `os.environ` reads consolidated into `config.py`.
+- Connection pool adopted more broadly across the codebase.
+
+### Removed
+
+- LadybugDB / kuzu / real_ladybug code paths — 6 files deleted, 12+ modules cleaned.
+- `HiveBus` class and Redis dependency.
+- `ladybug_store.py`, `ladybug_recall.py`, `ladybug_guard.py`.
+- `scripts/init_ladybug.py`, `scripts/migrate_sqlite_to_ladybug.py`.
+- `tests/test_cypher_security.py`.
+- `MIGRATION_READINESS.md`, `SKILL.md` (root-level artifacts).
+
+### Fixed
+
+- `hebbian_edges` schema mismatch between `unified_db.py` and `hebbian_updater.py`.
+- `memories_vec` never populated at store time (zero INSERT statements existed).
+- `KeywordRetriever` queried wrong FTS table (`chunks_fts` instead of `memory_fts`).
+- Migration v7 `memories_vec` DDL missing `memory_id` column.
+- Migration v8 references to non-existent columns (made idempotent).
+- `unified_retrieve()` crashing without `sqlite_vec` (now graceful fallback).
+- `dream_db_sync` permanent no-op on fresh installs.
+- Entity lookup ignoring type in `(name, type)` uniqueness constraint.
+- Failed NER attempts permanently blocking retries.
+- Dream vector dimension mismatch producing bad similarity scores.
+- `backfill_ner` offset pagination skipping rows.
+- `delta_scorer` global `NIMA_DB_PATH` no-op reassignment.
+
 ## [3.1.0] - 2026-03-20
 
 ### Added

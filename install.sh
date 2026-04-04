@@ -1,5 +1,5 @@
 #!/bin/bash
-# nima-core v3.3.3 Installation Script
+# nima-core v4.0.0 Installation Script
 # =====================================
 #
 # Installs nima-core with all security fixes:
@@ -11,7 +11,6 @@
 #   ./install.sh --target /custom/path  # Custom install path
 #   ./install.sh --update           # Update existing installation
 #   ./install.sh --sqlite           # Non-interactive: use SQLite (default)
-#   ./install.sh --ladybug          # Non-interactive: use LadybugDB
 #   ./install.sh --no-interactive   # Skip all prompts (defaults apply)
 
 set -e
@@ -20,9 +19,9 @@ set -e
 TARGET_DIR="${HOME}/.nima/repo"
 NIMA_HOME="${NIMA_HOME:-$HOME/.nima}"
 UPDATE_MODE=false
-BRANCH="release/v3.3.3"
+BRANCH="release/v4.0.0"
 INTERACTIVE=true
-DB_BACKEND=""   # empty = prompt; "sqlite" or "ladybug" = non-interactive
+DB_BACKEND=""   # empty = prompt; "sqlite" = non-interactive
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -48,14 +47,9 @@ while [[ $# -gt 0 ]]; do
             INTERACTIVE=false
             shift
             ;;
-        --ladybug)
-            DB_BACKEND="ladybug"
-            INTERACTIVE=false
-            shift
-            ;;
         *)
             echo "Unknown option: $1"
-            echo "Usage: $0 [--target PATH] [--update] [--branch BRANCH] [--sqlite] [--ladybug] [--no-interactive]"
+            echo "Usage: $0 [--target PATH] [--update] [--branch BRANCH] [--sqlite] [--no-interactive]"
             exit 1
             ;;
     esac
@@ -80,7 +74,7 @@ _set_env_var() {
     fi
 }
 
-echo "🔧 nima-core v3.3.3 Installer"
+echo "🔧 nima-core v4.0.0 Installer"
 echo "============================="
 echo "Target: $TARGET_DIR"
 echo "Branch: $BRANCH"
@@ -169,46 +163,13 @@ echo ""
 echo "🗄️  Database Backend"
 echo "━━━━━━━━━━━━━━━━━━━"
 
+_CHOSEN_BACKEND="sqlite"
 if [ -n "$DB_BACKEND" ]; then
-    # Non-interactive: flag was set
-    _CHOSEN_BACKEND="$DB_BACKEND"
-    echo "   Using backend: $_CHOSEN_BACKEND (--${_CHOSEN_BACKEND} flag)"
+    echo "   Using backend: $_CHOSEN_BACKEND (--sqlite flag)"
 elif [ -n "${NIMA_DB_BACKEND:-}" ]; then
-    # Existing config detected
-    _CHOSEN_BACKEND="$NIMA_DB_BACKEND"
     echo "   Existing backend detected: $_CHOSEN_BACKEND (from $NIMA_HOME/.env)"
-elif [ "$INTERACTIVE" = true ] && [ -t 0 ]; then
-    echo "   SQLite is installed by default — lightweight, no extra dependencies."
-    echo "   LadybugDB is an optional graph database (faster relationship queries)."
-    echo "   Requires: pip install real-ladybug"
-    echo ""
-    printf "   Use LadybugDB? [y/N]: "
-    read -r _lb_choice
-    case "$_lb_choice" in
-        [yY]|[yY][eE][sS])
-            _CHOSEN_BACKEND="ladybug"
-            ;;
-        *)
-            _CHOSEN_BACKEND="sqlite"
-            ;;
-    esac
 else
-    # Non-TTY / --no-interactive with no flag: default to sqlite silently
-    _CHOSEN_BACKEND="sqlite"
-fi
-
-if [ "$_CHOSEN_BACKEND" = "ladybug" ]; then
-    echo "   📦 Installing real-ladybug..."
-    if python3 -m pip install real-ladybug --quiet 2>/dev/null || python3 -m pip install real-ladybug --quiet --break-system-packages 2>/dev/null; then
-        echo "   ✅ real-ladybug installed"
-    else
-        echo "   ⚠️  Could not install real-ladybug — falling back to SQLite"
-        _CHOSEN_BACKEND="sqlite"
-    fi
-    if [ "$_CHOSEN_BACKEND" = "ladybug" ] && [ -f "$TARGET_DIR/scripts/init_ladybug.py" ]; then
-        echo "   🗄️  Initialising LadybugDB schema..."
-        NIMA_HOME="$NIMA_HOME" python3 "$TARGET_DIR/scripts/init_ladybug.py" 2>&1 | sed '"'"'s/^/   /'"'"' || { echo "   ⚠️  LadybugDB init failed — falling back to SQLite"; _CHOSEN_BACKEND=sqlite; }
-    fi
+    echo "   Using SQLite backend (default)"
 fi
 
 _set_env_var "NIMA_DB_BACKEND" "$_CHOSEN_BACKEND" "$NIMA_HOME/.env"
@@ -246,7 +207,7 @@ python3 -m py_compile openclaw_hooks/nima-recall-live/lazy_recall.py || exit 1
 chmod +x install.sh upgrade.sh 2>/dev/null
 
 # Check version
-VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "3.3.3")
+VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "4.0.0")
 echo "✅ nima-core v$VERSION installed successfully"
 
 # Deploy OpenClaw hooks to extensions directory

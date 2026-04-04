@@ -113,86 +113,6 @@ Done. Your bot now has persistent memory.
 
 **Location:** `~/.nima/memory/graph.sqlite`
 
-### LadybugDB (Optional Upgrade)
-
-**When to use LadybugDB:**
-- High-volume memory (100k+ entries)
-- Need native graph queries (Cypher)
-- Want HNSW vector search
-- Multi-agent shared memory
-
-**Performance comparison:**
-
-| Metric | SQLite | LadybugDB |
-|--------|--------|-----------|
-| Text Search | 31ms | **9ms** (3.4x faster) |
-| Vector Search | External | **Native HNSW** (18ms) |
-| Graph Queries | SQL JOINs | **Native Cypher** |
-| DB Size | ~91 MB | **~50 MB** (44% smaller) |
-
-**How to install:**
-
-```bash
-# Install LadybugDB backend
-pip install real-ladybug
-
-# Run installer with LadybugDB (installs plugin + creates SQLite schema)
-./install.sh --with-ladybug
-
-# Initialize the LadybugDB graph schema (run once, idempotent)
-python scripts/init_ladybug.py
-
-# For existing v3.1.x installs: run the schema migration
-python scripts/migrate_to_3_2_0.py
-```
-
-**LadybugDB Schema (v3.2.0)**
-
-The complete graph schema includes:
-
-| Node type | Description |
-|-----------|-------------|
-| `MemoryNode` | Primary memory — text, embedding (FLOAT[512]), affect, hive metadata |
-| `Turn` | Conversation turn structure |
-| `DreamNode` | Nightly dream consolidation narratives |
-| `InsightNode` | Extracted insights from dream runs |
-| `PatternNode` | Recurring cross-memory patterns |
-
-| Relationship | Connects |
-|-------------|---------|
-| `relates_to` | MemoryNode ↔ MemoryNode (with `relation` + `weight`) |
-| `has_input / has_contemplation / has_output` | Turn → MemoryNode |
-| `derived_from` | InsightNode/DreamNode → source MemoryNodes |
-
-Run `python scripts/init_ladybug.py --dry-run` to preview the full schema.
-
-**⚠️ CRITICAL: LOAD VECTOR Requirement**
-
-LadybugDB requires `LOAD VECTOR` to be called before any vector write operations. If you see `SIGSEGV` or crashes:
-
-1. Ensure `LOAD VECTOR` is called during initialization
-2. Check that the LadybugDB binary supports your platform
-3. Consider falling back to SQLite if issues persist
-
-**Configuration for LadybugDB:**
-
-```json
-{
-  "plugins": {
-    "entries": {
-      "nima-memory": {
-        "enabled": true,
-        "identity_name": "your_bot_name",
-        "database": {
-          "backend": "ladybugdb",
-          "auto_migrate": false
-        }
-      }
-    }
-  }
-}
-```
-
 ---
 
 ## Hook Configuration
@@ -230,7 +150,7 @@ Add this to `~/.openclaw/openclaw.json`:
 - Captures 3 layers: input (user), contemplation (thinking), output (response)
 - Applies 4-phase noise filtering
 - Calculates Free Energy (FE) score for importance
-- Stores in SQLite or LadybugDB
+- Stores in SQLite
 
 **Key config options:**
 
@@ -257,7 +177,7 @@ Add this to `~/.openclaw/openclaw.json`:
 | `skip_subagents` | `true` | Don't capture subagent sessions |
 | `skip_heartbeats` | `true` | Don't capture heartbeat messages |
 | `free_energy.min_threshold` | `0.2` | Minimum score to store (0.0-1.0) |
-| `database.backend` | `"sqlite"` | `"sqlite"` or `"ladybugdb"` |
+| `database.backend` | `"sqlite"` | `"sqlite"` (only supported backend) |
 
 ### nima-recall-live (Injects Memories)
 
@@ -393,17 +313,6 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
    ```
 3. Is the hook firing? Check for `[NIMA RECALL]` in logs
 
-### "LadybugDB SIGSEGV / crash"
-
-**Symptoms:** Segmentation fault when using LadybugDB
-
-**Cause:** `LOAD VECTOR` not called before vector write
-
-**Fix:**
-1. Ensure you're using the latest `real-ladybug` package
-2. Check initialization calls `LOAD VECTOR`
-3. **Fallback:** Use SQLite instead (remove `database.backend: "ladybugdb"`)
-
 ### "Database locked"
 
 **Symptoms:** `database is locked` errors
@@ -443,6 +352,9 @@ sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode=WAL"
 | `NIMA_OLLAMA_MODEL` | — | Model name for Ollama embeddings |
 | `NIMA_LOG_LEVEL` | `INFO` | Logging verbosity |
 | `NIMA_DEBUG_RECALL` | — | Set to `1` for recall debugging |
+| `NIMA_SOMNI_ENABLED` | `1` | Enable SOMNI dream consolidation |
+| `NIMA_SOMNI_HEBBIAN_DECAY` | `0.95` | Hebbian edge decay rate per cycle |
+| `NIMA_SOMNI_VECTOR_DIM` | `512` | Dream vector dimensionality |
 
 ---
 
@@ -508,6 +420,14 @@ FTS5 virtual table for full-text search.
 - `nima_suppressed_memories` — Pruned memories
 - `nima_pruner_runs` — Pruner history
 - `nima_lucid_moments` — Spontaneous surfacing
+
+### SOMNI Tables (v4.0.0)
+
+- `dream_vectors` — Dream embedding vectors for consolidation
+- `somni_consolidation_runs` — SOMNI dream cycle history and metrics
+- `dream_memories` — Dream-generated synthetic memories
+- `hebbian_edges` — Hebbian association weights between memories
+- `ner_annotations` — Named entity recognition results per memory
 
 ---
 
@@ -600,7 +520,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME NIMA_DB_BACKEND=ladybug YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
+      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 120
     },
@@ -648,7 +568,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME NIMA_DB_BACKEND=ladybug YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/ladybug.lbug. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
+      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/graph.sqlite. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
       "model": "anthropic/claude-sonnet-4-6",
       "timeoutSeconds": 300
     },

@@ -54,22 +54,20 @@ if (!(Test-Path ".venv")) {
     uv venv .venv
 }
 uv pip install -e .
-uv pip install real-ladybug==0.15.2
 Write-Host "   ✅ Environment ready" -ForegroundColor Green
 Write-Host ""
 
 # Verify
 Write-Host "🔍 Verifying..." -ForegroundColor Yellow
 $pythonExe = "$REPO_DIR\.venv\Scripts\python.exe"
-$lbv = & $pythonExe -c "import real_ladybug; print(real_ladybug.__version__)"
-Write-Host "   ✅ real_ladybug: $lbv" -ForegroundColor Green
+& $pythonExe -c "import nima_core; print(f'nima-core v{nima_core.__version__}')"
+Write-Host "   ✅ nima-core verified" -ForegroundColor Green
 Write-Host ""
 
 # Environment variables
 Write-Host "⚙️  Set these environment variables:" -ForegroundColor Yellow
 Write-Host "   NIMA_HOME = $NIMA_HOME" -ForegroundColor Cyan
-Write-Host "   NIMA_DB_BACKEND = ladybug" -ForegroundColor Cyan
-Write-Host "   NIMA_LADYBUG_DB = $NIMA_HOME\memory\ladybug.lbug" -ForegroundColor Cyan
+Write-Host "   NIMA_DB_BACKEND = sqlite" -ForegroundColor Cyan
 Write-Host ""
 
 Write-Host "✅ Installation complete!" -ForegroundColor Green
