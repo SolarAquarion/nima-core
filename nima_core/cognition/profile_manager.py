@@ -16,7 +16,7 @@ Pipeline:
   memorize → ProfileManager.maybe_update(messages, user_id)
             → LLM filters "profile-worthy" content (not every message)
             → Incremental merge: new facts update existing, no duplicates
-            → Version bump, persist to unified nima.db
+            → Version bump, persist to profiles.sqlite
 
 Usage:
     pm = ProfileManager()
@@ -40,14 +40,14 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from nima_core.config import NIMA_DB_PATH
-from nima_core.storage.unified_db import get_unified_conn
+from nima_core.config import get_db_path, ANTHROPIC_API_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +224,7 @@ class ProfileManager:
         api_key: Optional[str] = None,
         model: str = "claude-haiku-4-5-20251001",
     ) -> None:
-        self._db_path = str(Path(db_path) if db_path else NIMA_DB_PATH)
+        self._db_path = db_path or str(Path(get_db_path()).parent / "profiles.sqlite")
         self._model = model
         self._api_key = api_key or self._resolve_api_key()
         self._available = bool(self._api_key)
@@ -280,7 +280,7 @@ class ProfileManager:
     def load(self, user_id: str) -> UserProfile:
         """Load the current profile for a user. Returns empty profile if not found."""
         try:
-            conn = self._connect()
+            conn = sqlite3.connect(self._db_path, timeout=3.0)
             row = conn.execute(
                 "SELECT profile_json, version, updated_at FROM user_profiles WHERE user_id = ?",
                 (user_id,),
@@ -359,17 +359,13 @@ class ProfileManager:
 
     def _ensure_db(self) -> None:
         try:
-            conn = self._connect()
+            Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(self._db_path, timeout=5.0)
             conn.executescript(_PROFILES_DDL)
             conn.commit()
             conn.close()
         except Exception as exc:
             logger.warning("[profile_mgr] _ensure_db failed: %s", exc)
-
-    def _connect(self):
-        conn = get_unified_conn(self._db_path)
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
 
     def _llm_extract_sync(self, conversation: str) -> Dict[str, Any]:
         """Call Anthropic API to extract profile content."""
@@ -385,12 +381,11 @@ class ProfileManager:
             }
         ).encode()
 
-        api_key = self._api_key or ""
         req = urllib.request.Request(
             "https://api.anthropic.com/v1/messages",
             data=payload,
             headers={
-                "x-api-key": api_key,
+                "x-api-key": self._api_key,
                 "anthropic-version": "2023-06-01",
                 "content-type": "application/json",
             },
@@ -476,7 +471,7 @@ class ProfileManager:
         """Upsert profile to DB."""
         try:
             now = datetime.now(timezone.utc).isoformat()
-            conn = self._connect()
+            conn = sqlite3.connect(self._db_path, timeout=5.0)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """INSERT INTO user_profiles (user_id, version, profile_json, updated_at)
@@ -497,7 +492,7 @@ class ProfileManager:
 
     @staticmethod
     def _resolve_api_key() -> Optional[str]:
-        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        key = ANTHROPIC_API_KEY.strip()
         if key:
             return key
         try:

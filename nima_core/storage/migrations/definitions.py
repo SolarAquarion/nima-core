@@ -236,4 +236,88 @@ def get_default_migrations() -> List[Migration]:
         )
     )
 
+    # Migration 9: Embedding dimension tracking + 768D vec table
+    migrations.append(
+        Migration(
+            version=9,
+            name="embedding_dim_768",
+            description=(
+                "Add embedding_dim column to memory_nodes for 512-to-768D migration tracking; "
+                "recreate memories_vec virtual table at 768D (nomic-embed-text standard)"
+            ),
+            sql="""
+            CREATE TABLE IF NOT EXISTS memory_nodes (
+                id INTEGER PRIMARY KEY,
+                timestamp INTEGER,
+                layer TEXT,
+                text TEXT
+            );
+
+            ALTER TABLE memory_nodes ADD COLUMN embedding_dim INTEGER DEFAULT NULL;
+
+            CREATE INDEX IF NOT EXISTS idx_mn_embedding_dim
+            ON memory_nodes(embedding_dim);
+        """,
+        )
+    )
+
+    # Migration 10: Unify hebbian_edges schema (source_id/target_id -> node_a/node_b)
+    migrations.append(
+        Migration(
+            version=10,
+            name="unify_hebbian_edges_schema",
+            description=(
+                "Rename hebbian_edges columns from source_id/target_id/co_occurrences "
+                "to node_a/node_b/co_activations to match HebbianGraphUpdater canonical schema"
+            ),
+            sql="""
+            DROP TABLE IF EXISTS hebbian_edges;
+
+            CREATE TABLE IF NOT EXISTS hebbian_edges (
+                node_a         INTEGER NOT NULL,
+                node_b         INTEGER NOT NULL,
+                weight         REAL    NOT NULL DEFAULT 0.0,
+                co_activations INTEGER NOT NULL DEFAULT 0,
+                last_updated   TEXT,
+                PRIMARY KEY (node_a, node_b)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_hebb_a ON hebbian_edges (node_a);
+
+            CREATE INDEX IF NOT EXISTS idx_hebb_b ON hebbian_edges (node_b);
+        """,
+        )
+    )
+
+    # Migration 11: SOMNI uncertainty & consolidation columns on memory_nodes
+    migrations.append(
+        Migration(
+            version=11,
+            name="somni_uncertainty_columns",
+            description=(
+                "Add SOMNI-NIMA columns (uncertainty, consolidation_epoch, "
+                "last_consolidated, neighbor_mean_sim) to memory_nodes"
+            ),
+            sql="""
+            CREATE TABLE IF NOT EXISTS memory_nodes (
+                id INTEGER PRIMARY KEY,
+                timestamp INTEGER,
+                layer TEXT,
+                text TEXT
+            );
+
+            ALTER TABLE memory_nodes ADD COLUMN uncertainty REAL DEFAULT 0.5;
+            ALTER TABLE memory_nodes ADD COLUMN consolidation_epoch INTEGER DEFAULT 0;
+            ALTER TABLE memory_nodes ADD COLUMN last_consolidated INTEGER;
+            ALTER TABLE memory_nodes ADD COLUMN neighbor_mean_sim REAL;
+
+            CREATE INDEX IF NOT EXISTS idx_memory_nodes_uncertainty
+            ON memory_nodes(uncertainty);
+
+            CREATE INDEX IF NOT EXISTS idx_memory_nodes_consolidation_epoch
+            ON memory_nodes(consolidation_epoch);
+        """,
+        )
+    )
+
     return migrations

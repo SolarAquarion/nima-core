@@ -4,7 +4,7 @@
 This module provides a production-ready LLM adapter with:
 - Retry with exponential backoff
 - Circuit breaker pattern for fault tolerance
-- Fallback chain (primary → fallback → empty)
+- Fallback chain (primary -> fallback -> empty)
 - Schema validation with Pydantic models
 - Partial completion handling
 - Provider-specific configurations

@@ -15,7 +15,6 @@ Designed to run as a daily cron job:
 
 Env vars (all optional, sensible defaults):
   NIMA_HOME           — base NIMA directory (default: ~/.nima)
-  NIMA_DB_BACKEND     — retained for backward compatibility; runtime is sqlite-only
   DELTA_DECAY_RATE    — per-day exponential decay factor (default: 0.01)
   DELTA_GHOST_THRESH  — strength below which a node is ghosted (default: 0.05)
   DELTA_BATCH_SIZE    — nodes processed per batch (default: 500)
@@ -25,32 +24,38 @@ Env vars (all optional, sensible defaults):
 import os
 import sys
 import time
+import logging
 import argparse
 import sqlite3
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-from nima_core.config import NIMA_DB_PATH, NIMA_DB_BACKEND
+from nima_core.config import (
+    NIMA_DB_PATH,
+    DELTA_DECAY_RATE,
+    DELTA_GHOST_THRESH,
+    DELTA_BATCH_SIZE,
+    DELTA_DRY_RUN,
+)
 from nima_core.logging_config import get_logger
 
 logger = get_logger("nima.delta_scorer")
 
-DECAY_RATE = float(os.environ.get("DELTA_DECAY_RATE", "0.01"))
-GHOST_THRESH = float(os.environ.get("DELTA_GHOST_THRESH", "0.05"))
-BATCH_SIZE = int(os.environ.get("DELTA_BATCH_SIZE", "500"))
-DRY_RUN = os.environ.get("DELTA_DRY_RUN", "0").strip() == "1"
+DECAY_RATE     = DELTA_DECAY_RATE
+GHOST_THRESH   = DELTA_GHOST_THRESH
+BATCH_SIZE     = DELTA_BATCH_SIZE
+DRY_RUN        = DELTA_DRY_RUN
 
-NOW_TS = int(time.time() * 1000)  # milliseconds
-ONE_DAY_MS = 86_400_000
+NOW_TS         = int(time.time() * 1000)   # milliseconds
+ONE_DAY_MS     = 86_400_000
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
 
 def _days_since(last_accessed_ms: int) -> float:
     """Return fractional days since last_accessed_ms (0.0 if future)."""
@@ -58,11 +63,16 @@ def _days_since(last_accessed_ms: int) -> float:
     return max(0.0, delta / ONE_DAY_MS)
 
 
-def _decayed_strength(current: float, days: float) -> float:
-    """Exponential decay: strength * exp(-decay_rate * days)."""
-    import math
+def _decayed_strength(current: float, days: float, uncertainty: float = 0.5) -> float:
+    """Exponential decay modulated by uncertainty.
 
-    return max(0.0, current * math.exp(-DECAY_RATE * days))
+    Certain memories (low uncertainty) decay up to 50% slower.
+    certainty_factor ranges from 0.5 (fully certain) to 1.0 (fully uncertain).
+    """
+    import math
+    certainty_factor = 1.0 - (0.5 * (1.0 - uncertainty))  # range: 0.5 to 1.0
+    effective_decay = DECAY_RATE * certainty_factor
+    return max(0.0, current * math.exp(-effective_decay * days))
 
 
 def _bayesian_fe(recall_total: int, recall_successes: int) -> float:
@@ -81,7 +91,6 @@ def _bayesian_fe(recall_total: int, recall_successes: int) -> float:
 # SQLite backend
 # ---------------------------------------------------------------------------
 
-
 def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
     """Run delta scoring on SQLite. Returns (scored, decayed, ghosted)."""
     if not db_path.exists():
@@ -93,23 +102,23 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-
+        
         # Check which columns exist (handle schema drift)
         cursor = conn.execute("PRAGMA table_info(memory_nodes)")
         existing_cols = {row[1] for row in cursor.fetchall()}
-        has_recall_cols = (
-            "recall_total" in existing_cols and "recall_successes" in existing_cols
-        )
+        has_recall_cols = 'recall_total' in existing_cols and 'recall_successes' in existing_cols
+        has_uncertainty = 'uncertainty' in existing_cols
 
         # Build query based on available columns
+        base_cols = "id, strength, decay_rate, last_accessed"
         if has_recall_cols:
-            query = "SELECT id, strength, decay_rate, last_accessed, recall_total, recall_successes FROM memory_nodes WHERE is_ghost = 0"
+            base_cols += ", recall_total, recall_successes"
         else:
-            query = "SELECT id, strength, decay_rate, last_accessed FROM memory_nodes WHERE is_ghost = 0"
-            logger.warning(
-                "recall_total/recall_successes columns missing — using defaults"
-            )
-
+            logger.warning("recall_total/recall_successes columns missing — using defaults")
+        if has_uncertainty:
+            base_cols += ", uncertainty"
+        query = f"SELECT {base_cols} FROM memory_nodes WHERE is_ghost = 0"
+        
         cur = conn.execute(query)
         rows = cur.fetchall()
         if not rows:
@@ -122,18 +131,27 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
         for row in rows:
             nid = row[0]
             strength = row[1] or 1.0
+            decay_r = row[2] or DECAY_RATE
             last_acc = row[3] or NOW_TS
 
             # Use recall columns if available, otherwise default to 0
+            col_idx = 4
             if has_recall_cols:
-                recall_total = row[4] or 0
-                recall_successes = row[5] or 0
+                recall_total = row[col_idx] or 0
+                recall_successes = row[col_idx + 1] or 0
+                col_idx += 2
             else:
                 recall_total = 0
                 recall_successes = 0
 
+            # Use uncertainty if available, otherwise default to 0.5
+            if has_uncertainty:
+                unc = float(row[col_idx]) if row[col_idx] is not None else 0.5
+            else:
+                unc = 0.5
+
             days = _days_since(last_acc)
-            new_str = _decayed_strength(strength, days) if days > 0 else strength
+            new_str = _decayed_strength(strength, days, uncertainty=unc) if days > 0 else strength
             new_fe = _bayesian_fe(recall_total, recall_successes)
 
             if new_str < GHOST_THRESH:
@@ -150,12 +168,12 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
             if updates:
                 conn.executemany(
                     "UPDATE memory_nodes SET strength=?, fe_score=?, last_accessed=? WHERE id=?",
-                    updates,
+                    updates
                 )
             if ghost_ids:
                 conn.executemany(
                     "UPDATE memory_nodes SET is_ghost=1, strength=0.0 WHERE id=?",
-                    [(gid,) for gid in ghost_ids],
+                    [(gid,) for gid in ghost_ids]
                 )
             conn.commit()
     finally:
@@ -168,16 +186,15 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
 # CLI entry point
 # ---------------------------------------------------------------------------
 
-
-def run_score() -> None:
+def run_score(db_path: Optional[Path] = None) -> None:
     """Run the delta scoring pass and print a summary."""
-    backend = NIMA_DB_BACKEND
-    logger.info("Delta scorer starting — backend=%s, dry_run=%s", backend, DRY_RUN)
+    logger.info("Delta scorer starting — dry_run=%s", DRY_RUN)
 
     if DRY_RUN:
         logger.info("[DRY RUN] No writes will be performed")
 
-    db_path = NIMA_DB_PATH
+    if db_path is None:
+        db_path = NIMA_DB_PATH
     scored, decayed, ghosted = _score_sqlite(db_path)
 
     if scored == 0 and decayed == 0 and ghosted == 0:
@@ -186,17 +203,12 @@ def run_score() -> None:
 
     # Output structured summary
     verb = "[DRY RUN] " if DRY_RUN else ""
-    print(f"{verb}NIMA Delta Scorer — {backend.upper()} complete")
+    print(f"{verb}NIMA Delta Scorer — SQLITE complete")
     print(f"  Nodes scored:  {scored}")
     print(f"  Strength decayed: {decayed}")
     print(f"  Ghosted (below threshold {GHOST_THRESH}): {ghosted}")
     print(f"  Decay rate: {DECAY_RATE}/day")
-    logger.info(
-        "Delta scoring complete — scored=%d decayed=%d ghosted=%d",
-        scored,
-        decayed,
-        ghosted,
-    )
+    logger.info("Delta scoring complete — scored=%d decayed=%d ghosted=%d", scored, decayed, ghosted)
 
 
 def main() -> None:
@@ -206,21 +218,20 @@ def main() -> None:
     subparsers = parser.add_subparsers(dest="command")
 
     score_p = subparsers.add_parser("score", help="Run the delta scoring pass")
+    score_p.add_argument("--dry-run", action="store_true", help="Report without writing")
     score_p.add_argument(
-        "--dry-run", action="store_true", help="Report without writing"
+        "--db", default=None,
+        help="Path to SQLite DB (overrides NIMA_DB_PATH)"
     )
-    score_p.add_argument(
-        "--db", default=None, help="Path to SQLite DB (overrides NIMA_DB_PATH)"
-    )
+
     args = parser.parse_args()
 
     if args.command == "score":
-        global DRY_RUN, NIMA_DB_PATH  # noqa: PLW0603
+        global DRY_RUN  # noqa: PLW0603
         if args.dry_run:
             DRY_RUN = True
-        if args.db:
-            NIMA_DB_PATH = Path(args.db)
-        run_score()
+        db_path = Path(args.db) if args.db else None
+        run_score(db_path=db_path)
     else:
         parser.print_help()
         sys.exit(1)

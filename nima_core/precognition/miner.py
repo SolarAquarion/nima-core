@@ -112,7 +112,8 @@ class PatternMiner:
                     mn.summary,
                     mn.themes,
                     mk.topic,
-                    COALESCE(GROUP_CONCAT(DISTINCT e.name), '') AS entity_names
+                    COALESCE(GROUP_CONCAT(DISTINCT e.name), '') AS entity_names,
+                    COALESCE(mn.uncertainty, 0.5) AS uncertainty
                 FROM memory_nodes mn
                 LEFT JOIN memory_kernels mk ON mk.memory_id = mn.id
                 LEFT JOIN memory_entities me ON me.memory_id = mn.id
@@ -144,6 +145,7 @@ class PatternMiner:
             themes = row[5]
             topic = row[6]
             entities_csv = row[7]
+            uncertainty = row[8] if len(row) > 8 else 0.5
             try:
                 dt = datetime.fromtimestamp(float(ts_ms) / 1000)
                 bucket = f"{dt.strftime('%A')}_{dt.hour:02d}"
@@ -152,6 +154,7 @@ class PatternMiner:
                         "who": who,
                         "text": text,
                         "summary": summary,
+                        "uncertainty": float(uncertainty),
                         "themes": themes,
                         "topic": topic,
                         "entities": [
@@ -210,7 +213,9 @@ class PatternMiner:
                         "sample_memories": [
                             (m["summary"] or m["text"] or "")[:100] for m in mems[:3]
                         ],
-                        "confidence": min(len(mems) / 10, 1.0),
+                        "confidence": min(len(mems) / 10, 1.0) * (
+                            1.0 - sum(m.get("uncertainty", 0.5) for m in mems) / len(mems)
+                        ),
                     }
                 )
 

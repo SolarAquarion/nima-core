@@ -16,9 +16,9 @@ from typing import Optional, Dict, Any, List
 @dataclass
 class MemoryNode:
     """
-    Represents a memory node in the unified SQLite memory store.
+    Represents a memory node in SQLite.
 
-    Used in: darwinism.py, precognition.py, unified memory helpers
+    Used in: unified_store.py, darwinism.py, precognition.py
     """
 
     id: int

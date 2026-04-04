@@ -30,12 +30,15 @@ fi
 
 python3 -c "import numpy" 2>/dev/null && echo "   ✅ numpy" || { echo "   ❌ numpy missing"; echo "      FIX: pip install numpy"; ISSUES=$((ISSUES + 1)); }
 
-python3 -c "import sqlite_vec; print('   ✅ sqlite-vec module available')" 2>/dev/null || { echo "   ❌ sqlite-vec module missing"; echo "      FIX: pip install sqlite-vec"; ISSUES=$((ISSUES + 1)); }
-python3 -c "from graphqlite import Graph; print('   ✅ GraphQLite module available')" 2>/dev/null || echo "   ⚠️  GraphQLite not installed (optional — SQL fallback remains available)"
+# sqlean — check availability
+python3 -c "import sqlean" 2>/dev/null && echo "   ✅ sqlean" || echo "   ⚠️  sqlean not installed (optional — enhanced SQLite functions)"
+
+# sqlite_vec — check availability
+python3 -c "import sqlite_vec" 2>/dev/null && echo "   ✅ sqlite_vec" || echo "   ⚠️  sqlite_vec not installed (optional — native vector search)"
 echo ""
 
 # ── uv Environment (Standard) ───────────────────────────────────────────────
-echo "🚀 Python Runtime (native or uv)"
+echo "🚀 uv Environment (Standard)"
 
 if command -v uv &> /dev/null; then
     UV_VERSION=$(uv --version 2>&1)
@@ -53,30 +56,30 @@ if command -v uv &> /dev/null; then
             ISSUES=$((ISSUES + 1))
         fi
         
-        if "$REPO_DIR/.venv/bin/python" -c "import sqlite_vec" 2>/dev/null; then
-            echo "   ✅ sqlite-vec in .venv"
+        if "$REPO_DIR/.venv/bin/python" -c "import sqlean" 2>/dev/null; then
+            echo "   ✅ sqlean in .venv"
         else
-            echo "   ❌ sqlite-vec not in .venv"
-            echo "      FIX: cd $REPO_DIR && uv pip install sqlite-vec"
-            ISSUES=$((ISSUES + 1))
+            echo "   ⚠️  sqlean not in .venv"
+            echo "      FIX: cd $REPO_DIR && uv pip install sqlean.py"
         fi
 
-        if "$REPO_DIR/.venv/bin/python" -c "from graphqlite import Graph" 2>/dev/null; then
-            echo "   ✅ GraphQLite in .venv"
+        if "$REPO_DIR/.venv/bin/python" -c "import sqlite_vec" 2>/dev/null; then
+            echo "   ✅ sqlite_vec in .venv"
         else
-            echo "   ⚠️  GraphQLite not in .venv (optional — SQL fallback remains available)"
+            echo "   ⚠️  sqlite_vec not in .venv"
+            echo "      FIX: cd $REPO_DIR && uv pip install sqlite-vec"
         fi
     else
-        echo "   ⚠️  .venv not found at $REPO_DIR/.venv"
-        echo "      Native python3 is also supported now; ensure the runtime interpreter can import nima_core, sqlite_vec, and optional graphqlite."
-        echo "      Optional uv setup: cd $REPO_DIR && uv sync"
-        WARNINGS=$((WARNINGS + 1))
+        echo "   ❌ .venv not found at $REPO_DIR/.venv"
+        echo "      FIX: cd $REPO_DIR && uv venv .venv && uv pip install -e ."
+        echo "      Or run: ./install.sh (fresh) or ./migrate-to-uv.sh (migrate)"
+        ISSUES=$((ISSUES + 1))
     fi
 else
     echo "   ❌ uv not installed"
-    echo "      FIX: install uv only if you want a project-local managed environment; native python3 also works."
-    echo "      Example: install uv from Astral if you want repo-local isolation."
-    WARNINGS=$((WARNINGS + 1))
+    echo "      FIX: curl -LsSf https://astral.sh/uv/install.sh | sh"
+    echo "      Then: ./install.sh or ./migrate-to-uv.sh"
+    ISSUES=$((ISSUES + 1))
 fi
 echo ""
 
@@ -111,7 +114,7 @@ echo ""
 # ── Databases ────────────────────────────────────────────────────────────────
 echo "🗄️  Databases"
 
-SQLITE_DB="$NIMA_HOME/memory/nima.db"
+SQLITE_DB="$NIMA_HOME/memory/graph.sqlite"
 if [ -f "$SQLITE_DB" ]; then
     SIZE=$(du -h "$SQLITE_DB" | cut -f1)
     echo "   ✅ SQLite: $SQLITE_DB ($SIZE)"
@@ -179,51 +182,22 @@ else:
 conn.close()
 " 2>/dev/null || ISSUES=$((ISSUES + 1))
 else
-    echo "   ⚠️  Unified DB not found — run init_db.py to create it"
+    echo "   ⚠️  SQLite not found — run init_db.py to create it"
     echo "      FIX: python3 scripts/init_db.py --verbose"
     WARNINGS=$((WARNINGS + 1))
 fi
-if [ -f "$SQLITE_DB" ]; then
-    python3 << PYEOF
-import sqlite3, sys
 
-db = "$SQLITE_DB"
-try:
-    import sqlite_vec
-except Exception as e:
-    print(f"   ❌ sqlite-vec unavailable: {e}")
-    print("      FIX: pip install sqlite-vec")
-    sys.exit(1)
-
-try:
-    conn = sqlite3.connect(db)
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
-    conn.execute("SELECT vec_version()")
-    print("   ✅ sqlite-vec extension loads in nima.db")
-except Exception as e:
-    print(f"   ❌ sqlite-vec load check failed: {e}")
-    print("      FIX: reinstall sqlite-vec and re-run ./install.sh")
-    sys.exit(1)
-finally:
-    try:
-        conn.close()
-    except Exception:
-        pass
-
-try:
-    from graphqlite import Graph
-    g = Graph(db)
-    g.close()
-    print("   ✅ GraphQLite available (native graph mode enabled)")
-except ImportError:
-    print("   ⚠️  GraphQLite not installed (SQL graph fallback active)")
-except Exception as e:
-    print(f"   ⚠️  GraphQLite installed but unavailable: {e}")
-    print("      FIX: reinstall graphqlite or continue with SQL fallback")
-PYEOF
-    [ $? -ne 0 ] && ISSUES=$((ISSUES + 1))
+# Check nima.db exists and is readable
+NIMA_DB="$NIMA_HOME/memory/nima.db"
+if [ -f "$NIMA_DB" ]; then
+    SIZE=$(du -h "$NIMA_DB" | cut -f1)
+    echo "   ✅ nima.db: $NIMA_DB ($SIZE)"
+elif [ -f "$SQLITE_DB" ]; then
+    echo "   ℹ️  nima.db not found — using legacy graph.sqlite"
+else
+    echo "   ⚠️  No database found (nima.db or graph.sqlite)"
+    echo "      FIX: python3 scripts/init_db.py --verbose"
+    WARNINGS=$((WARNINGS + 1))
 fi
 echo ""
 
@@ -343,7 +317,7 @@ required = {
         "alt_names": ["NIMA Dream Consolidation", "nima-dream", "lilu_dream_consolidation", "dream_consolidation"],
     },
     "nima-embedding-index": {
-        "desc": "backfills sqlite-vec embeddings for fast semantic search",
+        "desc": "rebuilds FAISS/embedding index for fast semantic search",
         "schedule": "0 3 * * *",
         "example": "daily at 3AM",
         "critical": True,
@@ -487,20 +461,21 @@ else
     WARNINGS=$((WARNINGS + 1))
 fi
 
-if [ -n "${NIMA_DB_BACKEND:-}" ]; then
-    echo "   ⚠️  NIMA_DB_BACKEND is set (${NIMA_DB_BACKEND}) but ignored in unified DB mode"
-    echo "      FIX: remove NIMA_DB_BACKEND from ~/.nima/.env and openclaw.json env"
-    WARNINGS=$((WARNINGS + 1))
+# NIMA_DB_BACKEND
+DB_BACKEND="${NIMA_DB_BACKEND:-sqlite}"
+if [ "$DB_BACKEND" = "sqlite" ]; then
+    echo "   ✅ NIMA_DB_BACKEND=sqlite"
 else
-    echo "   ✅ Unified DB mode active (nima.db)"
+    echo "   ❌ NIMA_DB_BACKEND=$DB_BACKEND (invalid — use 'sqlite')"
+    ISSUES=$((ISSUES + 1))
 fi
 
 # Check for old/conflicting env vars
 python3 -c "
 import os
 old_vars = {
-    'NIMA_LADYBUG_ENABLED': 'removed in NIMA 2.0 unified DB mode',
-    'NIMA_STORE':           'removed in NIMA 2.0 unified DB mode',
+    'NIMA_LADYBUG_ENABLED': 'removed — LadybugDB is no longer supported',
+    'NIMA_STORE':           'use NIMA_DB_BACKEND instead',
     'NIMA_LLM_BASE':        'use NIMA_LLM_BASE_URL instead (missing _URL suffix)',
     'NIMA_LLM_KEY':         'use NIMA_LLM_API_KEY instead',
 }
@@ -650,8 +625,8 @@ import importlib, sys
 packages = [
     ('voyageai', '⚠️  voyageai not installed — embedding backfill will fail', 'pip install voyageai', False),
     ('faiss', '⚠️  faiss-cpu not installed — semantic search uses brute force (slow)', 'pip install faiss-cpu', False),
-    ('sqlite_vec', '❌ sqlite-vec not installed — unified vector search will fail', 'pip install sqlite-vec', True),
-    ('graphqlite', '⚠️  graphqlite not installed — native graph mode disabled (SQL fallback active)', 'pip install graphqlite', False),
+    ('sqlean', '⚠️  sqlean not installed — enhanced SQLite functions unavailable', 'pip install sqlean.py', False),
+    ('sqlite_vec', '⚠️  sqlite_vec not installed — native vector search unavailable', 'pip install sqlite-vec', False),
 ]
 
 issues = 0
@@ -790,7 +765,7 @@ python3 << 'PYEOF'
 import sqlite3, os, sys
 
 NIMA_HOME = os.path.expanduser(os.environ.get('NIMA_HOME', '~/.nima'))
-sqlite_db = os.path.join(NIMA_HOME, 'memory', 'nima.db')
+sqlite_db = os.path.join(NIMA_HOME, 'memory', 'graph.sqlite')
 
 if not os.path.exists(sqlite_db):
     print("   ℹ️  SQLite DB not found — skipping migration check")

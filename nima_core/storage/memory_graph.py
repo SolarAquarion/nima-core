@@ -18,39 +18,77 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
-from nima_core.cognition.knowledge_miner import KnowledgeMiner
+from nima_core.config import NER_ENABLED, NIMA_MEMORY_GRAPH_PATH
+from nima_core.cognition.ner_extractor import NERExtractor
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.llm_adapter import NIMALLMAdapter
-
-# New refactored modules
-try:
-    from nima_core.storage.graph_repository import GraphRepository
-    from nima_core.storage.batch_rebuild import BatchGraphRebuilder
-    from nima_core.storage.graph_constants import (
-        KNOWN_PEOPLE,
-        KNOWN_TOPICS,
-        EMOTION_WORDS,
-    )
-except ImportError:
-    from .graph_repository import GraphRepository
-    from .batch_rebuild import BatchGraphRebuilder
-    from .graph_constants import KNOWN_PEOPLE, KNOWN_TOPICS, EMOTION_WORDS
 
 try:
     from nima_core.storage.migration_manager import run_all_migrations
 except ImportError:  # pragma: no cover
     from .migration_manager import run_all_migrations
 
-try:
-    from nima_core.storage import unified_db  # noqa: F401
-
-    HAS_UNIFIED_DB = True
-except ImportError:
-    HAS_UNIFIED_DB = False
-
-DB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-DB_PATH = os.path.join(DB_DIR, "memory_graph.db")
+DB_PATH = str(NIMA_MEMORY_GRAPH_PATH)
 logger = logging.getLogger("nima.memory_graph")
+
+KNOWN_PEOPLE = {
+    "david",
+    "david dorta",
+    "melissa",
+    "melissa dorta",
+    "lilu",
+    "nova",
+    "celeste",
+}
+
+KNOWN_TOPICS = {
+    "nima",
+    "vsa",
+    "memory",
+    "heartbeat",
+    "neuroscience",
+    "resonance",
+    "sparse",
+    "schema",
+    "free energy",
+    "affective",
+    "panksepp",
+    "consolidation",
+    "dream",
+    "hyperbolic",
+    "metacognitive",
+    "binding",
+    "temporal",
+    "active inference",
+    "holographic",
+    "openclaw",
+    "clawhub",
+    "vbs",
+    "church",
+    "remotion",
+    "graphiti",
+    "embeddings",
+    "projection",
+    "retrieval",
+}
+
+EMOTION_WORDS = {
+    "excited": "excitement",
+    "proud": "pride",
+    "love": "love",
+    "happy": "happiness",
+    "frustrated": "frustration",
+    "curious": "curiosity",
+    "grateful": "gratitude",
+    "worried": "worry",
+    "amazed": "amazement",
+    "scared": "fear",
+    "angry": "anger",
+    "sad": "sadness",
+    "joy": "joy",
+    "hope": "hope",
+    "trust": "trust",
+}
 
 
 def _now_iso() -> str:
@@ -81,10 +119,7 @@ class NEREnrichmentWorker:
         self._queue.put((memory_id, text))
 
     def _run(self) -> None:
-        extractor = self.graph.ner_extractor or KnowledgeMiner(
-            llm_client=NIMALLMAdapter()
-        )
-        use_unified = os.environ.get("NIMA_USE_UNIFIED_DB_NER", "1") == "1"
+        extractor = self.graph.ner_extractor or NERExtractor(llm_client=NIMALLMAdapter())
         while not self._stop.is_set():
             try:
                 memory_id, text = self._queue.get(timeout=0.25)
@@ -95,19 +130,10 @@ class NEREnrichmentWorker:
             try:
                 result = extractor.extract(text, NIMA_ONTOLOGY)
                 latency_ms = int((time.perf_counter() - started) * 1000)
-                # Only log to legacy table when NOT using unified path
-                # When unified path is enabled, store_knowledge_extraction handles logging
-                if not use_unified:
-                    self.graph._log_ner_extraction(memory_id, text, result, latency_ms)
-                # Pass source text and latency for accurate audit logging
-                result["_source_text"] = text
-                self.graph.apply_ner_enrichment(
-                    memory_id, result, extraction_latency_ms=latency_ms
-                )
+                self.graph._log_ner_extraction(memory_id, text, result, latency_ms)
+                self.graph.apply_ner_enrichment(memory_id, result)
             except Exception as exc:  # pragma: no cover
-                logger.warning(
-                    "NER enrichment failed for memory %s: %s", memory_id, exc
-                )
+                logger.warning("NER enrichment failed for memory %s: %s", memory_id, exc)
             finally:
                 self._queue.task_done()
 
@@ -118,16 +144,15 @@ class MemoryGraph:
     def __init__(
         self,
         db_path: str = DB_PATH,
-        ner_extractor: Optional[KnowledgeMiner] = None,
+        ner_extractor: Optional[NERExtractor] = None,
     ):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.db_path = db_path
         self.ner_extractor = ner_extractor
-        self._repo = GraphRepository(db_path)
         self._init_db()
         self._run_migrations()
         self._ner_enrichment_worker: Optional[NEREnrichmentWorker] = None
-        if os.environ.get("NER_ENABLED") == "1":
+        if NER_ENABLED:
             self._ner_enrichment_worker = NEREnrichmentWorker(self, enabled=True)
 
     def _connect(self) -> sqlite3.Connection:
@@ -149,8 +174,7 @@ class MemoryGraph:
         definition: str,
     ) -> None:
         columns = {
-            row[1]
-            for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+            row[1] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()
         }
         if column_name not in columns:
             conn.execute(
@@ -182,6 +206,7 @@ class MemoryGraph:
                     ner_source BOOLEAN DEFAULT 0,
                     fact TEXT DEFAULT NULL,
                     directed BOOLEAN DEFAULT 0,
+                    timestamp TEXT DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (source_id) REFERENCES entities(id),
                     FOREIGN KEY (target_id) REFERENCES entities(id),
                     UNIQUE(source_id, target_id, relationship)
@@ -222,9 +247,7 @@ class MemoryGraph:
                 """
             )
 
-            self._ensure_column(
-                conn, "entities", "attributes_json", "TEXT DEFAULT NULL"
-            )
+            self._ensure_column(conn, "entities", "attributes_json", "TEXT DEFAULT NULL")
             self._ensure_column(
                 conn, "entities", "extraction_method", "TEXT DEFAULT 'keyword'"
             )
@@ -247,7 +270,9 @@ class MemoryGraph:
             self._ensure_column(conn, "ner_extraction_log", "attempted_at", "TEXT")
             self._ensure_column(conn, "ner_extraction_log", "status", "TEXT")
             self._ensure_column(conn, "ner_extraction_log", "error", "TEXT")
-            self._ensure_column(conn, "ner_extraction_log", "entities_added", "INTEGER")
+            self._ensure_column(
+                conn, "ner_extraction_log", "entities_added", "INTEGER"
+            )
             self._ensure_column(
                 conn, "ner_extraction_log", "relations_added", "INTEGER"
             )
@@ -279,14 +304,13 @@ class MemoryGraph:
                     last_seen = ?,
                     attributes_json = COALESCE(?, attributes_json),
                     extraction_method = COALESCE(?, extraction_method)
-                WHERE id = ? AND type = ?
+                WHERE id = ?
                 """,
                 (
                     now,
                     json.dumps(attributes) if attributes else None,
                     extraction_method,
                     row[0],
-                    entity_type,
                 ),
             )
             return int(row[0])
@@ -386,37 +410,32 @@ class MemoryGraph:
         text: str,
         result: Dict[str, Any],
         latency_ms: int = 0,
-        source_type: str = "episodic",
+        status: str = "success",
+        error: Optional[str] = None,
     ) -> None:
-        entities = result.get("entities", [])
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO ner_extraction_log
                 (
                     memory_id, text_hash, entities_found, relations_found, model_used,
-                    latency_ms, timestamp, attempted_at, status, entities_added, relations_added,
-                    confidence_avg, person_count, org_count, location_count, source_type
+                    latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     memory_id,
                     hashlib.sha256(text.encode()).hexdigest()[:16],
-                    len(entities),
+                    len(result.get("entities", [])),
                     len(result.get("relations", [])),
                     "nima-ner",
                     latency_ms,
                     _now_iso(),
                     _now_iso(),
-                    "success",
-                    len(entities),
+                    status,
+                    error,
+                    len(result.get("entities", [])),
                     len(result.get("relations", [])),
-                    1.0,
-                    sum(1 for e in entities if e.get("type") == "Person"),
-                    sum(1 for e in entities if e.get("type") == "Organization"),
-                    sum(1 for e in entities if e.get("type") == "Location"),
-                    source_type,
                 ),
             )
             conn.commit()
@@ -443,10 +462,6 @@ class MemoryGraph:
         kind = entity_type.strip().lower()
         if kind in {"person", "agent"}:
             return "person"
-        if kind in {"organization", "org"}:
-            return "organization"
-        if kind in {"location", "place"}:
-            return "location"
         if kind in {"project", "concept"}:
             return "topic"
         if kind in {"emotion"}:
@@ -495,97 +510,151 @@ class MemoryGraph:
         return {"entities": clean_entities, "relations": clean_relations}
 
     def build_from_memories(self, memories: List[Dict[str, Any]]) -> Dict[str, int]:
-        """Build graph from memories using refactored BatchGraphRebuilder."""
-        rebuilder = BatchGraphRebuilder(repository=self._repo)
-
-        def extraction_callback(content: str, source: str) -> Optional[Dict[str, Any]]:
-            if self.ner_extractor is None:
-                return None
-            try:
-                raw_result = self.ner_extractor.extract(content, NIMA_ONTOLOGY)
-                return self._coerce_ner_result(raw_result)
-            except Exception as exc:
-                logger.warning("NER extraction failed: %s", exc)
-                return None
-
-        return rebuilder.rebuild_from_memories(
-            memories=memories,
-            extraction_callback=extraction_callback if self.ner_extractor else None,
-        )
-
-    def apply_ner_enrichment(
-        self,
-        memory_id: int,
-        result: Dict[str, Any],
-        extraction_latency_ms: int = 0,
-    ) -> None:
-        use_unified = os.environ.get("NIMA_USE_UNIFIED_DB_NER", "1") == "1"
-
-        if use_unified and HAS_UNIFIED_DB:
-            self._apply_ner_via_unified_db(
-                memory_id, result, extraction_latency_ms=extraction_latency_ms
-            )
-            return
-
-        logger.warning(
-            "apply_ner_enrichment: Using deprecated legacy path. "
-            "Set NIMA_USE_UNIFIED_DB_NER=1 to use unified_db."
-        )
-        self._apply_ner_legacy(memory_id, result)
-
-    def _apply_ner_via_unified_db(
-        self,
-        memory_id: int,
-        result: Dict[str, Any],
-        extraction_latency_ms: int = 0,
-    ) -> None:
-        from nima_core.storage.unified_db import (
-            get_unified_conn,
-            store_knowledge_extraction,
-        )
-
-        entities = result.get("entities", [])
-        relations = result.get("relations", [])
-        source_type = result.get("source", "episodic")
-
-        # Hash the source text when available; fall back to memory_id
-        source_text = result.get("_source_text", "")
-        if source_text:
-            text_hash = hashlib.sha256(source_text.encode()).hexdigest()[:16]
-        else:
-            text_hash = hashlib.sha256(str(memory_id).encode()).hexdigest()[:16]
-
-        kernel = {
-            "core_fact": None,
-            "memory_type": "episodic",
-            "extraction_method": "ner",
+        stats = {
+            "memories_processed": 0,
+            "memories_skipped": 0,
+            "entities_created": 0,
+            "edges_created": 0,
         }
 
-        unified_conn = get_unified_conn(self.db_path)
-        try:
-            store_knowledge_extraction(
-                conn=unified_conn,
-                memory_id=memory_id,
-                kernel=kernel,
-                entities=entities,
-                relations=relations,
-                extraction_latency_ms=extraction_latency_ms,
-                source_type=source_type,
-                text_hash=text_hash,
-            )
-            unified_conn.execute(
-                """
-                UPDATE memory_entities
-                SET enriched_at = datetime('now')
-                WHERE memory_id = ? AND enriched_at IS NULL
-                """,
-                (memory_id,),
-            )
-            unified_conn.commit()
-        finally:
-            unified_conn.close()
+        with self._connect() as conn:
+            # Incremental: find already-processed memory indices via ner_extraction_log
+            existing_rows = conn.execute(
+                "SELECT DISTINCT memory_id FROM ner_extraction_log WHERE status = 'success'"
+            ).fetchall()
+            already_processed: Set[int] = {int(row[0]) for row in existing_rows}
 
-    def _apply_ner_legacy(self, memory_id: int, result: Dict[str, Any]) -> None:
+            for idx, mem in enumerate(memories):
+                if idx in already_processed:
+                    stats["memories_skipped"] += 1
+                    continue
+                content = (
+                    mem.get("what", "")
+                    or mem.get("raw_text", "")
+                    or mem.get("context", "")
+                )
+                source = str(mem.get("who", "unknown"))
+                timestamp = mem.get("timestamp") or _now_iso()
+                emotions = mem.get("emotions", [])
+
+                if not content:
+                    continue
+
+                stats["memories_processed"] += 1
+                extracted = self.extract_entities(content)
+
+                source_lower = source.lower().strip()
+                if source_lower and source_lower not in {"user", "unknown"}:
+                    extracted["person"].add(source_lower)
+
+                for emotion in emotions:
+                    if isinstance(emotion, str):
+                        extracted["emotion"].add(emotion.lower())
+
+                memory_entity_ids: List[int] = []
+
+                for entity_type, names in extracted.items():
+                    for name in names:
+                        entity_id = self._get_or_create_entity(
+                            conn,
+                            name,
+                            entity_type,
+                            timestamp=timestamp,
+                        )
+                        if entity_id > 0:
+                            memory_entity_ids.append(entity_id)
+                            self._upsert_memory_entity_link(conn, idx, entity_id, entity_type)
+
+                ner_payload = {"entities": [], "relations": []}
+                if self.ner_extractor is not None:
+                    try:
+                        try:
+                            raw_result = self.ner_extractor.extract(
+                                content,
+                                source=source,
+                                timestamp=timestamp,
+                            )
+                        except TypeError:
+                            raw_result = self.ner_extractor.extract(content, NIMA_ONTOLOGY)
+                        ner_payload = self._coerce_ner_result(raw_result)
+
+                        llm_entity_ids: Dict[str, int] = {}
+                        for entity in ner_payload["entities"]:
+                            name = str(entity.get("name", "")).strip()
+                            if not name:
+                                continue
+                            entity_id = self._get_or_create_entity(
+                                conn,
+                                name,
+                                self._normalize_llm_entity_type(str(entity.get("type", ""))),
+                                timestamp=timestamp,
+                                extraction_method="llm",
+                                attributes=entity.get("attributes") or {},
+                            )
+                            llm_entity_ids[name.lower()] = entity_id
+                            self._upsert_memory_entity_link(
+                                conn,
+                                idx,
+                                entity_id,
+                                self._normalize_llm_entity_type(str(entity.get("type", ""))),
+                            )
+
+                        for relation in ner_payload["relations"]:
+                            source_id = llm_entity_ids.get(str(relation.get("source", "")).lower())
+                            target_id = llm_entity_ids.get(str(relation.get("target", "")).lower())
+                            if source_id and target_id:
+                                self._add_edge(
+                                    conn,
+                                    source_id,
+                                    target_id,
+                                    str(relation.get("type", "RELATED_TO")),
+                                    ner_source="llm",
+                                    fact=str(relation.get("fact", "") or None),
+                                    directed=1,
+                                )
+                    except Exception as exc:
+                        logger.warning("LLM NER failed for memory %s: %s", idx, exc)
+
+                for position, first_id in enumerate(memory_entity_ids):
+                    for second_id in memory_entity_ids[position + 1 :]:
+                        self._add_edge(conn, first_id, second_id, "co_occurrence")
+
+                conn.execute(
+                    """
+                    INSERT INTO ner_extraction_log
+                    (
+                        memory_id, text_hash, entities_found, relations_found, model_used,
+                        latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        idx,
+                        hashlib.sha256(content.encode()).hexdigest()[:16],
+                        len(ner_payload["entities"]),
+                        len(ner_payload["relations"]),
+                        "llm" if self.ner_extractor else "keyword",
+                        0,
+                        _now_iso(),
+                        _now_iso(),
+                        "success",
+                        None,
+                        len(ner_payload["entities"]),
+                        len(ner_payload["relations"]),
+                    ),
+                )
+
+            conn.commit()
+            stats["entities_created"] = int(
+                conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+            )
+            stats["edges_created"] = int(
+                conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+            )
+
+        return stats
+
+    def apply_ner_enrichment(self, memory_id: int, result: Dict[str, Any]) -> None:
         payload = self._coerce_ner_result(result)
 
         with self._connect() as conn:
@@ -649,9 +718,7 @@ class MemoryGraph:
             ).fetchall()
         return [int(row[0]) for row in rows]
 
-    def query_connections(
-        self, entity_name: str, limit: int = 15
-    ) -> List[Dict[str, Any]]:
+    def query_connections(self, entity_name: str, limit: int = 15) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT id FROM entities WHERE name = ?",
@@ -730,9 +797,7 @@ class MemoryGraph:
 
     def get_stats(self) -> Dict[str, Any]:
         with self._connect() as conn:
-            total_entities = int(
-                conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
-            )
+            total_entities = int(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
             total_edges = int(conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0])
             type_counts = conn.execute(
                 "SELECT type, COUNT(*) FROM entities GROUP BY type ORDER BY COUNT(*) DESC"

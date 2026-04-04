@@ -129,13 +129,16 @@ class TestFreshInstall:
         assert 6 in versions  # create_memory_entities_table
         assert 7 in versions  # rename_relationships_to_edges
         assert 8 in versions  # ner_extractor_schema
+        assert 9 in versions  # embedding_dim_768
+        assert 10 in versions  # unify_hebbian_edges_schema
+        assert 11 in versions  # somni_uncertainty_columns
 
 
 class TestUpgradePath:
     """Tests for upgrading existing databases."""
 
     def test_upgrade_from_v3_applies_remaining(self, temp_db):
-        """Database at v3 should apply v4-v8."""
+        """Database at v3 should apply v4-v11."""
         # Create actual schema for v3 (simulate v1-v3 being applied)
         conn = sqlite3.connect(temp_db)
         # Create entities table from v1
@@ -161,6 +164,15 @@ class TestUpgradePath:
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(source_id) REFERENCES entities(id) ON DELETE CASCADE,
                 FOREIGN KEY(target_id) REFERENCES entities(id) ON DELETE CASCADE
+            )
+        """)
+        # Create memory_nodes table (needed for v9-v11 ALTER TABLE)
+        conn.execute("""
+            CREATE TABLE memory_nodes (
+                id INTEGER PRIMARY KEY,
+                timestamp INTEGER,
+                layer TEXT,
+                text TEXT
             )
         """)
         # Create schema_version table
@@ -197,7 +209,10 @@ class TestUpgradePath:
         assert 6 in applied_versions
         assert 7 in applied_versions
         assert 8 in applied_versions
-        assert mm.get_current_version() == 8
+        assert 9 in applied_versions
+        assert 10 in applied_versions
+        assert 11 in applied_versions
+        assert mm.get_current_version() == 11
 
     def test_upgrade_no_duplicate_migrations(self, migration_manager):
         """Running migrations twice should be idempotent."""
@@ -440,7 +455,7 @@ class TestVersionGap:
 
         versions = {m["version"] for m in applied}
 
-        assert versions == {1, 2, 3, 4, 5, 6, 7, 8}
+        assert versions == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
 
 
 class TestRollbackSupport:
@@ -450,23 +465,23 @@ class TestRollbackSupport:
         """Should be able to rollback a single migration."""
         migration_manager.run_migrations()
 
-        assert migration_manager.is_migration_applied(8)
+        assert migration_manager.is_migration_applied(11)
 
-        migration_manager.rollback_migration(8)
+        migration_manager.rollback_migration(11)
 
-        assert not migration_manager.is_migration_applied(8)
+        assert not migration_manager.is_migration_applied(11)
 
     def test_rollback_to_version(self, migration_manager):
         """Should rollback all migrations down to target version."""
         migration_manager.run_migrations()
+        assert migration_manager.get_current_version() == 11
+
+        rolled_back = migration_manager.rollback_to_version(8)
+
+        assert 9 in rolled_back
+        assert 10 in rolled_back
+        assert 11 in rolled_back
         assert migration_manager.get_current_version() == 8
-
-        rolled_back = migration_manager.rollback_to_version(5)
-
-        assert 6 in rolled_back
-        assert 7 in rolled_back
-        assert 8 in rolled_back
-        assert migration_manager.get_current_version() == 5
 
     def test_rollback_nonexistent_migration_fails(self, migration_manager):
         """Rolling back nonexistent migration should raise error."""
@@ -479,13 +494,13 @@ class TestRollbackSupport:
         """Rolling back unapplied migration should raise error."""
         migration_manager.run_migrations()
 
-        # Mark v8 as failed
+        # Mark v11 as failed
         with migration_manager._get_connection() as conn:
-            conn.execute("UPDATE schema_version SET success = 0 WHERE version = 8")
+            conn.execute("UPDATE schema_version SET success = 0 WHERE version = 11")
             conn.commit()
 
         with pytest.raises(ValueError):
-            migration_manager.rollback_migration(8)
+            migration_manager.rollback_migration(11)
 
 
 class TestEdgeCases:

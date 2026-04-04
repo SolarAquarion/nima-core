@@ -5,10 +5,8 @@ NIMA Darwinian Engine v3.0 — SQLite Edition
 Evolutionary selection for memories.
 Merges weak/duplicate memories into stronger, evolved concepts.
 
-v3.0: Rewritten to use unified SQLite with `nima.db` as the primary store.
-Legacy `graph.sqlite` compatibility may still exist in older installs, but
-this module is intended to operate on the unified SQLite path.
-Embedding-based similarity computed via numpy cosine.
+v3.0: Rewritten to use unified SQLite (nima.db / graph.sqlite) instead of
+LadybugDB Cypher. Embedding-based similarity computed via numpy cosine.
 Falls back to text-length deduplication when numpy is unavailable.
 
 Strategy:
@@ -37,6 +35,8 @@ logger = logging.getLogger("nima.darwinism")
 # ---------------------------------------------------------------------------
 from nima_core.config import (  # noqa: E402
     NIMA_HOME,
+    NIMA_LLM_API_KEY,
+    OPENAI_API_KEY,
     DARWIN_THRESHOLD,
     DARWIN_MAX_CLUSTER,
     DARWIN_MIN_TEXT,
@@ -67,15 +67,8 @@ except ImportError:
 
 
 def _default_nima_db() -> Path:
-    """Resolve the active SQLite DB path, preferring unified `nima.db`."""
-    nima_home = Path(os.environ.get("NIMA_HOME", "~/.nima")).expanduser()
-    db_env = os.environ.get("NIMA_DB_PATH")
-    if db_env:
-        path = Path(db_env).expanduser()
-        if not path.exists():
-            logger.warning("Configured NIMA_DB_PATH does not exist yet: %s", path)
-        return path
-    return nima_home / "memory" / "nima.db"
+    """Resolve the active SQLite DB path from config."""
+    return NIMA_DB_PATH
 
 
 def _cosine_similarity(a: bytes, b: bytes) -> float:
@@ -108,7 +101,7 @@ def get_llm_api_key() -> Optional[str]:
     if not key and "ollama" in LLM_ENDPOINT.lower():
         key = os.environ.get("OLLAMA_API_KEY")
     if not key and "openai.com" in LLM_ENDPOINT:
-        key = os.environ.get("NIMA_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        key = NIMA_LLM_API_KEY or OPENAI_API_KEY
     if key:
         return key
     try:
@@ -121,62 +114,6 @@ def get_llm_api_key() -> Optional[str]:
         )
     except Exception:
         return None
-
-
-def _extract_json_array(text: str) -> Optional[str]:
-    """Extract the first top-level JSON array from mixed model output."""
-    start = text.find("[")
-    if start == -1:
-        return None
-
-    depth = 0
-    in_string = False
-    escape = False
-    for i, ch in enumerate(text[start:], start=start):
-        if in_string:
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-            continue
-
-        if ch == '"':
-            in_string = True
-        elif ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
-
-    return None
-
-
-def _sanitize_llm_jsonish(text: str) -> str:
-    """Strip reasoning wrappers and isolate likely JSON content."""
-    if not text:
-        return ""
-
-    import re
-
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<reasoning>.*?</reasoning>", "", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"\[thinking\].*?\[/thinking\]", "", text, flags=re.DOTALL | re.IGNORECASE)
-
-    if "```" in text:
-        parts = text.split("```")
-        for part in parts[1:]:
-            candidate = part.strip()
-            if candidate.startswith("json"):
-                candidate = candidate[4:].strip()
-            extracted = _extract_json_array(candidate)
-            if extracted:
-                return extracted
-
-    extracted = _extract_json_array(text)
-    return extracted or text.strip()
 
 
 def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
@@ -207,7 +144,11 @@ def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
         if not content:
             logger.warning("LLM unavailable — skipping duplicate verification")
             return []
-        content = _sanitize_llm_jsonish(content)
+        if "```" in content:
+            content = content.split("```")[1]
+            if content.startswith("json"):
+                content = content[4:]
+            content = content.strip()
         groups = json.loads(content)
         if isinstance(groups, list):
             return [g for g in groups if isinstance(g, list) and len(g) > 1]
@@ -229,7 +170,7 @@ class DarwinianEngine:
     """
     Evolutionary memory selection backed by SQLite.
 
-    Reads from unified SQLite (`nima.db`). Writes are committed atomically
+    Reads from nima.db (or graph.sqlite). Writes are committed atomically
     per cluster via sqlite3 transactions.
     """
 
@@ -281,7 +222,7 @@ class DarwinianEngine:
         try:
             rows = conn.execute(
                 """
-                SELECT id, embedding, text, strength
+                SELECT id, embedding, text, strength, COALESCE(uncertainty, 0.5) as uncertainty
                 FROM memory_nodes
                 WHERE is_ghost = 0
                   AND strength > 0.1
@@ -309,6 +250,7 @@ class DarwinianEngine:
                 "embedding": r["embedding"],
                 "text": str(r["text"] or ""),
                 "strength": float(r["strength"] or 1.0),
+                "uncertainty": float(r["uncertainty"] if r["uncertainty"] is not None else 0.5),
             }
             for r in rows
         ]
@@ -374,10 +316,12 @@ class DarwinianEngine:
             if len(group) < 2:
                 continue
 
-            # Survivor: highest strength, then longest text
-            survivor = max(
-                group, key=lambda x: (x.get("strength", 1.0), len(x["text"]))
-            )
+            # Survivor: uncertainty-aware composite fitness
+            survivor = max(group, key=lambda x: (
+                (1.0 - x.get("uncertainty", 0.5)) * 0.4 +  # certainty bonus
+                x.get("strength", 1.0) * 0.4 +              # existing strength
+                min(1.0, len(x.get("text", "")) / 500) * 0.2  # text richness
+            ))
             losers = [m for m in group if m["id"] != survivor["id"]]
 
             logger.info(

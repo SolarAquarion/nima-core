@@ -5,31 +5,73 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.2.0] - 2026-04-01 (The Unified Era)
+## [4.0.0] - 2026-04-04
+
+### Breaking Changes
+
+- **LadybugDB backend removed** — `NIMA_DB_BACKEND`, `NIMA_LADYBUG_DB`, and `NIMA_USE_LADYBUG` env vars are no longer recognized. Unified SQLite is now the sole backend.
+- **HiveBus removed** — Redis pub/sub class removed from `hive_mind.py`; Redis is no longer a dependency.
+- **Store path changed** — `ladybug_store.py` → `unified_store.py`.
+- **Recall path changed** — `ladybug_recall.py` → `unified_recall.py` (RRF 4-signal retrieval).
+- **kuzu / real_ladybug / Redis dependencies** — no longer required and should be removed from any custom environments.
 
 ### Added
-- **Unified Database** — Single `nima.db` with `sqlite-vec` + GraphQLite + sqlean extensions replacing split storage (graph.sqlite + ladybug.lbug)
-- **Knowledge Graph** — Automatic entity/relation extraction from conversations via MemoryKernelExtractor and KnowledgeMiner
-  - New tables: `entities`, `memory_entities`, `knowledge_relations`, `memory_kernels`
-  - Helper functions: `get_memory_with_entities`, `get_memories_by_entity`, `get_entity_relationships`
-- **Federation Layer** — Multi-gateway memory querying via GatewayRegistry and FederationClient
-  - Query across multiple NIMA instances with `query_local`, `query_federated`, `query_hybrid`
-- **MCP Server** — Full Model Context Protocol server implementation
-  - Resources: `memory://query`, `memory://entity/{name}`, `profile://{user_id}`
-  - Tools: `query_memories`, `store_memory`, `get_profile`
-  - Prompts: `context_injection`
-- **Workspace Context Tracking** — Every memory now stores `workspace_path` for "where is it?" queries
+
+- **SOMNI-NIMA uncertainty-gated dream consolidation engine**
+  - `UncertaintyScorer` with 5-signal scoring: embedding isolation, recall frequency, Hebbian connectivity, affect volatility, and embedding drift.
+  - `SOMNIConsolidator`: three-phase consolidation pipeline (reactivation → integration → stabilization).
+  - Dream memory generation from cluster Gaussians (generative replay).
+  - Uncertainty-aware Darwinism fitness scoring.
+  - Uncertainty-modulated decay rates.
+  - Enhanced Lucid Moments scoring (certainty + consolidation recency).
+  - Uncertainty-weighted precognition confidence.
+- **PrecogActions** wired into the recall hook pipeline.
+- **ResponseModulator** wired into response generation.
+- **VSA dream vectors** stored in `dream_vectors` table; queryable via cosine similarity.
+- **Precognition retrieval** now uses embedding cosine similarity (was bag-of-words).
+- **15 `SOMNI_*` configuration parameters** added to `config.py`.
+- **Graceful `sqlean` / `sqlite_vec` import fallback** — process no longer crashes when extensions are absent.
+- **Migration v8** — `hebbian_edges` schema unification.
+- **Migration v9** — SOMNI columns.
+- **`dream_memories` table** for generative replay storage.
+- **`somni_consolidation_runs` table** for consolidation run tracking.
+- **49 new test files** covering all changes in this release.
 
 ### Changed
-- **Version Unified** — All version references aligned to 3.2.0 (was inconsistent: 2.3.0, 3.1.0, 3.1.5 across files)
-- **API Port** — Tools/agents share gateway memory via `http://localhost:8766` (same baseUrl)
-- **Schema Fixes** — `tool_call_memories` table aligned with API requirements
 
-### Deprecated
-- Split database architecture (graph.sqlite + LadybugDB) — legacy-only; kept only for archival migration/import scenarios
+- Unified SQLite is now the sole storage backend; all LadybugDB code paths removed.
+- **RRF retrieval** with 4 signals (vector ANN, FTS5 BM25, graph traversal, Hebbian boost) replaces LadybugDB hybrid search.
+- `KeywordRetriever` now queries `memory_fts` (was `chunks_fts`).
+- `hebbian_edges` schema unified to `node_a` / `node_b` / `co_activations` column names.
+- `memories_vec` populated at store time via `insert_memory_vec()` (previously never written on store).
+- `build_from_memories()` is now incremental (was a destructive full wipe).
+- Darwinism runs on SQLite paths (was gated to `.lbug` only).
+- 60+ direct `os.environ` reads consolidated into `config.py`.
+- Connection pool adopted more broadly across the codebase.
 
 ### Removed
-- LadybugDB dependency in favor of unified SQLite with extensions
+
+- LadybugDB / kuzu / real_ladybug code paths — 6 files deleted, 12+ modules cleaned.
+- `HiveBus` class and Redis dependency.
+- `ladybug_store.py`, `ladybug_recall.py`, `ladybug_guard.py`.
+- `scripts/init_ladybug.py`, `scripts/migrate_sqlite_to_ladybug.py`.
+- `tests/test_cypher_security.py`.
+- `MIGRATION_READINESS.md`, `SKILL.md` (root-level artifacts).
+
+### Fixed
+
+- `hebbian_edges` schema mismatch between `unified_db.py` and `hebbian_updater.py`.
+- `memories_vec` never populated at store time (zero INSERT statements existed).
+- `KeywordRetriever` queried wrong FTS table (`chunks_fts` instead of `memory_fts`).
+- Migration v7 `memories_vec` DDL missing `memory_id` column.
+- Migration v8 references to non-existent columns (made idempotent).
+- `unified_retrieve()` crashing without `sqlite_vec` (now graceful fallback).
+- `dream_db_sync` permanent no-op on fresh installs.
+- Entity lookup ignoring type in `(name, type)` uniqueness constraint.
+- Failed NER attempts permanently blocking retries.
+- Dream vector dimension mismatch producing bad similarity scores.
+- `backfill_ner` offset pagination skipping rows.
+- `delta_scorer` global `NIMA_DB_PATH` no-op reassignment.
 
 ## [3.1.0] - 2026-03-20
 
@@ -46,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `ProtocolNode` schema: `INTEGER` → `INT64` (Kùzu does not accept `INTEGER` type).
-- `INSTALL.md`: old `~/.nima/venv` guidance removed in favor of native Python / uv-managed runtime guidance.
+- `INSTALL.md`: venv path corrected from `~/.nima/.venv` → `~/.nima/venv`.
 - `before_response_send` hook removed from `nima-affect` (hook does not exist in OpenClaw); tone hint injection moved to `before_agent_start` via `formatAffectContext()`.
 - Shell quoting bug in safe `.env` parser — replaced `source`/`.` with `grep | cut` to prevent arbitrary shell execution.
 - `python3 -m pip` used throughout scripts instead of bare `pip`.
@@ -58,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NIMA_DB_BACKEND` is now the canonical backend selector (`sqlite` | `ladybug`). Legacy vars `NIMA_STORE` and `NIMA_LADYBUG_ENABLED=true` map via fallback chain.
 - `upgrade.sh` — `init_ladybug.py` gated on `NIMA_DB_BACKEND=ladybug`; decoupled from `HAS_SQLITE` gate.
 - `doctor.sh` — schema drift now increments `ISSUES` counter; `NIMA_STORE` refs replaced with `NIMA_DB_BACKEND`.
-- `install.sh` — SQLite-only install path retained; legacy `--ladybug` flag now ignored with a compatibility warning.
+- `install.sh` — added `--sqlite` / `--ladybug` / `--no-interactive` flags + interactive LadybugDB prompt (skipped when stdin is not a TTY).
 - All LLM-using modules refactored to use `resolve_llm_config()` from `nima_core/llm_config.py`: `llm_client.py`, `lucid_moments.py`, `precognition.py`, `memory_pruner.py`, `dream/*`, `darwinism.py`, `config.py`.
 
 ## [3.0.4] - 2026-02-23

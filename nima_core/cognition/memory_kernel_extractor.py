@@ -15,7 +15,7 @@ Transforms raw conversation text into structured MemCells:
 
 Pipeline:
   capture → raw text → MemCellExtractor (async/batched) → enriched MemCell
-  → unified SQLite memory graph edges auto-created from relationships
+  → LadybugDB + graph edges auto-created from relationships
 
 Real-time extraction: importance_hint > 0.8
 Batched extraction:   run during dream consolidation for everything else
@@ -50,24 +50,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from nima_core.config import NIMA_DB_PATH
-from nima_core.storage.unified_db import get_unified_conn
-
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # MemCell dataclass
 # ---------------------------------------------------------------------------
 
-VALID_MEMORY_TYPES = frozenset(
-    {"episodic", "semantic", "procedural", "profile", "skill", "case", "synthesis"}
-)
+VALID_MEMORY_TYPES = frozenset({
+    "episodic", "semantic", "procedural", "profile", "skill", "case", "synthesis"
+})
 
-VALID_AFFECT_SIGNALS = frozenset({"neutral", "positive", "negative", "intense"})
+VALID_AFFECT_SIGNALS = frozenset({
+    "neutral", "positive", "negative", "intense"
+})
 
 
 @dataclass
-class MemoryKernel:
+class MemCell:
     """Structured memory cell produced by MemCellExtractor."""
 
     core_fact: str
@@ -98,7 +97,7 @@ class MemoryKernel:
         }
 
     @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> "MemoryKernel":
+    def from_dict(cls, d: Dict[str, Any]) -> "MemCell":
         return cls(
             core_fact=d.get("core_fact", ""),
             entities=d.get("entities", []),
@@ -154,7 +153,7 @@ Guidelines:
 # ---------------------------------------------------------------------------
 
 
-class MemoryKernelExtractor:
+class MemCellExtractor:
     """
     LLM-based structured memory extraction.
 
@@ -184,7 +183,8 @@ class MemoryKernelExtractor:
         """
         self._model = model
         self._api_key = api_key or self._resolve_api_key()
-        self._db_path = str(Path(db_path) if db_path else NIMA_DB_PATH)
+        from nima_core.config import NIMA_DB_PATH
+        self._db_path = db_path or str(NIMA_DB_PATH)
         self._available = bool(self._api_key)
         if not self._available:
             logger.warning(
@@ -195,7 +195,7 @@ class MemoryKernelExtractor:
     # Public API
     # ------------------------------------------------------------------
 
-    async def extract(self, text: str) -> MemoryKernel:
+    async def extract(self, text: str) -> MemCell:
         """
         Extract a MemCell from text asynchronously.
 
@@ -210,18 +210,18 @@ class MemoryKernelExtractor:
                     None, self._llm_extract_sync, truncated
                 )
             except Exception as exc:
-                logger.warning(
-                    "[memcell] LLM extraction failed, using heuristic: %s", exc
-                )
+                logger.warning("[memcell] LLM extraction failed, using heuristic: %s", exc)
         return self._heuristic_extract(text)
 
-    async def extract_batch(self, texts: List[str]) -> List[MemoryKernel]:
+    async def extract_batch(
+        self, texts: List[str]
+    ) -> List[MemCell]:
         """
         Extract MemCells for a batch of texts concurrently.
 
         Splits into chunks of BATCH_SIZE and runs concurrently.
         """
-        results: List[MemoryKernel] = []
+        results: List[MemCell] = []
         for i in range(0, len(texts), self.BATCH_SIZE):
             chunk = texts[i : i + self.BATCH_SIZE]
             cells = await asyncio.gather(
@@ -229,14 +229,14 @@ class MemoryKernelExtractor:
                 return_exceptions=True,
             )
             for cell in cells:
-                if isinstance(cell, BaseException):
+                if isinstance(cell, Exception):
                     logger.warning("[memcell] batch item failed: %s", cell)
                     results.append(self._heuristic_extract(""))
                 else:
                     results.append(cell)
         return results
 
-    def extract_sync(self, text: str) -> MemoryKernel:
+    def extract_sync(self, text: str) -> MemCell:
         """Synchronous extraction for non-async contexts."""
         if not text or not text.strip():
             return self._passthrough_cell(text)
@@ -245,9 +245,7 @@ class MemoryKernelExtractor:
             try:
                 return self._llm_extract_sync(truncated)
             except Exception as exc:
-                logger.warning(
-                    "[memcell] LLM extraction failed, using heuristic: %s", exc
-                )
+                logger.warning("[memcell] LLM extraction failed, using heuristic: %s", exc)
         return self._heuristic_extract(text)
 
     def should_extract_realtime(self, importance_hint: float) -> bool:
@@ -258,16 +256,17 @@ class MemoryKernelExtractor:
     # DB persistence helpers
     # ------------------------------------------------------------------
 
-    def persist_to_db(self, memory_id: int, cell: MemoryKernel) -> bool:
+    def persist_to_db(self, memory_id: int, cell: MemCell) -> bool:
         """
         Write extracted MemCell fields to memory_nodes columns.
         Requires Phase 4 migration (columns must exist).
 
         Returns True on success.
         """
-        conn = None
+        import sqlite3
+
         try:
-            conn = get_unified_conn(self._db_path)
+            conn = sqlite3.connect(self._db_path, timeout=5.0)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """UPDATE memory_nodes SET
@@ -278,7 +277,7 @@ class MemoryKernelExtractor:
                    importance_hint = ?,
                    memory_type = ?,
                    relationships = ?,
-                   extraction_status = ?
+                   extraction_status = 'done'
                    WHERE id = ?""",
                 (
                     cell.core_fact,
@@ -288,34 +287,31 @@ class MemoryKernelExtractor:
                     cell.importance_hint,
                     cell.memory_type,
                     json.dumps(cell.relationships),
-                    "done",
                     memory_id,
                 ),
             )
             conn.commit()
+            conn.close()
             return True
         except Exception as exc:
-            logger.warning(
-                "[memcell] persist_to_db failed for id=%d: %s", memory_id, exc
-            )
+            logger.warning("[memcell] persist_to_db failed for id=%d: %s", memory_id, exc)
             return False
-        finally:
-            if conn is not None:
-                conn.close()
 
-    def create_graph_edges_from_cell(self, memory_id: int, cell: MemoryKernel) -> int:
+    def create_graph_edges_from_cell(self, memory_id: int, cell: MemCell) -> int:
         """
         Auto-create graph edges from cell.relationships array.
 
         Each relationship {from, to, relation} becomes an entity pair + edge in
         the memory_edges table. Returns number of edges created.
         """
+        import sqlite3
+
         if not cell.relationships:
             return 0
 
         created = 0
         try:
-            conn = get_unified_conn(self._db_path)
+            conn = sqlite3.connect(self._db_path, timeout=5.0)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys = ON")
             now_ts = int(time.time() * 1000)
@@ -334,12 +330,7 @@ class MemoryKernelExtractor:
                         "INSERT OR IGNORE INTO memory_nodes "
                         "(timestamp, layer, text, summary, who, affect_json, session_key, conversation_id, turn_id, fe_score) "
                         "VALUES (?, 'semantic', ?, ?, 'system', '{}', 'memcell', '', ?, 0.5)",
-                        (
-                            now_ts,
-                            f"Entity: {name}",
-                            name[:80],
-                            f"entity_{hashlib.md5(name.encode()).hexdigest()[:8]}",
-                        ),
+                        (now_ts, f"Entity: {name}", name[:80], f"entity_{hashlib.md5(name.encode()).hexdigest()[:8]}"),
                     )
 
                 # Look up entity IDs by text content (entities stored as semantic nodes)
@@ -371,14 +362,16 @@ class MemoryKernelExtractor:
         Return memory_nodes rows where extraction_status = 'pending'.
         Used by dream consolidation for batched extraction.
         """
+        import sqlite3
+
         results = []
         try:
-            conn = get_unified_conn(self._db_path)
+            conn = sqlite3.connect(self._db_path, timeout=5.0)
             rows = conn.execute(
                 "SELECT id, text, fe_score FROM memory_nodes "
-                "WHERE COALESCE(extraction_status, ?) = ? AND text IS NOT NULL AND text != '' "
+                "WHERE extraction_status = 'pending' AND text IS NOT NULL AND text != '' "
                 "ORDER BY timestamp DESC LIMIT ?",
-                ("pending", "pending", limit),
+                (limit,),
             ).fetchall()
             conn.close()
             results = [{"id": r[0], "text": r[1], "fe_score": r[2]} for r in rows]
@@ -390,26 +383,23 @@ class MemoryKernelExtractor:
     # Internal: LLM extraction
     # ------------------------------------------------------------------
 
-    def _llm_extract_sync(self, text: str) -> MemoryKernel:
+    def _llm_extract_sync(self, text: str) -> MemCell:
         """Call Anthropic API synchronously and parse response."""
         import urllib.request
 
         prompt = _EXTRACTION_PROMPT_TEMPLATE.format(text=text)
-        payload = json.dumps(
-            {
-                "model": self._model,
-                "max_tokens": 400,
-                "system": _SYSTEM_PROMPT,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-        ).encode()
+        payload = json.dumps({
+            "model": self._model,
+            "max_tokens": 400,
+            "system": _SYSTEM_PROMPT,
+            "messages": [{"role": "user", "content": prompt}],
+        }).encode()
 
-        api_key = self._api_key or ""
         req = urllib.request.Request(
             "https://api.anthropic.com/v1/messages",
             data=payload,
             headers={
-                "x-api-key": api_key,
+                "x-api-key": self._api_key,
                 "anthropic-version": "2023-06-01",
                 "content-type": "application/json",
             },
@@ -422,7 +412,7 @@ class MemoryKernelExtractor:
         raw_text = data["content"][0]["text"].strip()
         return self._parse_llm_response(raw_text, text)
 
-    def _parse_llm_response(self, raw: str, source_text: str) -> MemoryKernel:
+    def _parse_llm_response(self, raw: str, source_text: str) -> MemCell:
         """Parse LLM JSON output into a MemCell, with validation."""
         # Strip markdown code fences if present
         clean = raw
@@ -435,7 +425,6 @@ class MemoryKernelExtractor:
         except json.JSONDecodeError:
             # Try extracting first {...} block
             import re
-
             m = re.search(r"\{.*\}", clean, re.DOTALL)
             if m:
                 try:
@@ -468,15 +457,13 @@ class MemoryKernelExtractor:
         valid_rels = []
         for r in relationships[:10]:
             if isinstance(r, dict) and r.get("from") and r.get("to"):
-                valid_rels.append(
-                    {
-                        "from": str(r["from"])[:80],
-                        "to": str(r["to"])[:80],
-                        "relation": str(r.get("relation", "related_to"))[:50],
-                    }
-                )
+                valid_rels.append({
+                    "from": str(r["from"])[:80],
+                    "to": str(r["to"])[:80],
+                    "relation": str(r.get("relation", "related_to"))[:50],
+                })
 
-        return MemoryKernel(
+        return MemCell(
             core_fact=str(d.get("core_fact", source_text[:100])),
             entities=entities,
             topic=str(d.get("topic", "general"))[:50],
@@ -492,7 +479,7 @@ class MemoryKernelExtractor:
     # Internal: heuristic fallback
     # ------------------------------------------------------------------
 
-    def _heuristic_extract(self, text: str) -> MemoryKernel:
+    def _heuristic_extract(self, text: str) -> MemCell:
         """
         Fast heuristic extraction when LLM is unavailable.
         Uses keyword matching for affect/type detection and text truncation for core_fact.
@@ -507,9 +494,7 @@ class MemoryKernelExtractor:
         affect_signal = "neutral"
         if any(w in text_lower for w in ("error", "fail", "crash", "broken", "bug")):
             affect_signal = "negative"
-        elif any(
-            w in text_lower for w in ("fixed", "solved", "great", "success", "done")
-        ):
+        elif any(w in text_lower for w in ("fixed", "solved", "great", "success", "done")):
             affect_signal = "positive"
         elif any(w in text_lower for w in ("urgent", "critical", "emergency", "alert")):
             affect_signal = "intense"
@@ -518,26 +503,17 @@ class MemoryKernelExtractor:
         memory_type = "episodic"
         if any(w in text_lower for w in ("how to", "steps:", "procedure:", "guide:")):
             memory_type = "procedural"
-        elif any(
-            w in text_lower
-            for w in ("david", "melissa", "phil", "prefers", "always", "never")
-        ):
+        elif any(w in text_lower for w in ("david", "melissa", "phil", "prefers", "always", "never")):
             memory_type = "profile"
-        elif any(
-            w in text_lower
-            for w in ("fixed", "resolved", "tried", "worked", "confidence")
-        ):
+        elif any(w in text_lower for w in ("fixed", "resolved", "tried", "worked", "confidence")):
             memory_type = "case"
 
         # Rough importance
         importance = 0.4
-        if any(
-            w in text_lower
-            for w in ("important", "critical", "must", "never", "always", "remember")
-        ):
+        if any(w in text_lower for w in ("important", "critical", "must", "never", "always", "remember")):
             importance = 0.75
 
-        return MemoryKernel(
+        return MemCell(
             core_fact=core_fact,
             entities=[],
             topic="general",
@@ -549,8 +525,8 @@ class MemoryKernelExtractor:
             extraction_method="heuristic",
         )
 
-    def _passthrough_cell(self, text: str) -> MemoryKernel:
-        return MemoryKernel(
+    def _passthrough_cell(self, text: str) -> MemCell:
+        return MemCell(
             core_fact="(empty input)",
             source_text=text or "",
             extraction_method="passthrough",
@@ -562,8 +538,9 @@ class MemoryKernelExtractor:
 
     @staticmethod
     def _resolve_api_key() -> Optional[str]:
-        """Resolve Anthropic API key: env → doppler → None."""
-        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        """Resolve Anthropic API key: config → doppler → None."""
+        from nima_core.config import ANTHROPIC_API_KEY
+        key = ANTHROPIC_API_KEY.strip()
         if key:
             return key
         try:
@@ -578,3 +555,8 @@ class MemoryKernelExtractor:
         except Exception:
             pass
         return None
+
+
+# Backwards-compatible aliases used by tests and older modules
+MemoryKernel = MemCell
+MemoryKernelExtractor = MemCellExtractor
