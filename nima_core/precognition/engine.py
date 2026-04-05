@@ -65,20 +65,25 @@ def _persist_patterns(storage, pattern_type: str, patterns: list) -> None:
                 evidence_count=pat.get("observation_count", pat.get("count", 0)),
             )
     except Exception as exc:
-        logger.warning("Pattern persistence failed (%s): %s", pattern_type, exc)
+        logger.warning("Pattern persistence failed (%s): %s", pattern_type, exc, exc_info=True)
 
 
 def _pattern_key(pattern_type: str, pat: dict) -> str:
-    """Generate a unique key for a pattern."""
+    """Generate a unique key for a pattern. Returns empty string to skip malformed entries."""
     if pattern_type == "temporal_markov":
-        return f"{pat.get('source','?')}->{pat.get('target','?')}"
+        src, dst = pat.get("source"), pat.get("target")
+        return f"{src}->{dst}" if src and dst else ""
     elif pattern_type == "sequence_ngram":
         ngram = pat.get("ngram", [])
-        return "->".join(str(x) for x in ngram)
+        return "->".join(str(x) for x in ngram) if ngram else ""
     elif pattern_type == "entity_lifecycle":
-        return f"{pat.get('entity','?')}:{pat.get('phase','?')}"
+        entity, phase = pat.get("entity"), pat.get("phase")
+        return f"{entity}:{phase}" if entity and phase else ""
     elif pattern_type == "affect_dynamics":
-        return f"{pat.get('entity','?')}:{pat.get('from_affect','?')}->{pat.get('to_affect','?')}"
+        entity = pat.get("entity")
+        from_affect = pat.get("from_affect")
+        to_affect = pat.get("to_affect")
+        return f"{entity}:{from_affect}->{to_affect}" if entity and from_affect and to_affect else ""
     return ""
 
 
@@ -522,11 +527,28 @@ class NimaPrecognition:
             if not patterns:
                 persisted = self.storage.get_patterns("temporal_markov")
                 if persisted:
-                    patterns = [json.loads(p["data"]) if isinstance(p["data"], str) else p["data"] for p in persisted]
-                    logger.info(f"Using {len(patterns)} persisted Markov patterns")
-            cascade_result = self._cascade_predictor.predict(
-                active_entities, MinerResult(pattern_type="temporal_markov", patterns=patterns), ngram_result, lifecycle_result
-            )
+                    safe_patterns: list = []
+                    for p in persisted:
+                        raw = p.get("data")
+                        if not raw:
+                            continue
+                        try:
+                            pattern = json.loads(raw) if isinstance(raw, str) else raw
+                        except (json.JSONDecodeError, TypeError):
+                            logger.warning("Skipping invalid persisted Markov pattern")
+                            continue
+                        if isinstance(pattern, dict):
+                            safe_patterns.append(pattern)
+                    patterns = safe_patterns
+                    logger.info("Using %d persisted Markov patterns", len(patterns))
+            if patterns:
+                cascade_result = self._cascade_predictor.predict(
+                    active_entities,
+                    MinerResult(pattern_type="temporal_markov", patterns=patterns),
+                    ngram_result, lifecycle_result,
+                )
+            else:
+                cascade_result = None
             if cascade_result.predictions:
                 cascade_result.weight = self._ema_tracker.get_weight("cascade") if self._ema_tracker else 0.5
                 prediction_results.append(cascade_result)
