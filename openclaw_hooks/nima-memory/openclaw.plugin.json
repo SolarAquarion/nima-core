@@ -115,8 +115,7 @@
           "backend": {
             "type": "string",
             "enum": [
-              "sqlite",
-              "ladybugdb"
+              "sqlite"
             ],
             "default": "sqlite"
           },

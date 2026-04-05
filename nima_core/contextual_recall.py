@@ -9,7 +9,7 @@ the graph to find related memories (what led to this, what followed).
 Usage:
     from nima_core.contextual_recall import ContextualRecall
     
-    recall = ContextualRecall(db_path="~/.nima/memory/ladybug.lbug")
+    recall = ContextualRecall(db_path="~/.nima/memory/nima.db")
     
     # Get memory with context
     context = recall.get_memory_cluster(memory_id=12345, max_hops=2)
@@ -182,12 +182,16 @@ class ContextualRecall:
         Initialize contextual recall.
         
         Args:
-            db_path: Path to LadybugDB file. Defaults to ~/.nima/memory/ladybug.lbug
+            db_path: Path to unified NIMA database. Falls back to legacy
+                     ladybug.lbug if nima.db doesn't exist (transitional).
         """
         if db_path:
             self.db_path = str(Path(db_path).expanduser())
         else:
-            self.db_path = str(Path("~/.nima/memory/ladybug.lbug").expanduser())
+            default_db = Path("~/.nima/memory/nima.db").expanduser()
+            legacy_db = Path("~/.nima/memory/ladybug.lbug").expanduser()
+            # TODO: Remove legacy fallback after all instances have migrated to nima.db
+            self.db_path = str(default_db if default_db.exists() else legacy_db)
     
     def get_memory_cluster(
         self,
@@ -428,7 +432,7 @@ def recall_context(
     
     Args:
         memory_id: Memory ID to contextualize
-        db_path: Path to LadybugDB
+        db_path: Path to unified NIMA database
         max_hops: Graph traversal depth
         
     Returns:

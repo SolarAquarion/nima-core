@@ -320,4 +320,63 @@ def get_default_migrations() -> List[Migration]:
         )
     )
 
+    # Migration 12: Precognition V2 — miner patterns, feedback loop, V2 precognition columns
+    migrations.append(
+        Migration(
+            version=12,
+            name="precognition_v2_schema",
+            description=(
+                "Add V2 columns to precognitions table, create precog_patterns "
+                "unified pattern store, and prediction_accuracy feedback table"
+            ),
+            sql="""
+            -- V2 column extensions to precognitions table
+            ALTER TABLE precognitions ADD COLUMN prediction_type TEXT DEFAULT 'pattern';
+            ALTER TABLE precognitions ADD COLUMN trigger_entities TEXT;
+            ALTER TABLE precognitions ADD COLUMN source_predictors TEXT;
+            ALTER TABLE precognitions ADD COLUMN rrf_score REAL;
+            ALTER TABLE precognitions ADD COLUMN hit_count INTEGER DEFAULT 0;
+            ALTER TABLE precognitions ADD COLUMN miss_count INTEGER DEFAULT 0;
+            ALTER TABLE precognitions ADD COLUMN category TEXT;
+
+            -- Unified pattern store for all miner outputs
+            CREATE TABLE IF NOT EXISTS precog_patterns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pattern_type TEXT NOT NULL CHECK(pattern_type IN (
+                    'temporal_markov', 'sequence_ngram', 'entity_lifecycle',
+                    'affect_dynamics', 'agent_workflow', 'weight'
+                )),
+                pattern_key TEXT NOT NULL,
+                pattern_json TEXT NOT NULL,
+                confidence REAL NOT NULL DEFAULT 0.5,
+                evidence_count INTEGER DEFAULT 0,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                status TEXT DEFAULT 'active' CHECK(status IN ('active', 'stale', 'archived')),
+                UNIQUE(pattern_type, pattern_key)
+            );
+
+            -- Prediction accuracy tracking (feedback loop)
+            CREATE TABLE IF NOT EXISTS prediction_accuracy (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                prediction_id INTEGER NOT NULL REFERENCES precognitions(id) ON DELETE CASCADE,
+                outcome TEXT NOT NULL,
+                confidence_at_time REAL,
+                actual_task TEXT,
+                latency_sec INTEGER,
+                recorded_at TEXT NOT NULL
+            );
+
+            -- Indexes
+            CREATE INDEX IF NOT EXISTS idx_precog_patterns_type ON precog_patterns(pattern_type);
+            -- NOTE: idx_precog_patterns_key intentionally omitted — UNIQUE(pattern_type, pattern_key)
+            -- already creates an implicit index on that pair
+            CREATE INDEX IF NOT EXISTS idx_prediction_accuracy_pred ON prediction_accuracy(prediction_id);
+            CREATE INDEX IF NOT EXISTS idx_prediction_accuracy_outcome ON prediction_accuracy(outcome);
+            CREATE INDEX IF NOT EXISTS idx_precognitions_type ON precognitions(prediction_type);
+            CREATE INDEX IF NOT EXISTS idx_precognitions_status ON precognitions(status);
+        """
+        )
+    )
+
     return migrations
