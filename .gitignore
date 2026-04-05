@@ -117,3 +117,8 @@ openclaw_hooks/nima-memory/migrate_to_ladybug.py
 /verify_*.py
 openclaw_hooks/skill-router/
 SIMPLIFIED_PLUGIN_PROPOSAL.md
+# Local database artifacts (generated at runtime, not part of the repo)
+storage/data/*.sqlite
+storage/data/*.db
+storage/data/*.db-wal
+storage/data/*.db-shm
