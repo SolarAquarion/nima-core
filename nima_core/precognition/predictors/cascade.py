@@ -69,7 +69,7 @@ class CascadePredictor:
         for entity in active_entities:
             transitions = transition_matrix.get(entity, {})
             for target, prob in transitions.items():
-                if prob <= 0.15:
+                if prob <= 0.10:
                     continue
                 pred_key = f"markov:{entity}->{target}"
                 if pred_key in seen:
