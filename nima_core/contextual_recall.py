@@ -182,16 +182,12 @@ class ContextualRecall:
         Initialize contextual recall.
         
         Args:
-            db_path: Path to unified NIMA database. Falls back to legacy
-                     ladybug.lbug if nima.db doesn't exist (transitional).
+            db_path: Path to unified NIMA database. Defaults to ~/.nima/memory/nima.db
         """
         if db_path:
             self.db_path = str(Path(db_path).expanduser())
         else:
-            default_db = Path("~/.nima/memory/nima.db").expanduser()
-            legacy_db = Path("~/.nima/memory/ladybug.lbug").expanduser()
-            # TODO: Remove legacy fallback after all instances have migrated to nima.db
-            self.db_path = str(default_db if default_db.exists() else legacy_db)
+            self.db_path = str(Path("~/.nima/memory/nima.db").expanduser())
     
     def get_memory_cluster(
         self,
