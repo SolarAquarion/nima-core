@@ -157,11 +157,13 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
     try:
         from nima_core.cognition.rrf_retriever import RRFRetriever
 
-        retriever = RRFRetriever(db_path=str(NIMA_DB_PATH))
-        raw_results: List[Dict[str, Any]] = retriever.retrieve(
+        retriever = RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
+        raw_tuples = retriever.retrieve(
             req.query,
             top_k=req.topK,
         )
+        raw_results = _hydrate_retrieve_results(raw_tuples, str(NIMA_DB_PATH))
+
 
         # Optional: filter by memory type (layer) if types specified
         if req.types:
@@ -313,7 +315,69 @@ async def health() -> Dict[str, Any]:
     }
 
 
-# ── Internal helpers ───────────────────────────────────────────────────────────
+
+def _hydrate_retrieve_results(
+    raw_tuples: List[tuple],
+    db_path: str,
+    top_k: int = 0,
+) -> List[Dict[str, Any]]:
+    """Convert List[Tuple[int,float]] → List[Dict] for downstream consumers.
+
+    Preserves RRF ranking order by iterating raw_tuples sequence
+    rather than relying on SQL IN(...) order.
+    """
+    if not raw_tuples:
+        return []
+
+    ids = [mid for mid, _ in raw_tuples]
+    score_map = {mid: s for mid, s in raw_tuples}
+    import sqlite3
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        # Build placeholders for parameterized query
+        placeholders = ",".join("?" * len(ids))
+        # Preserve ranking by ordering with CASE WHEN
+        case_order = "CASE id " + " ".join(f"WHEN {mid} THEN {idx}" for idx, mid in enumerate(ids)) + f" ELSE {len(ids)} END"
+        sql = (
+            "SELECT id,text,summary,who,layer,timestamp,turn_id,strength,is_ghost "
+            "FROM memory_nodes "
+            "WHERE id IN (" + placeholders + ") "
+            "ORDER BY " + case_order
+        )
+        rows = conn.execute(sql, ids).fetchall()
+
+        # Build lookup map and re-order by raw_tuples sequence
+        row_map: Dict[int, sqlite3.Row] = {row["id"]: row for row in rows}
+        results: List[Dict[str, Any]] = []
+        for mid, _score in raw_tuples:
+            if mid not in row_map:
+                continue  # memory deleted or pruned — skip
+            row = row_map[mid]
+            results.append({
+                "id": mid,
+                "turn_id": row["turn_id"] or "",
+                "timestamp": row["timestamp"] or 0,
+                "who": row["who"] or "unknown",
+                "layer": row["layer"] or "episodic",
+                "summary": row["summary"] or "",
+                "text": row["text"] or "",
+                "score": score_map.get(mid, 0.0),
+                "strength": row["strength"] if row["strength"] is not None else 1.0,
+                "is_ghost": bool(row["is_ghost"]) if row["is_ghost"] is not None else False,
+            })
+        return results
+    except sqlite3.Error as exc:
+        logger.exception(
+            "_hydrate_retrieve_results: DB lookup failed",
+            extra={"db_path": db_path, "ids": ids},
+        )
+        raise
+    finally:
+        if conn:
+            conn.close()
+
 
 def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
     """Convert recall result dict to MemoryResult schema."""
