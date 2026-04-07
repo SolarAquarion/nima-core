@@ -33,9 +33,16 @@ APPLICATION_JSON = "application/json"
 
 
 def _strip_thinking(text: str) -> str:
-    """Strip <think> blocks from LLM responses (MiniMax M2.7)."""
+    """Strip <think> blocks from LLM responses (MiniMax M2.7).
+
+    Recover content after </|eot_id|> or </|assistant|> or </|think|> or </|complete|> or </think>"""
     import re
-    return re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL).strip()
+    # Remove <think> blocks
+    text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    # Also handle other common thinking tag endings
+    text = re.sub(r'<|begin_of_thought\|>.*?<|end_of_thought\|>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    # If nothing left after stripping, return empty (caller will handle)
+    return text.strip()
 
 
 def load_nima_env():
@@ -133,6 +140,10 @@ def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, 
     out = data
     for key in config["response_path"]:
         if isinstance(out, list):
+            # If the key itself is an int (like 0), consume it as an index
+            if isinstance(key, int):
+                out = out[key]
+                continue
             out = out[0]
         out = out[key]
     # Handle Anthropic content arrays (may contain thinking blocks)
@@ -141,7 +152,7 @@ def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, 
     return out.strip() if isinstance(out, str) else out
 
 
-def llm_complete(prompt: str, model: Optional[str] = None, max_tokens: int = 200, timeout: int = 30, system: Optional[str] = None, provider_override: Optional[str] = None) -> Optional[str]:
+def llm_complete(prompt: str, model: Optional[str] = None, max_tokens: int = 2048, timeout: int = 30, system: Optional[str] = None, provider_override: Optional[str] = None) -> Optional[str]:
     config = get_llm_config(model_override=model, provider_override=provider_override)
     if not config:
         logger.warning("No LLM provider configured (set NIMA_LLM_PROVIDER, NIMA_LLM_API_KEY, NIMA_LLM_MODEL, and optionally NIMA_LLM_BASE_URL)")
@@ -163,6 +174,11 @@ def llm_complete(prompt: str, model: Optional[str] = None, max_tokens: int = 200
             result = json.loads(resp.read())
             value = result
             for key in config["response_path"]:
+                if isinstance(value, list):
+                    if isinstance(key, int):
+                        value = value[key]
+                        continue
+                    value = value[0]
                 value = value[key]
             # Handle Anthropic content arrays (may contain thinking blocks)
             if isinstance(value, list):

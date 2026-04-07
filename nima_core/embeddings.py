@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import struct
 import urllib.error
 import urllib.request
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = "nomic-embed-text"
 EMBEDDING_DIM = 768
-OLLAMA_BASE_URL = "http://localhost:11434"
+OLLAMA_BASE_URL = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434")
 
 _EMBED_URL = f"{OLLAMA_BASE_URL}/api/embed"
 _TIMEOUT = 30  # seconds

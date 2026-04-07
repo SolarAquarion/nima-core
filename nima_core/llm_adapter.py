@@ -281,13 +281,26 @@ class LLMClient:
         )
 
     def _clean_response(self, response: str) -> str:
-        """Clean JSON response by removing markdown fences and thinking blocks."""
+        """Clean JSON response by removing wrappers and recovering the JSON body.
+
+        Handles markdown fences, <think> blocks, and preamble text.
+        """
         cleaned = response.strip()
         # Strip <think> blocks (MiniMax M2.7)
-        cleaned = re.sub(r'<think>.*?</think>', '', cleaned, flags=re.DOTALL)
+        cleaned = re.sub(r'<think>.*?</think>', '', cleaned, flags=re.DOTALL | re.IGNORECASE)
         # Strip markdown code fences
         cleaned = re.sub(r"^```(?:json)?\s*\n?", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\n?```\s*$", "", cleaned)
+
+        # If provider prepended preamble text before JSON, recover the first
+        # top-level JSON by slicing from the first '{' to the last '}'.
+        first = cleaned.find("{")
+        last = cleaned.rfind("}")
+        if first != -1 and last != -1 and last > first:
+            candidate = cleaned[first:last + 1].strip()
+            if candidate:
+                cleaned = candidate
+
         return cleaned.strip()
 
     def _parse_and_validate(self, response: str) -> ExtractionResult:

@@ -73,11 +73,9 @@ def upsert_entity(db: sqlite3.Connection, name: str, etype: str, method: str) ->
     cur = db.execute(
         """INSERT INTO entities 
            (name, type, mention_count, first_seen, last_seen, extraction_method,
-            created_at, updated_at, occurrence_count, total_occurrences,
-            properties_json, attributes_json, attributes, workspace_path,
-            contextual_context, confidence)
-           VALUES (?, ?, 1, ?, ?, ?, ?, ?, 1, '1', '{}', '', '', '', '', 0.7)""",
-        (name_lower, etype_upper, now_ms, now_iso, method, now_iso, now_iso),
+            occurrence_count, attributes_json, attributes, workspace_path)
+           VALUES (?, ?, 1, ?, ?, ?, 1, '{}', '', '')""",
+        (name_lower, etype_upper, now_ms, now_ms, method),
     )
     return cur.lastrowid if cur.lastrowid else -1
 
