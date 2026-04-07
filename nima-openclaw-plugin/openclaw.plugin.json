@@ -1,42 +1,123 @@
 {
   "id": "nima-openclaw-plugin",
-  "name": "NIMA 2.0 Memory + Affect Plugin",
-  "description": "Unified NIMA plugin: memory retrieval/persistence + Panksepp affect system. Uses modern capability hooks (onMessageReceived, onBeforePromptBuild, onAfterModelResponse).",
-  "version": "3.2.0",
+  "name": "NIMA v4.0 Memory Plugin",
+  "description": "Unified NIMA v4.0 memory plugin: retrieval/persistence + Panksepp affect. Uses modern hooks (onMessageReceived, onBeforePromptBuild, onAfterModelResponse). RRFRetriever fusion with Hebbian + VSA + graph traversal.",
+  "version": "4.0.0",
   "kind": "memory",
   "slot": "memory",
   "contracts": {
-    "hooks": ["onMessageReceived", "onBeforePromptBuild", "onAfterModelResponse"]
+    "hooks": [
+      "onMessageReceived",
+      "onBeforePromptBuild",
+      "onAfterModelResponse"
+    ]
   },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "enabled": { "type": "boolean", "default": true },
-      "baseUrl": { "type": "string", "default": "http://localhost:8766" },
-      "topK": { "type": "integer", "default": 7, "minimum": 1, "maximum": 50 },
+      "enabled": {
+        "type": "boolean",
+        "default": true
+      },
+      "baseUrl": {
+        "type": "string",
+        "default": "http://localhost:8766"
+      },
+      "topK": {
+        "type": "integer",
+        "default": 7,
+        "minimum": 1,
+        "maximum": 50
+      },
       "memoryTypes": {
         "type": "array",
-        "items": { "type": "string", "enum": ["episodic","semantic","profile","case","skill","procedural","synthesis"] },
-        "default": ["episodic","semantic","profile","case","skill"]
+        "items": {
+          "type": "string",
+          "enum": [
+            "episodic",
+            "semantic",
+            "profile",
+            "case",
+            "skill",
+            "procedural",
+            "synthesis"
+          ]
+        },
+        "default": [
+          "episodic",
+          "semantic",
+          "profile",
+          "case",
+          "skill"
+        ]
       },
       "retrieveMethod": {
         "type": "string",
-        "enum": ["vector","keyword","hybrid","rrf","hebbian_rrf","agentic","rerank"],
+        "enum": [
+          "vector",
+          "keyword",
+          "hybrid",
+          "rrf",
+          "hebbian_rrf",
+          "agentic",
+          "rerank"
+        ],
         "default": "hebbian_rrf"
       },
-      "userId": { "type": "string" },
-      "skipSubagents": { "type": "boolean", "default": true },
-      "skipHeartbeats": { "type": "boolean", "default": true },
-      "retrieveEnabled": { "type": "boolean", "default": true },
-      "memorizeEnabled": { "type": "boolean", "default": true },
-      "injectFormat": { "type": "string", "enum": ["compact","grouped"], "default": "compact" },
-      "pythonPath": { "type": "string", "description": "Python executable used for precognitive prep commands" },
-      "nimaCoreDir": { "type": "string", "description": "Repo root added to PYTHONPATH for precognitive prep commands" },
-      "boundaryDetection": { "type": "boolean", "default": false, "description": "Phase 8: buffer messages until topic segment is complete before crystallizing memory" },
-      "affectEnabled": { "type": "boolean", "default": true, "description": "Enable Panksepp 7-affect emotion system" },
-      "identityName": { "type": "string", "default": "nova", "description": "Identity name for affect state persistence" },
-      "baseline": { "description": "Affect baseline: archetype name (string) or 7-element array" }
+      "userId": {
+        "type": "string"
+      },
+      "skipSubagents": {
+        "type": "boolean",
+        "default": true
+      },
+      "skipHeartbeats": {
+        "type": "boolean",
+        "default": true
+      },
+      "retrieveEnabled": {
+        "type": "boolean",
+        "default": true
+      },
+      "memorizeEnabled": {
+        "type": "boolean",
+        "default": true
+      },
+      "injectFormat": {
+        "type": "string",
+        "enum": [
+          "compact",
+          "grouped"
+        ],
+        "default": "compact"
+      },
+      "pythonPath": {
+        "type": "string",
+        "description": "Python executable used for precognitive prep commands"
+      },
+      "nimaCoreDir": {
+        "type": "string",
+        "description": "Repo root added to PYTHONPATH for precognitive prep commands"
+      },
+      "boundaryDetection": {
+        "type": "boolean",
+        "default": false,
+        "description": "Phase 8: buffer messages until topic segment is complete before crystallizing memory"
+      },
+      "affectEnabled": {
+        "type": "boolean",
+        "default": true,
+        "description": "Enable Panksepp 7-affect emotion system"
+      },
+      "identityName": {
+        "type": "string",
+        "default": "nova",
+        "description": "Identity name for affect state persistence"
+      },
+      "baseline": {
+        "description": "Affect baseline: archetype name (string) or 7-element array"
+      }
     }
   },
   "server": {

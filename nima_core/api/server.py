@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import requests  # noqa: E402 — used in async NER extraction via asyncio.to_thread
+
 import logging
 import os
 import sys
@@ -26,6 +28,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import sqlite3
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -48,6 +51,18 @@ from nima_core.config import (  # noqa: E402
     NIMA_HOME,
     NIMA_LOG_LEVEL,
 )
+
+# ── Background task registry (prevents GC of fire-and-forget Task objects) ─────
+_background_tasks: set = set()
+
+
+def _track_task(coro) -> asyncio.Task:
+    """Schedule a fire-and-forget coroutine and track its Task reference."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(lambda t: _background_tasks.discard(t))
+    return task
+
 
 # ── Logging ────────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -81,6 +96,41 @@ class RetrieveRequest(BaseModel):
     method: str = Field(default="hebbian_rrf")
     userId: Optional[str] = None
     tool_name: Optional[str] = None  # Phase 3: filter by tool name from tool_call_memories
+
+import json as _json
+
+
+def _json_changed_fields(old_attrs, new_attrs):
+    """Return a JSON array of field names that changed between old and new row JSON."""
+    try:
+        old = _json.loads(old_attrs) if old_attrs else {}
+        new = _json.loads(new_attrs) if new_attrs else {}
+    except Exception:
+        return "[]"
+    changed = sorted(
+        key for key in set(old) | set(new)
+        if old.get(key) != new.get(key)
+    )
+    return _json.dumps(changed)
+
+
+def _create_nima_conn(timeout: float = 5.0) -> sqlite3.Connection:
+    """Create a NIMA-flavored SQLite connection with json_changed_fields registered.
+
+    This replaces the old global monkey-patch of sqlite3.connect.
+    Always use within a context manager or with try/finally:
+        conn = _create_nima_conn()
+        try:
+            ...
+        finally:
+            conn.close()
+    """
+    import sqlite3 as _sqlite3
+    conn = _sqlite3.connect(str(NIMA_DB_PATH), timeout=timeout)
+    conn.create_function("json_changed_fields", 2, _json_changed_fields)
+    return conn
+
+
 
 
 class MessageItem(BaseModel):
@@ -158,12 +208,11 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         from nima_core.cognition.rrf_retriever import RRFRetriever
 
         retriever = RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
-        raw_tuples = retriever.retrieve(
-            req.query,
-            top_k=req.topK,
-        )
-        raw_results = _hydrate_retrieve_results(raw_tuples, str(NIMA_DB_PATH))
+        raw_tuples = retriever.retrieve(req.query, top_k=req.topK)
 
+        # Resolve (memory_id, score) tuples → full memory dicts
+        raw_results = _resolve_memory_dicts(raw_tuples)
+        logger.debug("retrieve: raw_tuples=%d resolved=%d", len(raw_tuples), len(raw_results))
 
         # Optional: filter by memory type (layer) if types specified
         if req.types:
@@ -315,69 +364,7 @@ async def health() -> Dict[str, Any]:
     }
 
 
-
-def _hydrate_retrieve_results(
-    raw_tuples: List[tuple],
-    db_path: str,
-    top_k: int = 0,
-) -> List[Dict[str, Any]]:
-    """Convert List[Tuple[int,float]] → List[Dict] for downstream consumers.
-
-    Preserves RRF ranking order by iterating raw_tuples sequence
-    rather than relying on SQL IN(...) order.
-    """
-    if not raw_tuples:
-        return []
-
-    ids = [mid for mid, _ in raw_tuples]
-    score_map = {mid: s for mid, s in raw_tuples}
-    import sqlite3
-    conn = None
-    try:
-        conn = sqlite3.connect(db_path, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        # Build placeholders for parameterized query
-        placeholders = ",".join("?" * len(ids))
-        # Preserve ranking by ordering with CASE WHEN
-        case_order = "CASE id " + " ".join(f"WHEN {mid} THEN {idx}" for idx, mid in enumerate(ids)) + f" ELSE {len(ids)} END"
-        sql = (
-            "SELECT id,text,summary,who,layer,timestamp,turn_id,strength,is_ghost "
-            "FROM memory_nodes "
-            "WHERE id IN (" + placeholders + ") "
-            "ORDER BY " + case_order
-        )
-        rows = conn.execute(sql, ids).fetchall()
-
-        # Build lookup map and re-order by raw_tuples sequence
-        row_map: Dict[int, sqlite3.Row] = {row["id"]: row for row in rows}
-        results: List[Dict[str, Any]] = []
-        for mid, _score in raw_tuples:
-            if mid not in row_map:
-                continue  # memory deleted or pruned — skip
-            row = row_map[mid]
-            results.append({
-                "id": mid,
-                "turn_id": row["turn_id"] or "",
-                "timestamp": row["timestamp"] or 0,
-                "who": row["who"] or "unknown",
-                "layer": row["layer"] or "episodic",
-                "summary": row["summary"] or "",
-                "text": row["text"] or "",
-                "score": score_map.get(mid, 0.0),
-                "strength": row["strength"] if row["strength"] is not None else 1.0,
-                "is_ghost": bool(row["is_ghost"]) if row["is_ghost"] is not None else False,
-            })
-        return results
-    except sqlite3.Error as exc:
-        logger.exception(
-            "_hydrate_retrieve_results: DB lookup failed",
-            extra={"db_path": db_path, "ids": ids},
-        )
-        raise
-    finally:
-        if conn:
-            conn.close()
-
+# ── Internal helpers ───────────────────────────────────────────────────────────
 
 def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
     """Convert recall result dict to MemoryResult schema."""
@@ -392,6 +379,49 @@ def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
         strength=float(r.get("strength", 1.0)),
         is_ghost=bool(r.get("is_ghost", False)),
     )
+
+
+def _resolve_memory_dicts(raw_tuples: List[tuple], top_k: int = 20) -> List[Dict[str, Any]]:
+    """Convert (memory_id, score) tuples from RRFRetriever into full memory dicts."""
+    if not raw_tuples:
+        return []
+    seen, unique_ids, id_to_score = set(), [], {}
+    for mem_id, score in raw_tuples:
+        if mem_id not in seen:
+            seen.add(mem_id)
+            unique_ids.append(mem_id)
+            id_to_score[mem_id] = score
+    conn = _create_nima_conn(timeout=5.0)
+    try:
+        placeholders = ",".join("?" * len(unique_ids))
+        rows = conn.execute(
+            f"SELECT id, turn_id, timestamp, who, layer, text, summary, is_ghost, strength "
+            f"FROM memory_nodes WHERE id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+    finally:
+        conn.close()
+    id_to_row = {row[0]: row for row in rows}
+    results = []
+    for mem_id in unique_ids:
+        if mem_id in id_to_row:
+            row = id_to_row[mem_id]
+            results.append({
+                "memory_id": row[0], "id": row[0],
+                "turn_id": str(row[1] or ""),
+                "timestamp": row[2] or 0,
+                "who": str(row[3] or "unknown"),
+                "layer": str(row[4] or "episodic"),
+                "text": str(row[5] or ""),
+                "summary": str(row[6] or ""),
+                "is_ghost": bool(row[7] or 0),
+                "strength": float(row[8] or 1.0),
+                "score": id_to_score.get(mem_id, 0.0),
+            })
+        if len(results) >= top_k:
+            break
+    return results
+
 
 
 def _build_type_filter(types: List[str]) -> set:
@@ -495,61 +525,63 @@ async def _store_turn(req: MemorizeRequest) -> bool:
     summary_output = output_text[:100]
 
     try:
-        conn = sqlite3.connect(graph_db, timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("BEGIN TRANSACTION")
+        conn = _create_nima_conn(timeout=5.0)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("BEGIN TRANSACTION")
 
-        cur = conn.execute(
-            """INSERT INTO memory_nodes
-               (timestamp, layer, text, summary, who, affect_json, session_key,
-                conversation_id, turn_id, fe_score)
-               VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6)""",
-            (timestamp, input_text, summary_input, input_who,
-             session_key, conversation_id, turn_id),
-        )
-        input_id = cur.lastrowid
+            cur = conn.execute(
+                """INSERT INTO memory_nodes
+                   (timestamp, layer, text, summary, who, affect_json, session_key,
+                    conversation_id, turn_id, fe_score)
+                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6)""",
+                (timestamp, input_text, summary_input, input_who,
+                 session_key, conversation_id, turn_id),
+            )
+            input_id = cur.lastrowid
 
-        cur = conn.execute(
-            """INSERT INTO memory_nodes
-               (timestamp, layer, text, summary, who, affect_json, session_key,
-                conversation_id, turn_id, fe_score)
-               VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6)""",
-            (timestamp, output_text, summary_output,
-             session_key, conversation_id, turn_id),
-        )
-        output_id = cur.lastrowid
+            cur = conn.execute(
+                """INSERT INTO memory_nodes
+                   (timestamp, layer, text, summary, who, affect_json, session_key,
+                    conversation_id, turn_id, fe_score)
+                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6)""",
+                (timestamp, output_text, summary_output,
+                 session_key, conversation_id, turn_id),
+            )
+            output_id = cur.lastrowid
 
-        conn.execute(
-            "INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'responded_to', 1.0)",
-            (output_id, input_id),
-        )
+            conn.execute(
+                "INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'responded_to', 1.0)",
+                (output_id, input_id),
+            )
 
-        conn.execute(
-            """INSERT INTO memory_turns
-               (turn_id, input_node_id, output_node_id, timestamp, affect_json)
-               VALUES (?, ?, ?, ?, '{}')""",
-            (turn_id, input_id, output_id, timestamp),
-        )
+            conn.execute(
+                """INSERT INTO memory_turns
+                   (turn_id, input_node_id, output_node_id, timestamp, affect_json)
+                   VALUES (?, ?, ?, ?, '{}')""",
+                (turn_id, input_id, output_id, timestamp),
+            )
 
-        # Store tool calls if present
-        if req.toolCalls:
-            _maybe_store_tool_calls(conn, input_id, req.toolCalls)
+            # Store tool calls if present
+            if req.toolCalls:
+                _maybe_store_tool_calls(conn, input_id, req.toolCalls)
 
-        conn.commit()
-        conn.close()
-        logger.debug("_store_turn: committed turn_id=%s input_id=%d output_id=%d",
-                     turn_id, input_id, output_id)
+            conn.commit()
+            logger.debug("_store_turn: committed turn_id=%s input_id=%d output_id=%d",
+                         turn_id, input_id, output_id)
 
-        # Phase 4: async MemCell extraction — fire-and-forget
-        asyncio.create_task(_extract_and_persist(input_id, input_text))
+            # Phase 4: async MemCell extraction — fire-and-forget
+            _track_task(_extract_and_persist(input_id, input_text))
 
-        # Phase 5: async profile update — fire-and-forget
-        asyncio.create_task(
-            _update_profile(req.messages, req.userId, [input_id, output_id])
-        )
+            # Phase 4b: async NER extraction — fire-and-forget (entities + relations)
+            _track_task(_extract_and_persist_ner(input_id, input_text))
 
-        return True
+            # Phase 5: async profile update — fire-and-forget
+            _track_task(_update_profile(req.messages, req.userId, [input_id, output_id]))
 
+            return True
+        finally:
+            conn.close()
     except sqlite3.OperationalError as exc:
         logger.error("_store_turn: SQLite error: %s", exc)
         return False
@@ -725,6 +757,195 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
         )
     except Exception as exc:
         logger.debug("_extract_and_persist: non-fatal error: %s", exc)
+
+
+
+
+async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
+    """
+    Phase 4b: Extract NER entities and relations from text, persist to graph DB.
+    Uses OmniCoder on ddorta via Ollama API with structured JSON output.
+    Stores into: entities, knowledge_relations, memory_entities, ner_extraction_log
+
+    Uses a single connection throughout with try/finally to prevent leaks.
+    """
+    import sqlite3
+    import hashlib
+    t0 = time.monotonic()
+    log_id = None
+    conn = None  # ensure conn is defined in except block even if early exception
+    try:
+        from nima_core.cognition.ontology import NIMA_ONTOLOGY
+
+        now_ts = int(time.time())
+        text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
+
+        # Log the extraction attempt
+        conn = _create_nima_conn(timeout=5.0)
+        cur = conn.execute(
+            "INSERT INTO ner_extraction_log (memory_id, text_hash, model_used, timestamp, attempted_at, status) "
+            "VALUES (?, ?, ?, ?, ?, 'running')",
+            (memory_id, text_hash, "omnicoder-ddorta", now_ts, now_ts),
+        )
+        log_id = cur.lastrowid
+        conn.commit()
+
+        # Call OmniCoder on ddorta with structured JSON output
+        ontology_types = [t.get("name") for t in NIMA_ONTOLOGY.get("entity_types", [])]
+        entity_types_str = ", ".join(ontology_types)
+
+        system_prompt = (
+            "You are a NER/RE system. Extract entities and relations from the text.\n"
+            "Entity types: " + entity_types_str + ".\n"
+            "Output ONLY valid JSON with no thinking blocks, no explanation."
+        )
+        user_prompt = (
+            "Extract entities and relations from this text. "
+            "Output JSON with entities (name, type) and relations (source, target, type) arrays.\n\n"
+            "Text: " + text.strip()
+        )
+
+        ollama_url = os.environ.get("NIMA_OMNICODER_URL", "http://100.83.10.119:11434/api/chat")
+        payload = {
+            "model": os.environ.get(
+                "NIMA_OMNICODER_MODEL",
+                "zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest",
+            ),
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "stream": False,
+            "format": "json",
+            "options": {"num_think": 0, "temperature": 0.1},
+        }
+
+        # Run blocking HTTP call off the event loop
+        resp = await asyncio.to_thread(
+            lambda: requests.post(ollama_url, json=payload, timeout=25)
+        )
+        resp.raise_for_status()
+        raw = resp.json()
+        content_str = raw.get("message", {}).get("content", "{}")
+
+        result = json.loads(content_str)
+        entities = result.get("entities", [])
+        relations = result.get("relations", [])
+
+        if not entities and not relations:
+            conn.execute(
+                "UPDATE ner_extraction_log SET status='complete', entities_found=0, relations_found=0, "
+                "latency_ms=? WHERE id=?",
+                (int((time.monotonic() - t0) * 1000), log_id),
+            )
+            conn.commit()
+            return
+
+        conn.execute("PRAGMA journal_mode=WAL")
+        entities_added = 0
+        relations_added = 0
+
+        for ent in entities:
+            name = str(ent.get("name", "")).strip()
+            etype = str(ent.get("type", "Entity")).strip()
+            if not name:
+                continue
+            existing = conn.execute(
+                "SELECT id FROM entities WHERE name = ? AND type = ?",
+                (name, etype),
+            ).fetchone()
+            if existing:
+                eid = existing[0]
+                conn.execute(
+                    "UPDATE entities SET mention_count = mention_count + 1, "
+                    "occurrence_count = occurrence_count + 1, last_seen = ? WHERE id = ?",
+                    (now_ts, eid),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO entities (name, type, first_seen, last_seen, "
+                    "mention_count, occurrence_count, extraction_method) "
+                    "VALUES (?, ?, ?, ?, 1, 1, 'omnicoder_live')",
+                    (name, etype, now_ts, now_ts),
+                )
+                eid = cur.lastrowid
+            conn.execute(
+                "INSERT OR IGNORE INTO memory_entities (memory_id, entity_id, role, extraction_confidence, extracted_at) "
+                "VALUES (?, ?, 'extracted', 0.9, ?)",
+                (memory_id, eid, now_ts),
+            )
+            entities_added += 1
+
+        for rel in relations:
+            source = str(rel.get("source", "")).strip()
+            target = str(rel.get("target", "")).strip()
+            rtype = str(rel.get("type", "RELATED_TO")).strip()
+            source_type = str(rel.get("source_type", "")).strip() or None
+            target_type = str(rel.get("target_type", "")).strip() or None
+            if not source or not target:
+                continue
+            # Scope by type if available, pick most recently seen entity
+            if source_type:
+                source_row = conn.execute(
+                    "SELECT id FROM entities WHERE name = ? AND type = ? ORDER BY last_seen DESC LIMIT 1",
+                    (source, source_type),
+                ).fetchone()
+            else:
+                source_row = conn.execute(
+                    "SELECT id FROM entities WHERE name = ? ORDER BY last_seen DESC LIMIT 1",
+                    (source,),
+                ).fetchone()
+            if target_type:
+                target_row = conn.execute(
+                    "SELECT id FROM entities WHERE name = ? AND type = ? ORDER BY last_seen DESC LIMIT 1",
+                    (target, target_type),
+                ).fetchone()
+            else:
+                target_row = conn.execute(
+                    "SELECT id FROM entities WHERE name = ? ORDER BY last_seen DESC LIMIT 1",
+                    (target,),
+                ).fetchone()
+            if source_row and target_row:
+                sid, tid = source_row[0], target_row[0]
+                conn.execute(
+                    "INSERT INTO knowledge_relations (source_entity_id, target_entity_id, "
+                    "relation, confidence, memory_id, first_seen, occurrence_count) "
+                    "VALUES (?, ?, ?, 0.9, ?, ?, 1)",
+                    (sid, tid, rtype, memory_id, now_ts),
+                )
+                relations_added += 1
+
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        conn.execute(
+            "UPDATE ner_extraction_log SET status='complete', entities_found=?, relations_found=?, "
+            "latency_ms=?, entities_added=?, relations_added=? WHERE id=?",
+            (len(entities), len(relations), elapsed_ms, entities_added, relations_added, log_id),
+        )
+        conn.commit()
+
+        logger.info(
+            "_extract_and_persist_ner: id=%d entities=%d/%d relations=%d/%d elapsed=%dms",
+            memory_id, entities_added, len(entities), relations_added, len(relations), elapsed_ms,
+        )
+
+    except Exception as exc:
+        logger.warning("_extract_and_persist_ner: error on memory_id=%d: %s", memory_id, exc)
+        if log_id:
+            err_conn = _create_nima_conn(timeout=3.0)
+            try:
+                err_conn.execute(
+                    "UPDATE ner_extraction_log SET status='failed', error=? WHERE id=?",
+                    (str(exc)[:200], log_id),
+                )
+                err_conn.commit()
+            except Exception:
+                pass
+            finally:
+                err_conn.close()
+    finally:
+        if conn is not None:
+            conn.close()
+
 
 
 def _load_profile_from_db(db_path: str, user_id: str) -> Optional[Dict[str, Any]]:

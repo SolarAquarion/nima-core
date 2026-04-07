@@ -56,6 +56,12 @@ class FeedbackRecorder:
             if mem_embedding is not None:
                 memory_embeddings.append((mem_text, mem_embedding))
 
+        # Skip feedback scoring if no memory embeddings are available —
+        # recording all as terminal misses would corrupt accuracy stats
+        if not memory_embeddings:
+            logger.debug("FeedbackRecorder: no valid embeddings, skipping scoring pass")
+            return {"hits": 0, "misses": 0, "pending": len(pending), "evaluated": 0}
+
         hits = 0
         misses = 0
         evaluated = 0
@@ -92,7 +98,7 @@ class FeedbackRecorder:
                 self._update_ema(pred, outcome=1.0)
                 hits += 1
             elif best_sim > 0.0:
-                # Sub-threshold: log as evaluated for instrumentation
+                # Sub-threshold: log as evaluated for instrumentation; does NOT count as miss
                 self.storage.record_accuracy(
                     prediction_id=pred_id,
                     outcome="evaluated",
@@ -100,8 +106,7 @@ class FeedbackRecorder:
                     actual_task=best_memory_text,
                 )
                 self._update_ema(pred, outcome=0.0)
-                misses += 1
-                evaluated += 1
+                evaluated += 1  # no: misses — "evaluated" is a distinct category
             else:
                 self.storage.record_accuracy(
                     prediction_id=pred_id,

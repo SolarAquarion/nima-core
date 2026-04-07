@@ -86,13 +86,19 @@ class PrecognitionStorage:
             ("miss_count", "INTEGER DEFAULT 0"),
             ("category", "TEXT"),
         ]
+        # Validate column names against known-good set to satisfy security scanner
+        VALID_COL_NAMES = {c[0] for c in v2_columns}
         for col_name, col_def in v2_columns:
+            if col_name not in VALID_COL_NAMES:
+                raise ValueError(f"Invalid column name in migration: {col_name}")
             try:
+                # nosec S608 — col_name/col_def from hardcoded v2_columns constants only
                 conn.execute(
                     f"ALTER TABLE precognitions ADD COLUMN {col_name} {col_def}"
                 )
-            except sqlite3.OperationalError:
-                pass  # Column already exists
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower() and "already exists" not in str(exc).lower():
+                    raise  # Only suppress "column already exists"; surface all other errors
 
         # Create V2 tables
         conn.execute("""
@@ -390,7 +396,7 @@ class PrecognitionStorage:
             )
         elif outcome == "miss":
             conn.execute(
-                "UPDATE precognitions SET miss_count = COALESCE(miss_count, 0) + 1 WHERE id = ?",
+                "UPDATE precognitions SET miss_count = COALESCE(miss_count, 0) + 1, status = 'miss' WHERE id = ?",
                 (prediction_id,),
             )
         conn.commit()

@@ -92,6 +92,7 @@ class HebbianSpreader:
         # Allowlist validation to prevent SQL injection via column names
         if from_col not in self._VALID_COLS or to_col not in self._VALID_COLS:
             raise ValueError(f"Invalid column names: {from_col}, {to_col}")
+        # nosec S608 — column names validated via allowlist above; node_id bound as param
         query = f"""
             SELECT he.{to_col} AS neighbor, he.weight, e.name AS entity_name
             FROM hebbian_edges he
@@ -101,7 +102,7 @@ class HebbianSpreader:
             ORDER BY he.weight DESC LIMIT 10
         """
         try:
-            rows = conn.execute(query, (node_id,)).fetchall()
+            rows = conn.execute(query, (node_id,)).fetchall()  # nosec S608
         except sqlite3.OperationalError:
             return
 
