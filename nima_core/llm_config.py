@@ -21,7 +21,7 @@ DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5"
-DEFAULT_GENERIC_MODEL = "qwen3.5:cloud"
+DEFAULT_GENERIC_MODEL = "ministral-3:14b-cloud"
 
 
 @dataclass(frozen=True)

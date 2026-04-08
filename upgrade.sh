@@ -107,11 +107,11 @@ if [ -f "$LADYBUG_DB" ]; then
     echo "   ℹ️  Legacy Ladybug archive detected: $LADYBUG_DB ($LADYBUG_SIZE)"
 fi
 
-for hook in nima-memory nima-recall-live nima-affect; do
+for hook in nima-openclaw-plugin; do
     if [ -d "$EXTENSIONS_DIR/$hook" ]; then
         HAS_HOOKS=true
         INSTALLED_HOOKS="$INSTALLED_HOOKS $hook"
-        echo "   ✅ Hook: $hook"
+        echo "   ✅ Plugin: $hook"
     fi
 done
 
@@ -128,14 +128,12 @@ echo "📋 Step 2: Checking for customizations..."
 CUSTOMIZED_FILES=""
 CUSTOM_COUNT=0
 
-for hook in nima-memory nima-recall-live nima-affect; do
-    INSTALLED="$EXTENSIONS_DIR/$hook"
-    SOURCE="$SCRIPT_DIR/openclaw_hooks/$hook"
-    
-    if [ ! -d "$INSTALLED" ] || [ ! -d "$SOURCE" ]; then
-        continue
-    fi
-    
+# Check unified plugin for customizations
+PLUGIN="nima-openclaw-plugin"
+INSTALLED="$EXTENSIONS_DIR/$PLUGIN"
+SOURCE="$SCRIPT_DIR/$PLUGIN"
+
+if [ -d "$INSTALLED" ] && [ -d "$SOURCE" ]; then
     # Compare each file
     for src_file in $(find "$SOURCE" -type f \( -name "*.js" -o -name "*.py" -o -name "*.json" \) | grep -v __pycache__ | grep -v node_modules); do
         rel_path="${src_file#$SOURCE/}"
@@ -143,12 +141,12 @@ for hook in nima-memory nima-recall-live nima-affect; do
         
         if [ -f "$inst_file" ]; then
             if ! diff -q "$src_file" "$inst_file" > /dev/null 2>&1; then
-                CUSTOMIZED_FILES="$CUSTOMIZED_FILES\n   ⚠️  $hook/$rel_path (modified)"
+                CUSTOMIZED_FILES="$CUSTOMIZED_FILES\n   ⚠️  $PLUGIN/$rel_path (modified)"
                 CUSTOM_COUNT=$((CUSTOM_COUNT + 1))
             fi
         fi
     done
-done
+fi
 
 if [ $CUSTOM_COUNT -gt 0 ]; then
     echo -e "$CUSTOMIZED_FILES"
@@ -205,13 +203,16 @@ if ! $SKIP_HOOKS; then
     SKIPPED=0
     ADDED=0
     
-    for hook in nima-memory nima-recall-live nima-affect; do
-        SOURCE="$SCRIPT_DIR/openclaw_hooks/$hook"
+    for hook in nima-openclaw-plugin; do
+        SOURCE="$SCRIPT_DIR/openclaw_hooks/$hook"  # legacy path check
+        if [ ! -d "$SOURCE" ]; then
+            SOURCE="$SCRIPT_DIR/$hook"  # unified plugin path
+        fi
         DEST="$EXTENSIONS_DIR/$hook"
         
         if [ ! -d "$SOURCE" ]; then continue; fi
         
-        # Create hook dir if new
+        # Create plugin dir if new
         if [ ! -d "$DEST" ]; then
             if ! $DRY_RUN; then
                 mkdir -p "$DEST"
@@ -260,27 +261,25 @@ if ! $SKIP_HOOKS; then
     PY_SRC="$SCRIPT_DIR/nima_core"
     PY_UPDATED=0
     if [ -d "$PY_SRC" ]; then
-        for hook in nima-memory nima-recall-live nima-affect; do
-            HOOK_DEST="$EXTENSIONS_DIR/$hook"
-            if [ ! -d "$HOOK_DEST" ]; then continue; fi
-            DEST_NIMA="$HOOK_DEST/nima_core"
-            if [ -d "$DEST_NIMA" ]; then
-                # Sync all .py files, always overwrite (core logic, not user config)
-                while IFS= read -r -d '' src_py; do
-                    rel="$(realpath --relative-to="$PY_SRC" "$src_py" 2>/dev/null || echo "${src_py#$PY_SRC/}")"
-                    dest_py="$DEST_NIMA/$rel"
-                    if ! diff -q "$src_py" "$dest_py" > /dev/null 2>&1; then
-                        if ! $DRY_RUN; then
-                            mkdir -p "$(dirname "$dest_py")"
-                            cp "$src_py" "$dest_py"
-                        fi
-                        echo "   🔄 $hook/nima_core/$rel"
-                        PY_UPDATED=$((PY_UPDATED + 1))
+        # Sync nima_core from main repo to extensions/nima-openclaw-plugin/nima_core (if exists)
+        # or to a shared location if the plugin expects it there
+        PLUGIN_NIMA="$EXTENSIONS_DIR/nima-openclaw-plugin/nima_core"
+        if [ -d "$PLUGIN_NIMA" ]; then
+            while IFS= read -r -d '' src_py; do
+                rel="$(realpath --relative-to="$PY_SRC" "$src_py" 2>/dev/null || echo "${src_py#$PY_SRC/}")"
+                dest_py="$PLUGIN_NIMA/$rel"
+                if ! diff -q "$src_py" "$dest_py" > /dev/null 2>&1; then
+                    if ! $DRY_RUN; then
+                        mkdir -p "$(dirname "$dest_py")"
+                        cp "$src_py" "$dest_py"
                     fi
-                done < <(find "$PY_SRC" -name "*.py" -not -path "*/__pycache__/*" -print0)
-                break  # nima_core is shared — only need to sync once
-            fi
-        done
+                    echo "   🔄 nima-openclaw-plugin/nima_core/$rel"
+                    PY_UPDATED=$((PY_UPDATED + 1))
+                fi
+            done < <(find "$PY_SRC" -name "*.py" -not -path "*/__pycache__/*" -print0)
+        else
+            echo "   ℹ️  nima_core in plugin not found — skipping sync (may be installed globally)"
+        fi
     fi
     if [ "$PY_UPDATED" -eq 0 ]; then
         echo "   ✅ nima_core Python package already up to date"
@@ -354,16 +353,14 @@ echo ""
 echo "📋 Step 6: Verification..."
 
 if ! $DRY_RUN; then
-    # Check hooks exist
+    # Check unified plugin exists
     ALL_OK=true
-    for hook in nima-memory nima-recall-live nima-affect; do
-        if [ -d "$EXTENSIONS_DIR/$hook" ]; then
-            echo "   ✅ $hook"
-        else
-            echo "   ❌ $hook (missing)"
-            ALL_OK=false
-        fi
-    done
+    if [ -d "$EXTENSIONS_DIR/nima-openclaw-plugin" ]; then
+        echo "   ✅ nima-openclaw-plugin"
+    else
+        echo "   ❌ nima-openclaw-plugin (missing)"
+        ALL_OK=false
+    fi
     
     # Check database tables
     if $HAS_SQLITE; then

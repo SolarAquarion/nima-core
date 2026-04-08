@@ -158,8 +158,8 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
                 ghost_ids.append(nid)
                 ghosted += 1
             else:
-                if abs(new_str - strength) > 0.0001 or True:  # always update fe_score
-                    updates.append((new_str, new_fe, NOW_TS, nid))
+                if True:  # always update fe_score
+                    updates.append((new_str, new_fe, nid))
                     if abs(new_str - strength) > 0.0001:
                         decayed += 1
                 scored += 1
@@ -167,7 +167,7 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
         if not DRY_RUN:
             if updates:
                 conn.executemany(
-                    "UPDATE memory_nodes SET strength=?, fe_score=?, last_accessed=? WHERE id=?",
+                    "UPDATE memory_nodes SET strength=?, fe_score=? WHERE id=?",
                     updates
                 )
             if ghost_ids:

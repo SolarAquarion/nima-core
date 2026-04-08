@@ -236,16 +236,21 @@ class RRFRetriever:
         query: str,
         top_k: int = 7,
         methods: Optional[List[str]] = None,
+        spatial_ids: Optional[set] = None,
     ) -> List[Tuple[int, float]]:
         """
         Run multi-signal RRF retrieval and return fused results.
 
         Args:
-            query:   Natural-language query string.
-            top_k:   Number of fused results to return.
-            methods: Subset of
-                     ``["vector", "keyword", "graph", "hebbian", "response_patterns"]``
-                     to use. Defaults to all available methods.
+            query:       Natural-language query string.
+            top_k:       Number of fused results to return.
+            methods:     Subset of
+                         ``["vector", "keyword", "graph", "hebbian", "response_patterns"]``
+                         to use. Defaults to all available methods.
+            spatial_ids: Optional pre-computed set of memory IDs from
+                         brain-spatial filtering (lobe/region/cortex).
+                         When provided, all signals are intersected with this
+                         set before RRF fusion.
 
         Returns:
             List of (memory_id, rrf_score) tuples, best first.
@@ -270,6 +275,13 @@ class RRFRetriever:
         else:
             ranked_lists = self._run_sequential(query, enabled)
 
+        # Brain-spatial: intersect each signal's results with the pre-filtered set
+        if spatial_ids is not None:
+            ranked_lists = [
+                [mid for mid in rlist if mid in spatial_ids]
+                for rlist in ranked_lists
+            ]
+
         fused = reciprocal_rank_fusion(ranked_lists, k=self._k)
         return fused[:top_k]
 
@@ -278,19 +290,21 @@ class RRFRetriever:
         query: str,
         top_k: int = 7,
         methods: Optional[List[str]] = None,
+        spatial_ids: Optional[set] = None,
     ) -> List[int]:
         """
         Convenience wrapper — returns memory IDs only (no scores).
 
         Args:
-            query:   Search query.
-            top_k:   Number of results.
-            methods: Optional method subset.
+            query:       Search query.
+            top_k:       Number of results.
+            methods:     Optional method subset.
+            spatial_ids: Optional brain-spatial pre-filter set.
 
         Returns:
             List of memory IDs, best first.
         """
-        return [mid for mid, _ in self.retrieve(query, top_k=top_k, methods=methods)]
+        return [mid for mid, _ in self.retrieve(query, top_k=top_k, methods=methods, spatial_ids=spatial_ids)]
 
     # ------------------------------------------------------------------
     # Internal orchestration

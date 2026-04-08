@@ -344,11 +344,11 @@ class NimaPrecognition:
         try:
             # nosec S608 — placeholders generates only '?' chars; names bound as params
             rows = conn.execute(
-                f"SELECT mn.id, e.name FROM memory_nodes mn
+                f"""SELECT mn.id, e.name FROM memory_nodes mn
                     JOIN memory_entities me ON me.memory_id = mn.id
                     JOIN entities e ON e.id = me.entity_id
                     WHERE e.name IN ({placeholders}) AND mn.is_ghost = 0
-                    ORDER BY mn.timestamp DESC LIMIT 100",
+                    ORDER BY mn.timestamp DESC LIMIT 100""",
                 names,  # nosec S608 — names is a list of str, bound via ? placeholders
             ).fetchall()
             ids = [r[0] for r in rows]

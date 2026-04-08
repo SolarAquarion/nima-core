@@ -72,6 +72,7 @@ class MemCell:
     core_fact: str
     entities: List[str] = field(default_factory=list)
     topic: str = "general"
+    region: str = "general"  # Brain-spatial: specific topic within lobe
     affect_signal: str = "neutral"
     importance_hint: float = 0.5
     memory_type: str = "episodic"
@@ -87,6 +88,7 @@ class MemCell:
             "core_fact": self.core_fact,
             "entities": self.entities,
             "topic": self.topic,
+            "region": self.region,
             "affect_signal": self.affect_signal,
             "importance_hint": self.importance_hint,
             "memory_type": self.memory_type,
@@ -102,6 +104,7 @@ class MemCell:
             core_fact=d.get("core_fact", ""),
             entities=d.get("entities", []),
             topic=d.get("topic", "general"),
+            region=d.get("region", "general"),
             affect_signal=d.get("affect_signal", "neutral"),
             importance_hint=float(d.get("importance_hint", 0.5)),
             memory_type=d.get("memory_type", "episodic"),
@@ -132,6 +135,7 @@ Return a JSON object with exactly these fields:
   "core_fact": "<one sentence distillation — the single most important thing>",
   "entities": ["<person/project/concept names mentioned — max 8>"],
   "topic": "<domain category: e.g. software, personal, system, project, health, finance>",
+  "region": "<specific topic: e.g. memory_optimization, benchmarks, deployment, authentication, family, fitness, cooking, travel>",
   "affect_signal": "<one of: neutral | positive | negative | intense>",
   "importance_hint": <float 0.0-1.0>,
   "memory_type": "<one of: episodic | semantic | procedural | profile | skill | case | synthesis>",
@@ -142,10 +146,51 @@ Return a JSON object with exactly these fields:
 
 Guidelines:
 - core_fact: distill to a single declarative sentence
+- region: a specific subtopic using snake_case (more granular than topic — e.g. topic=software, region=memory_optimization)
 - importance_hint: 0.9+ for decisions, bugs fixed, major events; 0.5 for routine; 0.2 for small talk
 - memory_type: episodic=what happened, semantic=fact/knowledge, procedural=how-to, profile=about a person, skill=agent capability, case=situation+outcome, synthesis=cross-domain insight
 - relationships: only include clearly stated connections (person works on project, tool solved problem, etc.)
 - Return ONLY the JSON object, no explanation"""
+
+
+# ---------------------------------------------------------------------------
+# Brain-spatial classifiers (lobe / cortex)
+# ---------------------------------------------------------------------------
+
+_CORTEX_MAP = {
+    "episodic": "events",
+    "semantic": "facts",
+    "procedural": "advice",
+    "profile": "preferences",
+    "skill": "advice",
+    "case": "discoveries",
+    "synthesis": "discoveries",
+}
+
+
+def classify_lobe(workspace_path: Optional[str], who: Optional[str] = None) -> str:
+    """Derive lobe from workspace path or speaker identity.
+
+    Examples::
+
+        /Users/nova/.openclaw/workspace/nima-core  -> nima_core
+        /Users/nova/.openclaw/workspace/my-project  -> my_project
+        None, who="David"                            -> person_David
+        None, None                                   -> general
+    """
+    if workspace_path and workspace_path.strip():
+        name = Path(workspace_path).name
+        if not name or name in ('.', '..'):
+            return "general"
+        return name.replace("-", "_")
+    if who and who != "self":
+        return f"person_{who}"
+    return "general"
+
+
+def classify_cortex(memory_type: Optional[str]) -> str:
+    """Map memory_type to cortex class (facts/events/discoveries/preferences/advice)."""
+    return _CORTEX_MAP.get(memory_type or "", "events")
 
 
 # ---------------------------------------------------------------------------
@@ -273,20 +318,24 @@ class MemCellExtractor:
                    core_fact = ?,
                    entities = ?,
                    topic = ?,
+                   region = ?,
                    affect_signal = ?,
                    importance_hint = ?,
                    memory_type = ?,
                    relationships = ?,
+                   cortex = ?,
                    extraction_status = 'done'
                    WHERE id = ?""",
                 (
                     cell.core_fact,
                     json.dumps(cell.entities),
                     cell.topic,
+                    cell.region,
                     cell.affect_signal,
                     cell.importance_hint,
                     cell.memory_type,
                     json.dumps(cell.relationships),
+                    classify_cortex(cell.memory_type),
                     memory_id,
                 ),
             )

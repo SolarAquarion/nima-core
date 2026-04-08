@@ -149,6 +149,20 @@ def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, 
     # Handle Anthropic content arrays (may contain thinking blocks)
     if isinstance(out, list):
         out = _find_text_block(out)
+    # Handle Ollama reasoning models: if content is empty, check reasoning field
+    if isinstance(out, str) and not out.strip():
+        # Try to get reasoning field from message object (out was extracted from message.content)
+        # We need to re-navigate to the message level
+        msg = data
+        for path_key in config["response_path"][:-1]:  # Navigate to message level
+            if isinstance(msg, list):
+                if isinstance(path_key, int):
+                    msg = msg[path_key]
+                    continue
+                msg = msg[0]
+            msg = msg.get(path_key, msg) if isinstance(msg, dict) else msg
+        if isinstance(msg, dict) and msg.get("reasoning"):
+            out = msg["reasoning"]
     return out.strip() if isinstance(out, str) else out
 
 

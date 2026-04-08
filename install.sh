@@ -184,7 +184,7 @@ REQUIRED_FILES=(
     "nima_core/__init__.py"
     "nima_core/cognition/sparse_retrieval.py"
     "nima_core/storage/hybrid_search.py"
-    "openclaw_hooks/nima-recall-live/lazy_recall.py"
+    "nima-openclaw-plugin/openclaw.plugin.json"
     "CHANGELOG.md"
     "doctor.sh"
 )
@@ -200,7 +200,6 @@ done
 echo "🐍 Verifying Python syntax..."
 python3 -m py_compile nima_core/cognition/sparse_retrieval.py || exit 1
 python3 -m py_compile nima_core/storage/hybrid_search.py || exit 1
-python3 -m py_compile openclaw_hooks/nima-recall-live/lazy_recall.py || exit 1
 
 # Make scripts executable
 chmod +x install.sh upgrade.sh 2>/dev/null
@@ -209,22 +208,22 @@ chmod +x install.sh upgrade.sh 2>/dev/null
 VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "4.0.0")
 echo "✅ nima-core v$VERSION installed successfully"
 
-# Deploy OpenClaw hooks to extensions directory
+# Deploy unified plugin to extensions directory
 EXTENSIONS_DIR="$HOME/.openclaw/extensions"
-if [ -d "openclaw_hooks" ]; then
+if [ -d "nima-openclaw-plugin" ]; then
     echo ""
-    echo "🔌 Installing OpenClaw hooks..."
+    echo "🔌 Installing nima-openclaw-plugin..."
     mkdir -p "$EXTENSIONS_DIR"
     
-    # Copy each hook directory (utils/ is NOT copied — code is now inlined per plugin)
-    for hook in nima-memory nima-recall-live nima-affect skill-router; do
-        if [ -d "openclaw_hooks/$hook" ]; then
-            cp -r "openclaw_hooks/$hook" "$EXTENSIONS_DIR/"
-            echo "   ✅ $hook"
-        fi
-    done
+    # If nima_core exists in repo, copy it into the plugin for self-contained deployment
+    if [ -d "nima_core" ] && [ ! -d "nima-openclaw-plugin/nima_core" ]; then
+        cp -r "nima_core" "nima-openclaw-plugin/"
+        echo "   📦 Bundled nima_core/ into plugin"
+    fi
     
-    echo "✅ Hooks installed to $EXTENSIONS_DIR"
+    cp -r "nima-openclaw-plugin" "$EXTENSIONS_DIR/"
+    echo "   ✅ nima-openclaw-plugin"
+    echo "✅ Plugin installed to $EXTENSIONS_DIR"
 fi
 
 # Run doctor.sh to verify everything

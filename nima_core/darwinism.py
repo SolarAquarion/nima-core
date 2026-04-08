@@ -140,7 +140,7 @@ def llm_verify_duplicates(memories: List[Dict]) -> List[List[int]]:
 
     try:
         from nima_core.llm_client import llm_complete
-        content = llm_complete(prompt, max_tokens=1000, timeout=15)
+        content = llm_complete(prompt, max_tokens=2000, timeout=30)
         if not content:
             logger.warning("LLM unavailable — skipping duplicate verification")
             return []
@@ -310,8 +310,14 @@ class DarwinianEngine:
         self.stats["verified_groups"] += len(merge_groups)
         id_to_mem = {m["id"]: m for m in cluster}
         ghosted = 0
+        already_ghosted_in_cluster: set = set()  # Track IDs ghosted in this cluster
 
         for group_ids in merge_groups:
+            # Skip any group containing already-ghosted IDs
+            if not already_ghosted_in_cluster.isdisjoint(group_ids):
+                logger.debug("Skipping overlapping group %s — contains already-ghosted IDs", group_ids)
+                continue
+            
             group = [id_to_mem[gid] for gid in group_ids if gid in id_to_mem]
             if len(group) < 2:
                 continue
@@ -338,6 +344,8 @@ class DarwinianEngine:
                     logger.info(
                         "  [DRY RUN] Ghost %d: %s...", loser["id"], loser["text"][:60]
                     )
+                # Track ghosted IDs in dry-run too for consistent behavior
+                already_ghosted_in_cluster.update(l["id"] for l in losers)
                 continue
 
             # Absorb 20% of each loser's strength
@@ -370,6 +378,8 @@ class DarwinianEngine:
                 conn.commit()
                 ghosted += len(losers)
                 self.stats["ghosted"] += len(losers)
+                # Track these IDs as ghosted for this cluster
+                already_ghosted_in_cluster.update(loser_ids)
                 logger.info(
                     "  Done. Survivor strength → %.2f, ghosted %d",
                     new_strength,

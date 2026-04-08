@@ -5,7 +5,7 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 import logging
 import sqlite3 as _stdlib_sqlite3
@@ -120,9 +120,15 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
         )
 
     _migrate_memory_node_columns(conn)
+    _migrate_edges_columns(conn)
     _create_schema(conn)
     return conn
 
+
+_EDGES_COLUMN_MIGRATIONS = (
+    ("relationship", "TEXT NOT NULL DEFAULT ''"),
+    ("ner_source", "INTEGER DEFAULT 0"),
+)
 
 _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("workspace_path", "TEXT"),
@@ -139,6 +145,10 @@ _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("consolidation_epoch", "INTEGER DEFAULT 0"),
     ("last_consolidated", "INTEGER"),
     ("neighbor_mean_sim", "REAL"),
+    # Brain-inspired spatial memory organization
+    ("lobe", "TEXT"),      # Top-level domain (project/person/workspace)
+    ("region", "TEXT"),    # Specific topic within lobe
+    ("cortex", "TEXT"),    # Memory type class (facts/events/discoveries/preferences/advice)
 )
 
 
@@ -161,9 +171,28 @@ def _migrate_memory_node_columns(conn: Any) -> None:
         if col_name in existing_cols:
             continue
         try:
-            conn.execute(f"ALTER TABLE memory_nodes ADD COLUMN {col_name} {column_sql}")
+            sql = "ALTER TABLE memory_nodes ADD COLUMN " + col_name + " " + column_sql  # sourcery skip: avoid-sql-string-concat
+            conn.execute(sql)  # sourcery skip: avoid-sql-string-concat
         except Exception:
             pass  # Column already exists or other benign error
+    conn.commit()
+
+
+def _migrate_edges_columns(conn: Any) -> None:
+    """Add missing columns to memory_edges table for forward-compatibility."""
+    if not _table_exists(conn, "memory_edges"):
+        return
+
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_edges)")}
+
+    for col_name, column_sql in _EDGES_COLUMN_MIGRATIONS:
+        if col_name in existing_cols:
+            continue
+        try:
+            sql = "ALTER TABLE memory_edges ADD COLUMN " + col_name + " " + column_sql  # sourcery skip: avoid-sql-string-concat
+            conn.execute(sql)  # sourcery skip: avoid-sql-string-concat
+        except sqlite3.OperationalError:
+            pass  # Column already exists or other benign schema error
     conn.commit()
 
 
@@ -566,6 +595,8 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_timestamp ON memory_nodes(timestamp);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_who ON memory_nodes(who);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_workspace ON memory_nodes(workspace_path);
+        CREATE INDEX IF NOT EXISTS idx_mn_lobe_region ON memory_nodes(lobe, region);
+        CREATE INDEX IF NOT EXISTS idx_mn_cortex ON memory_nodes(cortex);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_source ON memory_edges(source_id);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_target ON memory_edges(target_id);
         CREATE INDEX IF NOT EXISTS idx_tool_call_memories_turn ON tool_call_memories(turn_id);
@@ -1089,6 +1120,38 @@ def get_optimal_response_pattern(
                 }
 
     return best
+
+
+def get_memory_ids_by_spatial(
+    conn: Any,
+    lobe: Optional[str] = None,
+    region: Optional[str] = None,
+    cortex: Optional[str] = None,
+) -> Optional[Set[int]]:
+    """Pre-filter memory IDs by brain-spatial metadata.
+
+    Returns ``None`` when no filters are supplied (caller should use global
+    search).  Returns an empty set when filters match nothing.
+    """
+    if not any([lobe, region, cortex]):
+        return None
+
+    clauses: list[str] = ["is_ghost = 0"]
+    params: list[str] = []
+    if lobe:
+        clauses.append("lobe = ?")
+        params.append(lobe)
+    if region:
+        clauses.append("region = ?")
+        params.append(region)
+    if cortex:
+        clauses.append("cortex = ?")
+        params.append(cortex)
+
+    where_clause = " AND ".join(clauses)  # sourcery skip: avoid-sql-string-concat
+    sql = "SELECT id FROM memory_nodes WHERE " + where_clause  # sourcery skip: avoid-sql-string-concat
+    rows = conn.execute(sql, params).fetchall()
+    return {r[0] for r in rows}
 
 
 def get_memories_by_response_pattern(

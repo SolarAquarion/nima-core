@@ -36,9 +36,7 @@ Done. Your bot now has persistent memory.
 └── logs/                 # Debug logs (optional)
 
 ~/.openclaw/extensions/
-├── nima-memory/          # Captures conversations
-├── nima-recall-live/     # Injects relevant memories
-└── nima-affect/          # Tracks emotions
+└── nima-openclaw-plugin/ # Unified plugin: capture + recall + affect
 ```
 
 ---
@@ -53,36 +51,41 @@ Done. Your bot now has persistent memory.
   USER MESSAGE
        │
        ▼
-  ┌─────────────┐     message_received
-  │ nima-affect │ ───────────────────────► Detect emotion
-  └─────────────┘                           Update Panksepp state
+  ┌─────────────────────┐     message_received
+  │ nima-openclaw-plugin│ ───────────────────────► Detect emotion
+  │    (Affect System)  │                          Update Panksepp state
+  └─────────────────────┘
        │
        ▼
-  ┌──────────────────┐     before_agent_start
-  │ nima-recall-live │ ──────────────────────► Query memories
-  └──────────────────┘                          Score by relevance
-       │                                        Inject as context (3k tokens)
+  ┌─────────────────────┐     before_agent_start
+  │ nima-openclaw-plugin│ ──────────────────────► Query memories
+  │   (Recall System)   │                          Score by relevance
+  └─────────────────────┘                          Inject as context (3k tokens)
+       │
        ▼
   ┌──────────┐
   │  LLM     │ ◄─── Generates response with memory context
   └──────────┘
        │
        ▼
-  ┌─────────────┐     agent_end
-  │ nima-memory │ ─────────────► 3-layer capture (input/contemplation/output)
-  └─────────────┘                 4-phase noise filter
-       │                          Store in SQLite
+  ┌─────────────────────┐     agent_end
+  │ nima-openclaw-plugin│ ─────────────► 3-layer capture (input/contemplation/output)
+  │  (Memory System)    │                  4-phase noise filter
+  └─────────────────────┘                  Store in SQLite
+       │
        ▼
   DATABASE (~/.nima/memory/graph.sqlite)
 ```
 
-### Hook Event Order
+### Plugin Event Order
 
-| Hook | Event | What It Does |
-|------|-------|--------------|
-| **nima-affect** | `message_received` | Detects emotions → Updates 7-affect state |
-| **nima-recall-live** | `before_agent_start` | Searches memories → Injects context |
-| **nima-memory** | `agent_end` | Captures conversation → Stores in DB |
+| Event | System | What It Does |
+|-------|--------|--------------|
+| `message_received` | **Affect** | Detects emotions → Updates 7-affect state |
+| `before_agent_start` | **Recall** | Searches memories → Injects context |
+| `agent_end` | **Memory** | Captures conversation → Stores in DB |
+
+All three systems run through the unified `nima-openclaw-plugin`.
 
 ---
 
@@ -124,18 +127,18 @@ Add this to `~/.openclaw/openclaw.json`:
 ```json
 {
   "plugins": {
+    "slots": {
+      "memory": "nima-openclaw-plugin"
+    },
     "entries": {
-      "nima-memory": {
+      "nima-openclaw-plugin": {
         "enabled": true,
-        "identity_name": "your_bot_name"
-      },
-      "nima-recall-live": {
-        "enabled": true
-      },
-      "nima-affect": {
-        "enabled": true,
-        "identity_name": "your_bot_name",
-        "baseline": "guardian"
+        "identityName": "your_bot_name",
+        "baseline": "guardian",
+        "affectEnabled": true,
+        "topK": 7,
+        "skipSubagents": true,
+        "skipHeartbeats": true
       }
     }
   }
@@ -144,77 +147,30 @@ Add this to `~/.openclaw/openclaw.json`:
 
 **Replace `your_bot_name`** with your agent's name (e.g., "lilu", "assistant", etc.)
 
-### nima-memory (Captures Memories)
+### Unified Plugin Configuration
 
-**What it does:**
-- Captures 3 layers: input (user), contemplation (thinking), output (response)
-- Applies 4-phase noise filtering
-- Calculates Free Energy (FE) score for importance
-- Stores in SQLite
+The `nima-openclaw-plugin` combines three systems:
 
-**Key config options:**
-
-```json
-{
-  "nima-memory": {
-    "enabled": true,
-    "identity_name": "your_bot_name",
-    "skip_subagents": true,
-    "skip_heartbeats": true,
-    "free_energy": {
-      "min_threshold": 0.2
-    },
-    "noise_filtering": {
-      "filter_system_noise": true,
-      "filter_heartbeat_mechanics": true
-    }
-  }
-}
-```
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `skip_subagents` | `true` | Don't capture subagent sessions |
-| `skip_heartbeats` | `true` | Don't capture heartbeat messages |
-| `free_energy.min_threshold` | `0.2` | Minimum score to store (0.0-1.0) |
-| `database.backend` | `"sqlite"` | `"sqlite"` (only supported backend) |
-
-### nima-recall-live (Injects Memories)
-
-**What it does:**
-- Fires before every agent response
-- Searches memories using hybrid (vector + text) search
-- Scores by ecology (relevance + recency + importance)
-- Injects top results as context (3000 token budget)
+| System | Function | Key Options |
+|--------|----------|-------------|
+| **Memory Capture** | Stores conversations with 4-phase filtering | `skipSubagents`, `skipHeartbeats` |
+| **Live Recall** | Injects relevant memories before responses | `topK`, `retrieveMethod` |
+| **Affect Tracking** | Panksepp 7-affect emotion system | `affectEnabled`, `baseline` |
 
 **Key config options:**
 
 ```json
 {
-  "nima-recall-live": {
+  "nima-openclaw-plugin": {
     "enabled": true,
-    "skipSubagents": true
-  }
-}
-```
-
-### nima-affect (Emotion Tracking)
-
-**What it does:**
-- Detects emotions from text (VADER sentiment + lexicon)
-- Updates Panksepp 7-affect state (SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY)
-- Modulates responses based on emotional state
-- Supports personality archetypes
-
-**Key config options:**
-
-```json
-{
-  "nima-affect": {
-    "enabled": true,
-    "identity_name": "your_bot_name",
+    "identityName": "your_bot_name",
     "baseline": "guardian",
-    "skipSubagents": true
+    "affectEnabled": true,
+    "topK": 7,
+    "retrieveMethod": "hebbian_rrf",
+    "skipSubagents": true,
+    "skipHeartbeats": true,
+    "memoryTypes": ["episodic", "semantic", "profile", "case", "skill"]
   }
 }
 ```
@@ -293,7 +249,7 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 **Symptoms:** Database stays empty, no context injection
 
 **Check:**
-1. Is `nima-memory` enabled in `openclaw.json`?
+1. Is `nima-openclaw-plugin` enabled in `openclaw.json`?
 2. Did you run `openclaw gateway restart`?
 3. Check logs: `tail -f ~/.nima/logs/nima-*.log`
 4. Is the database writable?
@@ -306,12 +262,12 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 **Symptoms:** Agent doesn't reference past conversations
 
 **Check:**
-1. Is `nima-recall-live` enabled?
+1. Is `nima-openclaw-plugin` enabled?
 2. Are there memories in the database?
    ```bash
    sqlite3 ~/.nima/memory/graph.sqlite "SELECT COUNT(*) FROM memory_nodes"
    ```
-3. Is the hook firing? Check for `[NIMA RECALL]` in logs
+3. Is the plugin firing? Check for `[NIMA RECALL]` in logs
 
 ### "Database locked"
 
@@ -329,14 +285,14 @@ sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode"
 sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode=WAL"
 ```
 
-### "Hook not loading"
+### "Plugin not loading"
 
-**Symptoms:** No `[NIMA]` messages in logs, hooks don't fire
+**Symptoms:** No `[NIMA]` messages in logs, plugin doesn't fire
 
 **Check:**
-1. Hooks exist at `~/.openclaw/extensions/nima-*/`
-2. Each hook has `openclaw.plugin.json`
-3. `openclaw.json` has correct plugin entries
+1. Plugin exists at `~/.openclaw/extensions/nima-openclaw-plugin/`
+2. Plugin has `openclaw.plugin.json`
+3. `openclaw.json` has correct plugin entry
 4. Run `openclaw gateway restart`
 
 ---
@@ -346,6 +302,11 @@ sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode=WAL"
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `NIMA_DATA_DIR` | `~/.nima` | Data directory override |
+| `NIMA_CORE_PATH` | `~/.openclaw/workspace/nima-core` | Path to nima-core repo |
+| `NIMA_LLM_MODEL` | `ministral-3:14b-cloud` | Default model for all jobs |
+| `NIMA_LLM_BASE_URL` | `http://localhost:11434/v1` | Default LLM endpoint |
+| `NIMA_LLM_PROVIDER` | `openai` | Provider type (openai, anthropic, etc.) |
+| `OLLAMA_CLOUD_API_KEY` | — | API key for cloud Ollama |
 | `NIMA_EMBEDDER` | `local` | Embedding provider: `local`, `voyage`, `openai`, `ollama` |
 | `VOYAGE_API_KEY` | — | Required if `NIMA_EMBEDDER=voyage` |
 | `OPENAI_API_KEY` | — | Required if `NIMA_EMBEDDER=openai` |
@@ -452,13 +413,9 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 
 ### Adding All Cron Jobs
 
-Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Replace:
-- `YOUR_NIMA_REPO` → path to your nima-core clone (e.g. `~/.openclaw/workspace/nima-core`)
-- `YOUR_PYTHON` → path to your venv Python (e.g. `~/.nima/venv/bin/python3`)
-- `YOUR_TELEGRAM_ID` → your Telegram user ID for delivery notifications
+Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 
-> **Windows (Jac-style):** Use forward-slash paths for Python and set `PYTHONPATH` explicitly:
-> `C:/Users/YourUser/.openclaw/workspace/.venv/Scripts/python.exe`
+> **Model selection:** Jobs read `NIMA_LLM_MODEL` and `NIMA_LLM_BASE_URL` from environment. Set in `~/.nima/.env` or shell profile. Defaults to `ministral-3:14b-cloud` at `http://localhost:11434/v1`.
 
 ```json
 [
@@ -472,8 +429,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA dream consolidation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -c \"import sys; sys.path.insert(0,'YOUR_NIMA_REPO'); from nima_core.dream_consolidation import consolidate; r=consolidate(hours=24); print(f'Dreams: {r.get(\\\"memories_in\\\",0)} memories, {r.get(\\\"patterns\\\",0)} patterns, {r.get(\\\"insights\\\",0)} insights')\". Report the results.",
-      "model": "anthropic/claude-sonnet-4-6",
+      "message": "Run NIMA dream consolidation. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -c \"import sys; sys.path.insert(0,'$NIMA_CORE_PATH'); from nima_core.dream_consolidation import consolidate; r=consolidate(hours=24); print(f'Dreams: {r.get(\\\"memories_in\\\",0)} memories, {r.get(\\\"patterns\\\",0)} patterns, {r.get(\\\"insights\\\",0)} insights')\". Report the results.",
       "timeoutSeconds": 600
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -488,9 +444,8 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA memory pruning. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.memory_pruner prune --hours 24. Report the results.",
-      "model": "anthropic/claude-sonnet-4-6",
-      "timeoutSeconds": 300
+      "message": "Run NIMA memory pruning. Execute: NIMA_CAPTURE_CLI=$NIMA_CORE_PATH/scripts/capture.py NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.memory_pruner --min-age 1 --live. Report the results.",
+      "timeoutSeconds": 600
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
   },
@@ -504,8 +459,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA embedding backfill. Execute: VOYAGE_API_KEY=YOUR_VOYAGE_KEY NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON /path/to/embeddings.py backfill 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
-      "model": "anthropic/claude-sonnet-4-6",
+      "message": "Run NIMA embedding backfill. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 $NIMA_CORE_PATH/scripts/backfill_embeddings.py --batch-size 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -520,8 +474,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA delta scoring. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
-      "model": "anthropic/claude-sonnet-4-6",
+      "message": "Run NIMA delta scoring. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -536,8 +489,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognition mining. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.precognition mine. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"no_patterns\\\", output NOTHING and stop. Otherwise report how many patterns and precognitions were generated.",
-      "model": "anthropic/claude-sonnet-4-6",
+      "message": "Run NIMA precognition mining. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.precognition mine. If output contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report patterns generated.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -552,9 +504,8 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognitive actions preparation. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.cognition.precog_actions prepare. If the output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
-      "model": "anthropic/claude-sonnet-4-6",
-      "timeoutSeconds": 60
+      "message": "Run NIMA precognitive actions preparation. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.cognition.precog_actions prepare. If output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
+      "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
   },
@@ -568,8 +519,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_HOME=YOUR_NIMA_HOME YOUR_PYTHON -m nima_core.darwinism --seeds 50 --db YOUR_NIMA_HOME/memory/graph.sqlite. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
-      "model": "anthropic/claude-sonnet-4-6",
+      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.darwinism --seeds 50. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -584,18 +534,29 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array. Repl
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA lucid memory moments. Execute: PYTHONPATH=YOUR_NIMA_REPO YOUR_PYTHON -m nima_core.lucid_moments surface. If the output is empty or contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report any memories surfaced.",
-      "model": "anthropic/claude-sonnet-4-6",
-      "timeoutSeconds": 60
+      "message": "Run NIMA lucid memory moments. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.lucid_moments --status. If output is empty or contains 'no_signal', output NOTHING and stop.",
+      "timeoutSeconds": 180
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
   }
 ]
 ```
 
-After editing `jobs.json`, restart the gateway: `openclaw gateway restart`
+### Environment Variables for Cron Jobs
 
----
+Set these in `~/.nima/.env` or your shell profile:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NIMA_CORE_PATH` | `~/.openclaw/workspace/nima-core` | Path to nima-core repo |
+| `NIMA_LLM_MODEL` | `ministral-3:14b-cloud` | Model for all jobs |
+| `NIMA_LLM_BASE_URL` | `http://localhost:11434/v1` | LLM endpoint |
+| `NIMA_LLM_PROVIDER` | `openai` | Provider type |
+| `OLLAMA_CLOUD_API_KEY` | — | API key (if needed) |
+
+> **Note:** The `$VARIABLE` syntax in job messages will be resolved from the environment when the cron job runs. Ensure these are set in the cron execution context (e.g., via `~/.nima/.env` sourced by the shell, or set explicitly in openclaw.json env section).
+
+After editing `jobs.json`, restart the gateway: `openclaw gateway restart`
 
 ## Precognitive Actions (detail)
 

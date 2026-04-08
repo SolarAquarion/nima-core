@@ -244,25 +244,20 @@ echo ""
 # ── Hooks ────────────────────────────────────────────────────────────────────
 echo "🔌 Hooks ($EXTENSIONS_DIR)"
 
-for hook in nima-memory nima-recall-live nima-affect; do
-    HOOK_DIR="$EXTENSIONS_DIR/$hook"
-    if [ -d "$HOOK_DIR" ]; then
-        case $hook in
-            nima-memory)      REQUIRED="index.js openclaw.plugin.json" ;;
-            nima-recall-live) REQUIRED="index.js openclaw.plugin.json" ;;
-            nima-affect)      REQUIRED="index.js openclaw.plugin.json" ;;
-        esac
-        ALL_PRESENT=true
-        for f in $REQUIRED; do
-            [ -f "$HOOK_DIR/$f" ] || ALL_PRESENT=false
-        done
-        $ALL_PRESENT && echo "   ✅ $hook" || { echo "   ⚠️  $hook — some files missing"; echo "      FIX: cp -r openclaw_hooks/$hook $EXTENSIONS_DIR/"; WARNINGS=$((WARNINGS + 1)); }
-    else
-        echo "   ❌ $hook — not installed"
-        echo "      FIX: cp -r openclaw_hooks/$hook $EXTENSIONS_DIR/"
-        ISSUES=$((ISSUES + 1))
-    fi
-done
+# Check unified nima-openclaw-plugin
+PLUGIN_DIR="$EXTENSIONS_DIR/nima-openclaw-plugin"
+if [ -d "$PLUGIN_DIR" ]; then
+    REQUIRED="index.js openclaw.plugin.json"
+    ALL_PRESENT=true
+    for f in $REQUIRED; do
+        [ -f "$PLUGIN_DIR/$f" ] || ALL_PRESENT=false
+    done
+    $ALL_PRESENT && echo "   ✅ nima-openclaw-plugin" || { echo "   ⚠️  nima-openclaw-plugin — some files missing"; echo "      FIX: cp -r nima-openclaw-plugin $EXTENSIONS_DIR/"; WARNINGS=$((WARNINGS + 1)); }
+else
+    echo "   ❌ nima-openclaw-plugin — not installed"
+    echo "      FIX: cp -r nima-openclaw-plugin $EXTENSIONS_DIR/"
+    ISSUES=$((ISSUES + 1))
+fi
 echo ""
 
 # ── OpenClaw Config ──────────────────────────────────────────────────────────
@@ -274,7 +269,7 @@ import json
 with open('$CONFIG') as f:
     cfg = json.load(f)
 plugins = cfg.get('plugins', {}).get('entries', {})
-for h in ['nima-memory', 'nima-recall-live', 'nima-affect']:
+for h in ['nima-openclaw-plugin']:
     if h in plugins:
         enabled = plugins[h].get('enabled', True)
         print(f'   {\"✅\" if enabled else \"⚠️  disabled\"} {h} in config')
@@ -653,40 +648,40 @@ import json, os, sys, re
 from pathlib import Path
 
 repo_root = Path.cwd()
-hooks_dir = repo_root / 'openclaw_hooks'
+plugin_dir = repo_root / 'nima-openclaw-plugin'
 issues = 0
 
-if not hooks_dir.exists():
-    print("   ℹ️  openclaw_hooks not found — skipping")
+if not plugin_dir.exists():
+    print("   ℹ️  nima-openclaw-plugin not found — skipping")
 else:
-    for pkg_json in hooks_dir.glob('*/package.json'):
+    pkg_json = plugin_dir / 'package.json'
+    if not pkg_json.exists():
+        print("   ℹ️  nima-openclaw-plugin has no package.json — skipping")
+    else:
         try:
             pkg = json.loads(pkg_json.read_text())
         except Exception as e:
-            print(f"   ❌ {pkg_json.parent.name} — invalid package.json: {e}")
+            print(f"   ❌ nima-openclaw-plugin — invalid package.json: {e}")
             issues += 1
-            continue
+        else:
+            if pkg.get('type') == 'module':
+                for js_file in plugin_dir.glob('*.js'):
+                    try:
+                        content = js_file.read_text()
+                    except Exception as e:
+                        print(f"   ❌ nima-openclaw-plugin — cannot read {js_file.name}: {e}")
+                        issues += 1
+                        continue
 
-        if pkg.get('type') != 'module':
-            continue
+                    if re.search(r'\brequire\s*\(', content):
+                        print(f"   ❌ nima-openclaw-plugin — CommonJS require() found in ESM file: {js_file.name}")
+                        print("      FIX: use node: imports or dynamic import()")
+                        issues += 1
 
-        for js_file in pkg_json.parent.glob('*.js'):
-            try:
-                content = js_file.read_text()
-            except Exception as e:
-                print(f"   ❌ {pkg_json.parent.name} — cannot read {js_file.name}: {e}")
-                issues += 1
-                continue
-
-            if re.search(r'\brequire\s*\(', content):
-                print(f"   ❌ {pkg_json.parent.name} — CommonJS require() found in ESM file: {js_file.name}")
-                print("      FIX: use node: imports or dynamic import()")
-                issues += 1
-
-            if '__dirname' in content and 'const __dirname = dirname(__filename);' not in content:
-                print(f"   ❌ {pkg_json.parent.name} — __dirname used without ESM polyfill: {js_file.name}")
-                print("      FIX: define __filename/fileURLToPath(import.meta.url) and __dirname")
-                issues += 1
+                    if '__dirname' in content and 'const __dirname = dirname(__filename);' not in content:
+                        print(f"   ❌ nima-openclaw-plugin — __dirname used without ESM polyfill: {js_file.name}")
+                        print("      FIX: define __filename/fileURLToPath(import.meta.url) and __dirname")
+                        issues += 1
 
 if issues == 0:
     print("   ✅ No require() usage found in ESM hook files")

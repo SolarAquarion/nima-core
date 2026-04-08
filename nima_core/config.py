@@ -128,7 +128,7 @@ NIMA_LLM_API_KEY: str = os.environ.get(
 NIMA_LLM_BASE_URL: str = os.environ.get(
     "NIMA_LLM_BASE_URL", os.environ.get("NIMA_LLM_BASE", "")
 )
-NIMA_LLM_MODEL: str = os.environ.get("NIMA_LLM_MODEL", "qwen3.5:cloud")
+NIMA_LLM_MODEL: str = os.environ.get("NIMA_LLM_MODEL", "ministral-3:14b-cloud")
 NIMA_DISTILL_MODEL: str = os.environ.get("NIMA_DISTILL_MODEL", "claude-haiku-4-5")
 NIMA_BOT_NAME: str = os.environ.get("NIMA_BOT_NAME", "bot")
 

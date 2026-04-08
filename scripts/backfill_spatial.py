@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""
+NIMA Brain-Spatial Backfill Script
+====================================
+Backfills lobe, region, and cortex columns on existing memory_nodes.
+
+Phase A (deterministic, no LLM):
+  - lobe   from workspace_path
+  - cortex from memory_type
+
+Phase B (optional, LLM-based):
+  - region from text via MemCellExtractor (batched)
+
+Usage:
+    python3 scripts/backfill_spatial.py [--db PATH] [--dry-run] [--phase-b] [--batch-size N]
+
+Options:
+    --db PATH         Path to SQLite DB (default: $NIMA_DB_PATH or ~/.nima/memory/nima.db)
+    --dry-run         Show counts without modifying the DB
+    --phase-b         Also run LLM-based region extraction (slower, costs tokens)
+    --batch-size N    Nodes per LLM batch in phase B (default: 20)
+    --verbose         Print details per row
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sqlite3
+import sys
+import time
+
+# ── Resolve nima_core on path ─────────────────────────────────────────────────
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.abspath(os.path.join(_SCRIPTS_DIR, ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from nima_core.cognition.memory_kernel_extractor import classify_lobe, classify_cortex  # noqa: E402
+
+DEFAULT_DB = os.path.expanduser(
+    os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db")
+)
+
+
+def phase_a(conn: sqlite3.Connection, dry_run: bool, verbose: bool) -> dict:
+    """Deterministic backfill: lobe from workspace_path, cortex from memory_type."""
+    stats = {"lobe_updated": 0, "cortex_updated": 0, "skipped": 0}
+
+    rows = conn.execute(
+        "SELECT id, workspace_path, who, memory_type, lobe, cortex FROM memory_nodes"
+    ).fetchall()
+
+    for row_id, workspace_path, who, memory_type, existing_lobe, existing_cortex in rows:
+        updates = {}
+
+        if not existing_lobe:
+            lobe = classify_lobe(workspace_path, who)
+            if lobe != "general" or not workspace_path:
+                updates["lobe"] = lobe
+
+        if not existing_cortex and memory_type:
+            updates["cortex"] = classify_cortex(memory_type)
+
+        if not updates:
+            stats["skipped"] += 1
+            continue
+
+        if dry_run:
+            if verbose:
+                print(f"  [dry-run] id={row_id}: would set {updates}")
+            for k in updates:
+                stats[f"{k}_updated"] += 1
+            continue
+
+        set_clause = ", ".join(f"{k} = ?" for k in updates)  # sourcery skip: avoid-sql-string-concat
+        sql = "UPDATE memory_nodes SET " + set_clause + " WHERE id = ?"  # sourcery skip: avoid-sql-string-concat
+        conn.execute(sql, (*updates.values(), row_id))
+        for k in updates:
+            stats[f"{k}_updated"] += 1
+
+    if not dry_run:
+        conn.commit()
+
+    return stats
+
+
+def phase_b(conn: sqlite3.Connection, dry_run: bool, batch_size: int, verbose: bool) -> dict:
+    """LLM-based region extraction for memories with no region set."""
+    import asyncio
+    from nima_core.cognition.memory_kernel_extractor import MemCellExtractor
+
+    stats = {"region_updated": 0, "region_failed": 0}
+
+    rows = conn.execute(
+        "SELECT id, text FROM memory_nodes WHERE region IS NULL AND text IS NOT NULL AND text != '' "
+        "ORDER BY timestamp DESC"
+    ).fetchall()
+
+    if not rows:
+        print("  Phase B: no memories need region extraction.")
+        return stats
+
+    print(f"  Phase B: {len(rows)} memories need region extraction (batch_size={batch_size})")
+
+    extractor = MemCellExtractor()
+
+    for i in range(0, len(rows), batch_size):
+        batch = rows[i:i + batch_size]
+        texts = [text for _, text in batch]
+        ids = [row_id for row_id, _ in batch]
+
+        if dry_run:
+            print(f"  [dry-run] Would extract region for {len(batch)} memories (ids {ids[0]}..{ids[-1]})")
+            stats["region_updated"] += len(batch)
+            continue
+
+        try:
+            cells = asyncio.run(extractor.extract_batch(texts))
+            for row_id, cell in zip(ids, cells):
+                if hasattr(cell, "region") and cell.region and cell.region != "general":
+                    conn.execute(
+                        "UPDATE memory_nodes SET region = ? WHERE id = ?",
+                        (cell.region, row_id),
+                    )
+                    stats["region_updated"] += 1
+                    if verbose:
+                        print(f"    id={row_id}: region={cell.region}")
+                else:
+                    # Use topic as fallback region
+                    if hasattr(cell, "topic") and cell.topic:
+                        conn.execute(
+                            "UPDATE memory_nodes SET region = ? WHERE id = ?",
+                            (cell.topic, row_id),
+                        )
+                        stats["region_updated"] += 1
+                    else:
+                        stats["region_failed"] += 1
+            conn.commit()
+        except Exception as exc:
+            print(f"  [warn] Batch extraction failed: {exc}")
+            stats["region_failed"] += len(batch)
+
+        if i + batch_size < len(rows):
+            time.sleep(0.5)  # rate-limit LLM calls
+
+    return stats
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Backfill brain-spatial columns on memory_nodes")
+    parser.add_argument("--db", default=DEFAULT_DB, help="Path to NIMA SQLite DB")
+    parser.add_argument("--dry-run", action="store_true", help="Preview without modifying")
+    parser.add_argument("--phase-b", action="store_true", help="Also run LLM-based region extraction")
+    parser.add_argument("--batch-size", type=int, default=20, help="Batch size for phase B")
+    parser.add_argument("--verbose", action="store_true", help="Print details per row")
+    args = parser.parse_args()
+
+    if not os.path.exists(args.db):
+        print(f"Error: DB not found at {args.db}")
+        sys.exit(1)
+
+    conn = sqlite3.connect(args.db, timeout=10.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+
+    # Ensure columns exist
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_nodes)")}
+    for col, col_type in [("lobe", "TEXT"), ("region", "TEXT"), ("cortex", "TEXT")]:
+        if col not in existing_cols:
+            sql = "ALTER TABLE memory_nodes ADD COLUMN " + col + " " + col_type  # sourcery skip: avoid-sql-string-concat
+            conn.execute(sql)  # sourcery skip: avoid-sql-string-concat
+            print(f"  Added column: {col}")
+
+    total = conn.execute("SELECT COUNT(*) FROM memory_nodes").fetchone()[0]
+    need_lobe = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE lobe IS NULL").fetchone()[0]
+    need_cortex = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE cortex IS NULL AND memory_type IS NOT NULL").fetchone()[0]
+    need_region = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE region IS NULL").fetchone()[0]
+
+    print(f"NIMA Brain-Spatial Backfill")
+    print(f"  DB: {args.db}")
+    print(f"  Total memories: {total}")
+    print(f"  Need lobe:   {need_lobe}")
+    print(f"  Need cortex: {need_cortex}")
+    print(f"  Need region: {need_region}")
+    print()
+
+    # Phase A: deterministic
+    print("Phase A: Deterministic backfill (lobe + cortex)...")
+    t0 = time.monotonic()
+    a_stats = phase_a(conn, args.dry_run, args.verbose)
+    elapsed = time.monotonic() - t0
+    print(f"  Done in {elapsed:.1f}s: lobe={a_stats['lobe_updated']}, cortex={a_stats['cortex_updated']}, skipped={a_stats['skipped']}")
+    print()
+
+    # Phase B: LLM region extraction (optional)
+    if args.phase_b:
+        print("Phase B: LLM-based region extraction...")
+        t0 = time.monotonic()
+        b_stats = phase_b(conn, args.dry_run, args.batch_size, args.verbose)
+        elapsed = time.monotonic() - t0
+        print(f"  Done in {elapsed:.1f}s: updated={b_stats['region_updated']}, failed={b_stats['region_failed']}")
+    else:
+        print("Phase B: Skipped (use --phase-b to enable LLM region extraction)")
+
+    conn.close()
+    print("\nDone.")
+
+
+if __name__ == "__main__":
+    main()

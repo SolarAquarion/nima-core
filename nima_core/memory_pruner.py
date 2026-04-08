@@ -137,27 +137,44 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
             ).timestamp() * 1000
             suppressed = get_suppressed_ids()
             layer_placeholders = ",".join("?" * len(layers))
-            rows = sqlite_conn.execute(
-                """
-                SELECT id, text, timestamp, layer,
-                       COALESCE(fe_score, 0.5) AS importance,
-                       COALESCE(dismissal_count, 0) AS dismissal_count,
-                       COALESCE(themes, '') AS themes
-                FROM memory_nodes
-                WHERE COALESCE(is_ghost, 0) = 0
-                  AND timestamp < ?
-                  AND layer IN ({})
-                ORDER BY importance ASC
-                LIMIT 2000
-                """.format(layer_placeholders),
-                (cutoff_ms, *layers),
-            ).fetchall()
+            
+            # Build query - exclude suppressed IDs in SQL to avoid LIMIT issues
+            if suppressed:
+                id_placeholders = ",".join("?" * len(suppressed))
+                query = """
+                    SELECT id, text, timestamp, layer,
+                           COALESCE(fe_score, 0.5) AS importance,
+                           COALESCE(dismissal_count, 0) AS dismissal_count,
+                           COALESCE(themes, '') AS themes
+                    FROM memory_nodes
+                    WHERE COALESCE(is_ghost, 0) = 0
+                      AND timestamp < ?
+                      AND layer IN ({})
+                      AND id NOT IN ({})
+                    ORDER BY importance ASC
+                    LIMIT 2000
+                    """.format(layer_placeholders, id_placeholders)
+                params = (cutoff_ms, *layers, *suppressed)
+            else:
+                query = """
+                    SELECT id, text, timestamp, layer,
+                           COALESCE(fe_score, 0.5) AS importance,
+                           COALESCE(dismissal_count, 0) AS dismissal_count,
+                           COALESCE(themes, '') AS themes
+                    FROM memory_nodes
+                    WHERE COALESCE(is_ghost, 0) = 0
+                      AND timestamp < ?
+                      AND layer IN ({})
+                    ORDER BY importance ASC
+                    LIMIT 2000
+                    """.format(layer_placeholders)
+                params = (cutoff_ms, *layers)
+            
+            rows = sqlite_conn.execute(query, params).fetchall()
 
         candidates = []
         for row in rows:
             mid = int(row[0])
-            if mid in suppressed:
-                continue
             candidates.append(
                 {
                     "id": mid,

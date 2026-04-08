@@ -22,6 +22,8 @@ import json
 import struct
 import requests  # noqa: E402 — used in async NER extraction via asyncio.to_thread
 
+from nima_core.cognition.memory_kernel_extractor import classify_lobe
+
 import logging
 import os
 import sys
@@ -98,6 +100,10 @@ class RetrieveRequest(BaseModel):
     userId: Optional[str] = None
     tool_name: Optional[str] = None  # Phase 3: filter by tool name from tool_call_memories
     skipRerank: bool = Field(default=False)  # Phase 8: bypass reranking for latency-sensitive callers
+    # Brain-spatial pre-filters (all optional — omit for global search)
+    lobe: Optional[str] = None      # Project/person/workspace domain
+    region: Optional[str] = None    # Specific topic within lobe
+    cortex: Optional[str] = None    # Memory type class (facts/events/discoveries/preferences/advice)
 
 import json as _json
 
@@ -155,6 +161,7 @@ class MemorizeRequest(BaseModel):
     userId: Optional[str] = None
     sessionKey: Optional[str] = None
     conversationId: Optional[str] = None
+    workspacePath: Optional[str] = None  # Brain-spatial: used to derive lobe
     boundaryDetection: bool = False  # Phase 8: enable conversation boundary detection
     sessionEnded: bool = False        # Phase 8: force flush on session end
 
@@ -212,7 +219,20 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         retriever = RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
         # Over-retrieve 3x for reranker candidate pool
         retrieve_k = max(req.topK * 3, 30) if not req.skipRerank else req.topK
-        raw_tuples = retriever.retrieve(req.query, top_k=retrieve_k)
+
+        # Brain-spatial pre-filter: resolve candidate ID set before RRF signals fire
+        spatial_ids = None
+        if req.lobe or req.region or req.cortex:
+            from nima_core.storage.unified_db import get_memory_ids_by_spatial
+            spatial_conn = _create_nima_conn(timeout=3.0)
+            try:
+                spatial_ids = get_memory_ids_by_spatial(
+                    spatial_conn, lobe=req.lobe, region=req.region, cortex=req.cortex,
+                )
+            finally:
+                spatial_conn.close()
+
+        raw_tuples = retriever.retrieve(req.query, top_k=retrieve_k, spatial_ids=spatial_ids)
 
         # Resolve (memory_id, score) tuples → full memory dicts
         raw_results = _resolve_memory_dicts(raw_tuples, top_k=retrieve_k)
@@ -529,6 +549,10 @@ async def _store_turn(req: MemorizeRequest) -> bool:
     summary_input = input_text[:200]
     summary_output = output_text[:250]
 
+    # Brain-spatial: derive lobe from workspace path at ingest time (zero LLM cost)
+    workspace_path = req.workspacePath or ""
+    lobe = classify_lobe(workspace_path or None, input_who)
+
     try:
         conn = _create_nima_conn(timeout=5.0)
         try:
@@ -538,20 +562,20 @@ async def _store_turn(req: MemorizeRequest) -> bool:
             cur = conn.execute(
                 """INSERT INTO memory_nodes
                    (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score)
-                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6)""",
+                    conversation_id, turn_id, fe_score, workspace_path, lobe)
+                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?)""",
                 (timestamp, input_text, summary_input, input_who,
-                 session_key, conversation_id, turn_id),
+                 session_key, conversation_id, turn_id, workspace_path, lobe),
             )
             input_id = cur.lastrowid
 
             cur = conn.execute(
                 """INSERT INTO memory_nodes
                    (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score)
-                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6)""",
+                    conversation_id, turn_id, fe_score, workspace_path, lobe)
+                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?)""",
                 (timestamp, output_text, summary_output,
-                 session_key, conversation_id, turn_id),
+                 session_key, conversation_id, turn_id, workspace_path, lobe),
             )
             output_id = cur.lastrowid
 

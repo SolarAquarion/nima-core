@@ -65,13 +65,13 @@ git clone https://github.com/lilubot/nima-core.git && cd nima-core
 
 ## 🧠 What Makes NIMA Different
 
-Three hooks run invisibly on every message:
+The unified plugin runs three memory systems invisibly on every message:
 
-| Hook | Does |
-|------|------|
-| **nima-memory** | Captures conversation → filters noise → stores semantically |
-| **nima-recall-live** | Searches relevant memories → injects as context before LLM responds |
-| **nima-affect** | Reads emotional tone → updates your bot's real-time affect state |
+| System | Does |
+|--------|------|
+| **Memory Capture** | Captures conversation → filters noise → stores semantically |
+| **Live Recall** | Searches relevant memories → injects as context before LLM responds |
+| **Affect Tracking** | Reads emotional tone → updates your bot's real-time affect state |
 
 That third one? **Nobody else does that.**
 
@@ -191,11 +191,16 @@ Full hook config in `openclaw.json`:
 ```json
 {
   "plugins": {
-    "allow": ["nima-memory", "nima-recall-live", "nima-affect"],
+    "allow": ["nima-openclaw-plugin"],
     "entries": {
-      "nima-recall-live": { "max_results": 7, "token_budget": 3000 },
-      "nima-affect": { "identity_name": "my_bot", "baseline": "guardian" },
-      "nima-memory": { "skip_heartbeats": true, "skip_subagents": true }
+      "nima-openclaw-plugin": {
+        "enabled": true,
+        "identityName": "my_bot",
+        "baseline": "guardian",
+        "topK": 7,
+        "skipHeartbeats": true,
+        "skipSubagents": true
+      }
     }
   }
 }
