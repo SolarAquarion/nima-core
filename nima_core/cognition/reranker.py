@@ -85,8 +85,8 @@ class CrossEncoderReranker:
 
     DEEPINFRA_ENDPOINT = "https://api.deepinfra.com/v1/inference/Qwen/Qwen3-Reranker-4B"
     MODEL_NAME = "Qwen/Qwen3-Reranker-4B"
-    API_TIMEOUT_SECS = 15
-    MAX_TEXT_LENGTH = 512  # Characters per memory text sent to reranker
+    API_TIMEOUT_SECS = 3
+    MAX_TEXT_LENGTH = 2000  # Characters per memory text sent to reranker
 
     def __init__(
         self,

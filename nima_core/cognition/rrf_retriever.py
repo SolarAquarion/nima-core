@@ -46,6 +46,7 @@ from nima_core.cognition.graph_retriever import GraphRetriever
 from nima_core.cognition.keyword_retriever import KeywordRetriever
 from nima_core.storage.hebbian_updater import HebbianGraphUpdater
 from nima_core.storage.unified_db import (
+    _HAS_SQLITE_VEC,
     get_memories_by_response_pattern,
     get_unified_conn,
 )
@@ -142,7 +143,7 @@ class RRFRetriever:
     # ------------------------------------------------------------------
 
     def _retrieve_vector(self, query: str, top_k: int) -> List[int]:
-        """Return ranked memory IDs from SQLite semantic search via cosine similarity."""
+        """Return ranked memory IDs via vec0 virtual table (O(log n)) with numpy fallback."""
         try:
             query_vec = embed(query)
             query_arr = np.array(query_vec, dtype=np.float32)
@@ -150,6 +151,27 @@ class RRFRetriever:
             logger.debug("[rrf_retriever] Embedding failed: %s", exc)
             return []
 
+        # Fast path: use sqlite-vec vec0 virtual table index
+        # NOTE: vec0 returns distance (lower = more similar); numpy fallback uses
+        # cosine similarity (higher = more similar). Both paths return IDs in
+        # best-first order, which is all RRF needs (it only uses rank position).
+        if _HAS_SQLITE_VEC:
+            try:
+                conn = get_unified_conn(self._db_path)
+                try:
+                    emb_blob = struct.pack(f"{len(query_arr)}f", *query_arr)
+                    rows = conn.execute(
+                        "SELECT memory_id, distance FROM memories_vec "
+                        "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+                        (emb_blob, top_k),
+                    ).fetchall()
+                    return [row[0] for row in rows]
+                finally:
+                    conn.close()
+            except Exception as exc:
+                logger.debug("[rrf_retriever] vec0 query failed, falling back to numpy: %s", exc)
+
+        # Fallback: full table scan with numpy cosine similarity
         try:
             conn = get_unified_conn(self._db_path)
             try:

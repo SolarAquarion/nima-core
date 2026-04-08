@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
 import requests  # noqa: E402 — used in async NER extraction via asyncio.to_thread
 
 import logging
@@ -96,6 +97,7 @@ class RetrieveRequest(BaseModel):
     method: str = Field(default="hebbian_rrf")
     userId: Optional[str] = None
     tool_name: Optional[str] = None  # Phase 3: filter by tool name from tool_call_memories
+    skipRerank: bool = Field(default=False)  # Phase 8: bypass reranking for latency-sensitive callers
 
 import json as _json
 
@@ -208,10 +210,12 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         from nima_core.cognition.rrf_retriever import RRFRetriever
 
         retriever = RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
-        raw_tuples = retriever.retrieve(req.query, top_k=req.topK)
+        # Over-retrieve 3x for reranker candidate pool
+        retrieve_k = max(req.topK * 3, 30) if not req.skipRerank else req.topK
+        raw_tuples = retriever.retrieve(req.query, top_k=retrieve_k)
 
         # Resolve (memory_id, score) tuples → full memory dicts
-        raw_results = _resolve_memory_dicts(raw_tuples)
+        raw_results = _resolve_memory_dicts(raw_tuples, top_k=retrieve_k)
         logger.debug("retrieve: raw_tuples=%d resolved=%d", len(raw_tuples), len(raw_results))
 
         # Optional: filter by memory type (layer) if types specified
@@ -223,8 +227,9 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         if req.tool_name:
             raw_results = _filter_by_tool_name(raw_results, req.tool_name)
 
-        # Phase 7: cross-encoder reranking when method="rerank"
-        if req.method == "rerank" and len(raw_results) > 1:
+        # Phase 7+8: cross-encoder reranking (default on, skip if requested or latency exceeded)
+        elapsed_first_stage = (time.monotonic() - t0) * 1000
+        if not req.skipRerank and len(raw_results) > 1 and elapsed_first_stage < 500:
             raw_results = _rerank_results(req.query, raw_results, req.topK)
 
         memories = [_to_memory_result(r) for r in raw_results[: req.topK]]
@@ -374,7 +379,7 @@ def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
         who=str(r.get("who", "unknown")),
         layer=str(r.get("layer", "episodic")),
         summary=str(r.get("summary", ""))[:300],
-        text=str(r.get("text", ""))[:1000],
+        text=str(r.get("text", ""))[:4000],
         score=float(r.get("score", 0.0)),
         strength=float(r.get("strength", 1.0)),
         is_ghost=bool(r.get("is_ghost", False)),
@@ -504,11 +509,11 @@ async def _store_turn(req: MemorizeRequest) -> bool:
 
     if user_msgs:
         last_user = user_msgs[-1]
-        input_text = last_user.content[:3000]
+        input_text = last_user.content[:8000]
         input_who = last_user.who or req.userId or "user"
 
     if assistant_msgs:
-        output_text = assistant_msgs[-1].content[:3000]
+        output_text = assistant_msgs[-1].content[:8000]
 
     # Skip empty turns
     if not input_text and not output_text:
@@ -521,8 +526,8 @@ async def _store_turn(req: MemorizeRequest) -> bool:
     session_key = req.sessionKey or "nima-plugin"
     conversation_id = req.conversationId or ""
 
-    summary_input = input_text[:80]
-    summary_output = output_text[:100]
+    summary_input = input_text[:200]
+    summary_output = output_text[:250]
 
     try:
         conn = _create_nima_conn(timeout=5.0)
@@ -578,6 +583,13 @@ async def _store_turn(req: MemorizeRequest) -> bool:
 
             # Phase 5: async profile update — fire-and-forget
             _track_task(_update_profile(req.messages, req.userId, [input_id, output_id]))
+
+            # Phase 8: async embedding at ingest — fire-and-forget
+            # Ensures new memories are immediately visible to vector search
+            # (without waiting for SOMNI dream consolidation)
+            for _node_id, _node_text in [(input_id, input_text), (output_id, output_text)]:
+                if _node_text and _node_text.strip():
+                    _track_task(_embed_and_index_node(_node_id, _node_text))
 
             return True
         finally:
@@ -737,6 +749,41 @@ async def _update_profile(
             logger.debug("_update_profile: profile updated for user=%s", user_id)
     except Exception as exc:
         logger.debug("_update_profile: non-fatal error: %s", exc)
+
+
+async def _embed_and_index_node(node_id: int, text: str) -> None:
+    """
+    Phase 8: Generate embedding for a memory node and index it for vector search.
+    Called as fire-and-forget from _store_turn so new memories are immediately
+    visible to vector retrieval (without waiting for SOMNI dream consolidation).
+    Updates both memory_nodes.embedding and the memories_vec vec0 virtual table.
+    """
+    try:
+        from nima_core.embeddings import embed, EMBEDDING_DIM
+        from nima_core.storage.unified_db import get_unified_conn, insert_memory_vec
+
+        # Offload blocking Ollama HTTP call to a thread
+        vec = await asyncio.to_thread(embed, text)
+        if not vec or len(vec) != EMBEDDING_DIM or not any(v != 0.0 for v in vec):
+            return
+        emb_blob = struct.pack(f"{EMBEDDING_DIM}f", *vec)
+
+        def _db_update() -> None:
+            conn = get_unified_conn(str(NIMA_DB_PATH))
+            try:
+                conn.execute(
+                    "UPDATE memory_nodes SET embedding = ? WHERE id = ?",
+                    (emb_blob, node_id),
+                )
+                insert_memory_vec(conn, node_id, emb_blob)
+                conn.commit()
+            finally:
+                conn.close()
+
+        # Offload blocking DB operations to a thread
+        await asyncio.to_thread(_db_update)
+    except Exception as exc:
+        logger.debug("_embed_and_index_node: non-fatal for node %d: %s", node_id, exc)
 
 
 async def _extract_and_persist(memory_id: int, text: str) -> None:
