@@ -75,6 +75,31 @@ function shouldSkip(ctx, cfg) {
   return false;
 }
 
+// Helper: derive workspace path from sessionKey when ctx.workspaceDir is missing
+function deriveWorkspaceFromContext(ctx) {
+  // First try ctx.workspaceDir if available
+  if (ctx?.workspaceDir) return ctx.workspaceDir;
+  
+  // Fall back to deriving from sessionKey
+  // sessionKey format: agent:{agent}:telegram:direct:{id} or agent:main:cron:{name}
+  const sessionKey = ctx?.sessionKey || "";
+  if (sessionKey.startsWith("agent:")) {
+    const parts = sessionKey.split(":");
+    if (parts.length >= 2) {
+      const agentName = parts[1]; // e.g., "main", "celeste", "luna"
+      if (parts.length >= 3 && parts[2] === "cron" && parts.length >= 4) {
+        // For cron jobs: agent:main:cron:{cron-name} -> cron-{cron-name}
+        return `cron-${parts[3]}`;
+      }
+      // For regular agents: use agent name
+      return agentName;
+    }
+  }
+  
+  // Last resort: use conversationId or channelId
+  return ctx?.conversationId || ctx?.channelId || "general";
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // AFFECT SYSTEM (absorbed from nima-affect)
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -593,6 +618,7 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
       const nimaMessages = toNimaMessages(messages, ctx);
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || []);
       if (!nimaMessages.length) return;
+      const workspacePath = deriveWorkspaceFromContext(ctx);
       try {
         const result = await nimaApi.memorize({
           messages: nimaMessages,
@@ -600,7 +626,7 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
           userId: cfg.userId || ctx.userId || ctx.senderId,
           sessionKey: ctx.sessionKey,
           conversationId: ctx.conversationId || ctx.channelId,
-          workspacePath: ctx.workspaceDir,
+          workspacePath: workspacePath,
           boundaryDetection: cfg.boundaryDetection === true,
           sessionEnded: ctx.sessionEnded === true,
         });
@@ -728,6 +754,7 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
       const nimaMessages = toNimaMessages(messages, ctx);
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
       if (!nimaMessages.length) return;
+      const workspacePath = deriveWorkspaceFromContext(ctx);
       try {
         const result = await nimaApi.memorize({
           messages: nimaMessages,
@@ -735,7 +762,7 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
           userId: cfg.userId || ctx.userId || ctx.senderId,
           sessionKey: ctx.sessionKey,
           conversationId: ctx.conversationId || ctx.channelId,
-          workspacePath: ctx.workspaceDir,
+          workspacePath: workspacePath,
           boundaryDetection: cfg.boundaryDetection === true,
           sessionEnded: event.sessionEnded === true || event.type === "session_end",
         });
