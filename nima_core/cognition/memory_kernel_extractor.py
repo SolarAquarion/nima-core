@@ -193,6 +193,42 @@ def classify_cortex(memory_type: Optional[str]) -> str:
     return _CORTEX_MAP.get(memory_type or "", "events")
 
 
+def infer_memory_type(text: Optional[str]) -> str:
+    """Infer memory_type from text content using heuristics.
+    
+    Used for real-time classification when LLM extraction is not available.
+    Returns one of: episodic, procedural, profile, case, skill, semantic
+    """
+    if not text:
+        return "episodic"
+    
+    text_lower = text.lower()
+    
+    # Procedural: how-to, steps, instructions
+    if any(w in text_lower for w in ("how to", "steps:", "procedure:", "guide:", "tutorial:", "install ", "run ", "execute ", "command:")):
+        return "procedural"
+    
+    # Profile: person facts, preferences
+    if any(w in text_lower for w in ("david prefers", "melissa prefers", "he prefers", "she prefers", "always ", "never ", "likes to", "hates")):
+        return "profile"
+    
+    # Skill: agent capabilities, learned abilities  
+    if any(w in text_lower for w in ("i can", "i learned to", "now able to", "capability:", "skill:")):
+        return "skill"
+    
+    # Case: problem + solution pattern
+    if any(w in text_lower for w in ("fixed", "resolved", "solved", "worked", "didn't work", "error was", "crash caused by")):
+        if any(w in text_lower for w in ("because", "by ", "via ", "using", "changed", "updated")):
+            return "case"
+    
+    # Semantic: facts, definitions, knowledge
+    if any(w in text_lower for w in ("is a", "are a", "refers to", "defined as", "means ", "stands for")):
+        return "semantic"
+    
+    # Default: episodic (what happened)
+    return "episodic"
+
+
 # ---------------------------------------------------------------------------
 # MemCellExtractor
 # ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ Phase A (deterministic, no LLM):
   - cortex from memory_type
 
 Phase B (optional, LLM-based):
-  - region from text via MemCellExtractor (batched)
+  - region from text via LLM (uses unified NIMA_LLM_* config)
 
 Usage:
     python3 scripts/backfill_spatial.py [--db PATH] [--dry-run] [--phase-b] [--batch-size N]
@@ -18,7 +18,7 @@ Options:
     --db PATH         Path to SQLite DB (default: $NIMA_DB_PATH or ~/.nima/memory/nima.db)
     --dry-run         Show counts without modifying the DB
     --phase-b         Also run LLM-based region extraction (slower, costs tokens)
-    --batch-size N    Nodes per LLM batch in phase B (default: 20)
+    --batch-size N    Commit every N nodes in phase B (default: 20)
     --verbose         Print details per row
 """
 
@@ -48,19 +48,28 @@ def phase_a(conn: sqlite3.Connection, dry_run: bool, verbose: bool) -> dict:
     stats = {"lobe_updated": 0, "cortex_updated": 0, "skipped": 0}
 
     rows = conn.execute(
-        "SELECT id, workspace_path, who, memory_type, lobe, cortex FROM memory_nodes"
+        "SELECT id, workspace_path, who, memory_type, lobe, cortex FROM memory_nodes WHERE lobe IS NULL OR cortex IS NULL"
     ).fetchall()
 
     for row_id, workspace_path, who, memory_type, existing_lobe, existing_cortex in rows:
         updates = {}
 
-        if not existing_lobe:
+        if not workspace_path:
+            workspace_path = None
+        if not who:
+            who = None
+
+        # Derive lobe only if NULL
+        if existing_lobe is None:
             lobe = classify_lobe(workspace_path, who)
             if lobe != "general" or not workspace_path:
                 updates["lobe"] = lobe
 
-        if not existing_cortex and memory_type:
-            updates["cortex"] = classify_cortex(memory_type)
+        # Derive cortex only if NULL
+        if existing_cortex is None and memory_type:
+            cortex = classify_cortex(memory_type)
+            if cortex != "events" or memory_type != "episodic":
+                updates["cortex"] = cortex
 
         if not updates:
             stats["skipped"] += 1
@@ -85,11 +94,39 @@ def phase_a(conn: sqlite3.Connection, dry_run: bool, verbose: bool) -> dict:
     return stats
 
 
+def _extract_region(text: str) -> str:
+    """Extract semantic region from text using configured LLM."""
+    from nima_core.llm_client import llm_complete
+    
+    text_preview = text[:500].replace('"', "'") if text else ""
+    prompt = f"""Given this memory text, classify it into ONE of these regions:
+- coding (software development, programming, scripts, debugging)
+- family (personal relationships, home, children, wife Melissa, conversations)
+- health (medical, fitness, wellness, sleep, anxiety)
+- finance (money, trading, investments, budget, crypto)
+- work (business, projects, professional tasks)
+- learning (research, studying, new skills, reading)
+- admin (system maintenance, configuration, setup)
+- general (if none of the above fit)
+
+Text: {text_preview}
+
+Region (single word from the list above):"""
+
+    result = llm_complete(prompt, max_tokens=20, timeout=120)
+    if result:
+        # Strip markdown and clean
+        clean = result.strip().lower().replace('*', '').replace('_', '')
+        region = clean.split()[0] if clean else "general"
+        # Normalize
+        valid_regions = {"coding", "family", "health", "finance", "work", "learning", "admin", "general"}
+        if region in valid_regions:
+            return region
+    return "general"
+
+
 def phase_b(conn: sqlite3.Connection, dry_run: bool, batch_size: int, verbose: bool) -> dict:
     """LLM-based region extraction for memories with no region set."""
-    import asyncio
-    from nima_core.cognition.memory_kernel_extractor import MemCellExtractor
-
     stats = {"region_updated": 0, "region_failed": 0}
 
     rows = conn.execute(
@@ -101,49 +138,36 @@ def phase_b(conn: sqlite3.Connection, dry_run: bool, batch_size: int, verbose: b
         print("  Phase B: no memories need region extraction.")
         return stats
 
-    print(f"  Phase B: {len(rows)} memories need region extraction (batch_size={batch_size})")
+    print(f"  Phase B: {len(rows)} memories need region extraction")
+    print(f"  Using LLM: {os.environ.get('NIMA_LLM_MODEL', 'default')} at {os.environ.get('NIMA_LLM_BASE_URL', 'default')}")
 
-    extractor = MemCellExtractor()
-
-    for i in range(0, len(rows), batch_size):
-        batch = rows[i:i + batch_size]
-        texts = [text for _, text in batch]
-        ids = [row_id for row_id, _ in batch]
-
+    for i, (row_id, text) in enumerate(rows):
         if dry_run:
-            print(f"  [dry-run] Would extract region for {len(batch)} memories (ids {ids[0]}..{ids[-1]})")
-            stats["region_updated"] += len(batch)
+            print(f"  [dry-run] Would extract region for memory {row_id}")
+            stats["region_updated"] += 1
             continue
 
         try:
-            cells = asyncio.run(extractor.extract_batch(texts))
-            for row_id, cell in zip(ids, cells):
-                if hasattr(cell, "region") and cell.region and cell.region != "general":
-                    conn.execute(
-                        "UPDATE memory_nodes SET region = ? WHERE id = ?",
-                        (cell.region, row_id),
-                    )
-                    stats["region_updated"] += 1
-                    if verbose:
-                        print(f"    id={row_id}: region={cell.region}")
-                else:
-                    # Use topic as fallback region
-                    if hasattr(cell, "topic") and cell.topic:
-                        conn.execute(
-                            "UPDATE memory_nodes SET region = ? WHERE id = ?",
-                            (cell.topic, row_id),
-                        )
-                        stats["region_updated"] += 1
-                    else:
-                        stats["region_failed"] += 1
-            conn.commit()
+            region = _extract_region(text)
+            conn.execute(
+                "UPDATE memory_nodes SET region = ? WHERE id = ?",
+                (region, row_id),
+            )
+            stats["region_updated"] += 1
+            if verbose:
+                preview = text[:50].replace('\n', ' ') if text else ''
+                print(f"    id={row_id}: region={region} | {preview}...")
         except Exception as exc:
-            print(f"  [warn] Batch extraction failed: {exc}")
-            stats["region_failed"] += len(batch)
-
-        if i + batch_size < len(rows):
-            time.sleep(0.5)  # rate-limit LLM calls
-
+            if verbose:
+                print(f"    id={row_id}: failed ({exc})")
+            stats["region_failed"] += 1
+        
+        # Commit every batch_size
+        if (i + 1) % batch_size == 0:
+            conn.commit()
+            print(f"  ... processed {i + 1}/{len(rows)}")
+    
+    conn.commit()
     return stats
 
 
@@ -186,24 +210,24 @@ def main() -> None:
 
     # Phase A: deterministic
     print("Phase A: Deterministic backfill (lobe + cortex)...")
-    t0 = time.monotonic()
-    a_stats = phase_a(conn, args.dry_run, args.verbose)
-    elapsed = time.monotonic() - t0
-    print(f"  Done in {elapsed:.1f}s: lobe={a_stats['lobe_updated']}, cortex={a_stats['cortex_updated']}, skipped={a_stats['skipped']}")
+    start = time.time()
+    stats_a = phase_a(conn, args.dry_run, args.verbose)
+    elapsed = time.time() - start
+    print(f"  Done in {elapsed:.1f}s: lobe={stats_a['lobe_updated']}, cortex={stats_a['cortex_updated']}, skipped={stats_a['skipped']}")
     print()
 
-    # Phase B: LLM region extraction (optional)
+    # Phase B: LLM-based (optional)
     if args.phase_b:
         print("Phase B: LLM-based region extraction...")
-        t0 = time.monotonic()
-        b_stats = phase_b(conn, args.dry_run, args.batch_size, args.verbose)
-        elapsed = time.monotonic() - t0
-        print(f"  Done in {elapsed:.1f}s: updated={b_stats['region_updated']}, failed={b_stats['region_failed']}")
+        start = time.time()
+        stats_b = phase_b(conn, args.dry_run, args.batch_size, args.verbose)
+        elapsed = time.time() - start
+        print(f"  Done in {elapsed:.1f}s: updated={stats_b['region_updated']}, failed={stats_b['region_failed']}")
     else:
         print("Phase B: Skipped (use --phase-b to enable LLM region extraction)")
 
-    conn.close()
-    print("\nDone.")
+    print()
+    print("Done.")
 
 
 if __name__ == "__main__":

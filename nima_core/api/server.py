@@ -22,7 +22,7 @@ import json
 import struct
 import requests  # noqa: E402 — used in async NER extraction via asyncio.to_thread
 
-from nima_core.cognition.memory_kernel_extractor import classify_lobe
+from nima_core.cognition.memory_kernel_extractor import classify_lobe, infer_memory_type, classify_cortex
 
 import logging
 import os
@@ -552,6 +552,12 @@ async def _store_turn(req: MemorizeRequest) -> bool:
     # Brain-spatial: derive lobe from workspace path at ingest time (zero LLM cost)
     workspace_path = req.workspacePath or ""
     lobe = classify_lobe(workspace_path or None, input_who)
+    
+    # Infer memory_type from content heuristics (zero LLM cost)
+    input_memory_type = infer_memory_type(input_text)
+    input_cortex = classify_cortex(input_memory_type)
+    output_memory_type = infer_memory_type(output_text)
+    output_cortex = classify_cortex(output_memory_type)
 
     try:
         conn = _create_nima_conn(timeout=5.0)
@@ -562,20 +568,20 @@ async def _store_turn(req: MemorizeRequest) -> bool:
             cur = conn.execute(
                 """INSERT INTO memory_nodes
                    (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score, workspace_path, lobe)
-                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?)""",
+                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex)
+                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?)""",
                 (timestamp, input_text, summary_input, input_who,
-                 session_key, conversation_id, turn_id, workspace_path, lobe),
+                 session_key, conversation_id, turn_id, workspace_path, lobe, input_memory_type, input_cortex),
             )
             input_id = cur.lastrowid
 
             cur = conn.execute(
                 """INSERT INTO memory_nodes
                    (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score, workspace_path, lobe)
-                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?)""",
+                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex)
+                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?)""",
                 (timestamp, output_text, summary_output,
-                 session_key, conversation_id, turn_id, workspace_path, lobe),
+                 session_key, conversation_id, turn_id, workspace_path, lobe, output_memory_type, output_cortex),
             )
             output_id = cur.lastrowid
 
