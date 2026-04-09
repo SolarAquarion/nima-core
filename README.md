@@ -110,7 +110,7 @@ from nima_core import DynamicAffectSystem
 affect = DynamicAffectSystem(identity_name="my_bot", baseline="guardian")
 ```
 
-[Full archetypes guide →](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md)
+[Full archetypes guide →](./docs/ARCHETYPES_GUIDE.md)
 
 ---
 
@@ -184,6 +184,13 @@ export NIMA_EMBEDDER=voyage && export VOYAGE_API_KEY=your-voyage-api-key
 
 # OpenAI (if you're already using it)
 export NIMA_EMBEDDER=openai && export OPENAI_API_KEY=your-openai-api-key
+
+# Unified LLM config (used by llm_client + cognition/NER/pruner/spatial paths)
+export NIMA_LLM_PROVIDER=openai
+export NIMA_LLM_API_KEY=your-llm-api-key
+export NIMA_LLM_MODEL=gpt-4o-mini
+export NIMA_LLM_BASE_URL=https://api.openai.com/v1
+# Legacy alias still supported: NIMA_LLM_BASE (falls back when NIMA_LLM_BASE_URL is unset)
 ```
 
 Full hook config in `openclaw.json`:
@@ -225,7 +232,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for migration details.
 |-------|-------------|
 | [SETUP_GUIDE.md](./SETUP_GUIDE.md) | Step-by-step installation |
 | [QUICK_REFERENCE.md](./QUICK_REFERENCE.md) | Command cheat sheet |
-| [docs/AFFECTIVE_CORE_PROFILES_GUIDE.md](./docs/AFFECTIVE_CORE_PROFILES_GUIDE.md) | Full personality archetypes guide |
+| [docs/ARCHETYPES_GUIDE.md](./docs/ARCHETYPES_GUIDE.md) | Full personality archetypes guide |
 | [INSTALL.md](./INSTALL.md) | Database setup and schema reference |
 | [docs/EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) | All embedding options |
 | [CHANGELOG.md](./CHANGELOG.md) | What's new |

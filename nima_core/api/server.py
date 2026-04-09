@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import struct
-import requests  # noqa: E402 — used in async NER extraction via asyncio.to_thread
 
 from nima_core.cognition.memory_kernel_extractor import classify_lobe, infer_memory_type, classify_cortex
 
@@ -867,7 +866,7 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
         log_id = cur.lastrowid
         conn.commit()
 
-        # Call OmniCoder on ddorta with structured JSON output
+        # Use unified LLM client (NIMA_LLM_* env) for structured JSON output
         ontology_types = [t.get("name") for t in NIMA_ONTOLOGY.get("entity_types", [])]
         entity_types_str = ", ".join(ontology_types)
 
@@ -882,29 +881,38 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
             "Text: " + text.strip()
         )
 
-        from nima_core.config import NIMA_OLLAMA_BASE_URL, NIMA_LLM_MODEL
-
-        ollama_url = f"{NIMA_OLLAMA_BASE_URL}/api/chat"
-        payload = {
-            "model": NIMA_LLM_MODEL,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "stream": False,
-            "format": "json",
-            "options": {"num_think": 0, "temperature": 0.1},
-        }
+        from nima_core.config import NIMA_LLM_MODEL
+        from nima_core.llm_client import llm_complete
 
         # Run blocking HTTP call off the event loop
-        resp = await asyncio.to_thread(
-            lambda: requests.post(ollama_url, json=payload, timeout=25)
+        content_str = await asyncio.to_thread(
+            lambda: llm_complete(
+                prompt=user_prompt,
+                model=NIMA_LLM_MODEL,
+                max_tokens=800,
+                timeout=25,
+                system=system_prompt,
+            )
         )
-        resp.raise_for_status()
-        raw = resp.json()
-        content_str = raw.get("message", {}).get("content", "{}")
+        if not content_str:
+            raise RuntimeError("LLM returned empty content for NER extraction")
 
-        result = json.loads(content_str)
+        payload = content_str.strip()
+        if payload.startswith("```"):
+            lines = payload.splitlines()
+            lines = lines[1:] if lines else lines
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            payload = "\n".join(lines).strip()
+            if payload.lower().startswith("json"):
+                payload = payload[4:].lstrip()
+
+        start = payload.find("{")
+        end = payload.rfind("}")
+        if start != -1 and end != -1 and end >= start:
+            payload = payload[start : end + 1]
+
+        result = json.loads(payload)
         entities = result.get("entities", [])
         relations = result.get("relations", [])
 

@@ -92,8 +92,16 @@ def _anthropic_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
     }
 
 
-def get_llm_config(model_override: Optional[str] = None, provider_override: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    resolved = resolve_llm_config(provider=provider_override, model=model_override)
+def get_llm_config(
+    model_override: Optional[str] = None,
+    provider_override: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    resolved = resolve_llm_config(
+        provider=provider_override,
+        model=model_override,
+        api_key=api_key,
+    )
     if not resolved.api_key:
         return None
     if resolved.provider == "anthropic":
@@ -166,8 +174,20 @@ def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, 
     return out.strip() if isinstance(out, str) else out
 
 
-def llm_complete(prompt: str, model: Optional[str] = None, max_tokens: int = 2048, timeout: int = 30, system: Optional[str] = None, provider_override: Optional[str] = None) -> Optional[str]:
-    config = get_llm_config(model_override=model, provider_override=provider_override)
+def llm_complete(
+    prompt: str,
+    model: Optional[str] = None,
+    max_tokens: int = 2048,
+    timeout: int = 30,
+    system: Optional[str] = None,
+    provider_override: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Optional[str]:
+    config = get_llm_config(
+        model_override=model,
+        provider_override=provider_override,
+        api_key=api_key,
+    )
     if not config:
         logger.warning("No LLM provider configured (set NIMA_LLM_PROVIDER, NIMA_LLM_API_KEY, NIMA_LLM_MODEL, and optionally NIMA_LLM_BASE_URL)")
         return None

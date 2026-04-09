@@ -43,14 +43,14 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+from nima_core.llm_client import llm_complete, get_llm_config
 
 # ---------------------------------------------------------------------------
 # MemCell dataclass
@@ -469,32 +469,19 @@ class MemCellExtractor:
     # ------------------------------------------------------------------
 
     def _llm_extract_sync(self, text: str) -> MemCell:
-        """Call Anthropic API synchronously and parse response."""
-        import urllib.request
+        """Call unified LLM client synchronously and parse response."""
 
         prompt = _EXTRACTION_PROMPT_TEMPLATE.format(text=text)
-        payload = json.dumps({
-            "model": self._model,
-            "max_tokens": 400,
-            "system": _SYSTEM_PROMPT,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode()
-
-        req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
-            data=payload,
-            headers={
-                "x-api-key": self._api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            method="POST",
+        raw_text = llm_complete(
+            prompt,
+            model=self._model,
+            max_tokens=500,
+            timeout=self.LLM_TIMEOUT_SECS,
+            system=_SYSTEM_PROMPT,
+            api_key=self._api_key,
         )
-
-        with urllib.request.urlopen(req, timeout=self.LLM_TIMEOUT_SECS) as resp:
-            data = json.loads(resp.read().decode())
-
-        raw_text = data["content"][0]["text"].strip()
+        if not raw_text:
+            raise RuntimeError("LLM returned empty extraction response")
         return self._parse_llm_response(raw_text, text)
 
     def _parse_llm_response(self, raw: str, source_text: str) -> MemCell:
@@ -623,23 +610,9 @@ class MemCellExtractor:
 
     @staticmethod
     def _resolve_api_key() -> Optional[str]:
-        """Resolve Anthropic API key: config → doppler → None."""
-        from nima_core.config import ANTHROPIC_API_KEY
-        key = ANTHROPIC_API_KEY.strip()
-        if key:
-            return key
-        try:
-            result = subprocess.run(
-                ["doppler", "secrets", "get", "ANTHROPIC_API_KEY", "--plain"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0:
-                return result.stdout.strip()
-        except Exception:
-            pass
-        return None
+        """Resolve Anthropic API key via unified LLM config."""
+        cfg = get_llm_config()
+        return (cfg or {}).get("key")
 
 
 # Backwards-compatible aliases used by tests and older modules

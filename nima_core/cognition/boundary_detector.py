@@ -49,15 +49,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sqlite3
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from nima_core.config import get_db_path, ANTHROPIC_API_KEY
+from nima_core.config import get_db_path
+from nima_core.llm_client import llm_complete, get_llm_config
 
 logger = logging.getLogger(__name__)
 
@@ -371,8 +370,6 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
         new_message: Dict[str, Any],
     ) -> bool:
         """Call LLM to detect if a topic shift has occurred."""
-        import urllib.request
-
         # Build context summary (last 5 messages)
         context_msgs = buffer[-5:]
         context = "\n".join(
@@ -384,30 +381,21 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
         prompt = self._TOPIC_SHIFT_PROMPT.format(
             context=context, new_message=new_content
         )
-        payload = json.dumps(
-            {
-                "model": self._model,
-                "max_tokens": 60,
-                "system": self._TOPIC_SHIFT_SYSTEM,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-        ).encode()
-
-        req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
-            data=payload,
-            headers={
-                "x-api-key": self._api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            method="POST",
+        raw = llm_complete(
+            prompt,
+            model=self._model,
+            max_tokens=120,
+            timeout=8,
+            system=self._TOPIC_SHIFT_SYSTEM,
+            api_key=self._api_key,
         )
-
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode())
-
-        raw = data["content"][0]["text"].strip()
+        if not raw:
+            return False
+        if raw.startswith("```"):
+            lines = raw.split("\n")
+            raw = "\n".join(lines[1:-1] if lines and lines[-1].strip() == "```" else lines[1:]).strip()
+            if raw.lower().startswith("json"):
+                raw = raw[4:].lstrip()
         # Parse response
         result = json.loads(raw)
         shift = bool(result.get("shift", False))
@@ -432,21 +420,8 @@ Answer JSON only: {{"shift": true/false, "reason": "<brief>"}}"""
 
     @staticmethod
     def _resolve_api_key() -> Optional[str]:
-        key = ANTHROPIC_API_KEY.strip()
-        if key:
-            return key
-        try:
-            result = subprocess.run(
-                ["doppler", "secrets", "get", "ANTHROPIC_API_KEY", "--plain"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0:
-                return result.stdout.strip()
-        except Exception:
-            pass
-        return None
+        cfg = get_llm_config()
+        return (cfg or {}).get("key")
 
 
 # ---------------------------------------------------------------------------

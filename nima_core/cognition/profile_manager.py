@@ -39,15 +39,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import sqlite3
-import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from nima_core.config import get_db_path, ANTHROPIC_API_KEY
+from nima_core.config import get_db_path
+from nima_core.llm_client import llm_complete, get_llm_config
 
 logger = logging.getLogger(__name__)
 
@@ -368,33 +367,19 @@ class ProfileManager:
             logger.warning("[profile_mgr] _ensure_db failed: %s", exc)
 
     def _llm_extract_sync(self, conversation: str) -> Dict[str, Any]:
-        """Call Anthropic API to extract profile content."""
-        import urllib.request
+        """Call unified LLM client to extract profile content."""
 
         prompt = _PROFILE_EXTRACT_PROMPT.format(conversation=conversation[:3000])
-        payload = json.dumps(
-            {
-                "model": self._model,
-                "max_tokens": 600,
-                "system": _PROFILE_SYSTEM,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-        ).encode()
-
-        req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
-            data=payload,
-            headers={
-                "x-api-key": self._api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            method="POST",
+        raw = llm_complete(
+            prompt,
+            model=self._model,
+            max_tokens=800,
+            timeout=20,
+            system=_PROFILE_SYSTEM,
+            api_key=self._api_key,
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode())
-
-        raw = data["content"][0]["text"].strip()
+        if not raw:
+            raise RuntimeError("LLM returned empty profile extraction response")
         # Strip markdown fences
         if raw.startswith("```"):
             lines = raw.split("\n")
@@ -492,21 +477,8 @@ class ProfileManager:
 
     @staticmethod
     def _resolve_api_key() -> Optional[str]:
-        key = ANTHROPIC_API_KEY.strip()
-        if key:
-            return key
-        try:
-            result = subprocess.run(
-                ["doppler", "secrets", "get", "ANTHROPIC_API_KEY", "--plain"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0:
-                return result.stdout.strip()
-        except Exception:
-            pass
-        return None
+        cfg = get_llm_config()
+        return (cfg or {}).get("key")
 
 
 # ---------------------------------------------------------------------------

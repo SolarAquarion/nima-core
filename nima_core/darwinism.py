@@ -33,16 +33,14 @@ logger = logging.getLogger("nima.darwinism")
 # ---------------------------------------------------------------------------
 from nima_core.config import (  # noqa: E402
     NIMA_HOME,
-    NIMA_LLM_API_KEY,
     NIMA_LLM_MODEL,
-    NIMA_OLLAMA_BASE_URL,
-    OPENAI_API_KEY,
     DARWIN_THRESHOLD,
     DARWIN_MAX_CLUSTER,
     DARWIN_MIN_TEXT,
     NIMA_DB_PATH,
     OPENCLAW_CONFIG,
 )
+from nima_core.llm_config import resolve_llm_config
 from nima_core.storage.unified_db import (
     fetch_candidate_memories,
     get_unified_conn,
@@ -57,7 +55,6 @@ OPENCLAW_CFG = str(OPENCLAW_CONFIG)
 SIMILARITY_THRESHOLD = DARWIN_THRESHOLD
 MAX_CLUSTER_SIZE = DARWIN_MAX_CLUSTER
 MIN_TEXT_LENGTH = DARWIN_MIN_TEXT
-LLM_ENDPOINT = f"{NIMA_OLLAMA_BASE_URL}/v1/chat/completions"
 LLM_MODEL = NIMA_LLM_MODEL
 
 # ---------------------------------------------------------------------------
@@ -101,9 +98,8 @@ def _cosine_similarity(a: bytes, b: bytes) -> float:
 
 def get_llm_api_key() -> Optional[str]:
     """Get API key for LLM verification."""
-    key = NIMA_LLM_API_KEY or OPENAI_API_KEY
-    if not key and "ollama" in LLM_ENDPOINT.lower():
-        key = os.environ.get("OLLAMA_API_KEY")
+    resolved = resolve_llm_config(model=NIMA_LLM_MODEL)
+    key = (resolved.api_key or "").strip()
     if key:
         return key
     try:
