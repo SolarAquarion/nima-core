@@ -153,10 +153,6 @@ NIMA_LOG_LEVEL: str = os.environ.get("NIMA_LOG_LEVEL", "INFO").upper()
 DARWIN_THRESHOLD: float = _get_env_float("DARWIN_THRESHOLD", 0.85)
 DARWIN_MAX_CLUSTER: int = _get_env_int("DARWIN_MAX_CLUSTER", 5)
 DARWIN_MIN_TEXT: int = _get_env_int("DARWIN_MIN_TEXT", 20)
-DARWIN_LLM_ENDPOINT: str = os.environ.get(
-    "DARWIN_LLM_ENDPOINT", "https://ollama.com/v1/chat/completions"
-)
-DARWIN_LLM_MODEL: str = os.environ.get("DARWIN_LLM_MODEL", "gemini-3-flash-preview")
 
 # ── Dream subsystem ───────────────────────────────────────────────────────────
 NIMA_MAX_INSIGHTS: int = _get_env_int("NIMA_MAX_INSIGHTS", 500)
@@ -216,3 +212,6 @@ SOMNI_W_RECALL: float = _get_env_float("SOMNI_W_RECALL", 0.20)
 SOMNI_W_HEBBIAN: float = _get_env_float("SOMNI_W_HEBBIAN", 0.20)
 SOMNI_W_VOLATILITY: float = _get_env_float("SOMNI_W_VOLATILITY", 0.15)
 SOMNI_W_DRIFT: float = _get_env_float("SOMNI_W_DRIFT", 0.15)
+
+# ── Ollama endpoint ──────────────────────────────────────────────────
+NIMA_OLLAMA_BASE_URL: str = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434")

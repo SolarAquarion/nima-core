@@ -19,9 +19,6 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
 from nima_core.config import NER_ENABLED, NIMA_MEMORY_GRAPH_PATH
-from nima_core.cognition.ner_extractor import NERExtractor
-from nima_core.cognition.ontology import NIMA_ONTOLOGY
-from nima_core.llm_adapter import NIMALLMAdapter
 
 try:
     from nima_core.storage.migration_manager import run_all_migrations
@@ -119,7 +116,13 @@ class NEREnrichmentWorker:
         self._queue.put((memory_id, text))
 
     def _run(self) -> None:
-        extractor = self.graph.ner_extractor or NERExtractor(llm_client=NIMALLMAdapter())
+        from nima_core.cognition.ontology import NIMA_ONTOLOGY
+
+        extractor = self.graph.ner_extractor
+        if extractor is None:
+            from nima_core.cognition.ner_extractor import NERExtractor
+            from nima_core.llm_adapter import NIMALLMAdapter
+            extractor = NERExtractor(llm_client=NIMALLMAdapter())
         while not self._stop.is_set():
             try:
                 memory_id, text = self._queue.get(timeout=0.25)
@@ -153,7 +156,18 @@ class MemoryGraph:
         self._run_migrations()
         self._ner_enrichment_worker: Optional[NEREnrichmentWorker] = None
         if NER_ENABLED:
-            self._ner_enrichment_worker = NEREnrichmentWorker(self, enabled=True)
+            # Validate lazy imports eagerly so failures surface at construction
+            # time rather than silently in the daemon thread.
+            _ner_deps_ok = True
+            try:
+                from nima_core.cognition.ner_extractor import NERExtractor as _NER  # noqa: F401
+                from nima_core.cognition.ontology import NIMA_ONTOLOGY as _ONT  # noqa: F401
+                from nima_core.llm_adapter import NIMALLMAdapter as _LLM  # noqa: F401
+            except ImportError:
+                logger.warning("NER dependencies unavailable — disabling NER enrichment")
+                _ner_deps_ok = False
+            if _ner_deps_ok:
+                self._ner_enrichment_worker = NEREnrichmentWorker(self, enabled=True)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -574,8 +588,12 @@ class MemoryGraph:
                                 source=source,
                                 timestamp=timestamp,
                             )
-                        except TypeError:
-                            raw_result = self.ner_extractor.extract(content, NIMA_ONTOLOGY)
+                        except TypeError as _te:
+                            from nima_core.cognition.ontology import NIMA_ONTOLOGY
+                            try:
+                                raw_result = self.ner_extractor.extract(content, NIMA_ONTOLOGY)
+                            except Exception as exc:
+                                raise exc from _te
                         ner_payload = self._coerce_ner_result(raw_result)
 
                         llm_entity_ids: Dict[str, int] = {}

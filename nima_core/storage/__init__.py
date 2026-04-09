@@ -56,7 +56,12 @@ Typical import::
 
 from .hebbian_updater import HebbianGraphUpdater
 from .protocol_store  import ProtocolStore, seed_protocols
-from .memory_graph import MemoryGraph
+try:
+    from .memory_graph import MemoryGraph
+    HAS_MEMORY_GRAPH = True
+except ImportError:
+    MemoryGraph = None  # type: ignore
+    HAS_MEMORY_GRAPH = False
 from .memory_manager import MemoryManager, MemoryLimits
 
 # Optional: requires torch

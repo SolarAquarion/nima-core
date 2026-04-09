@@ -882,12 +882,11 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
             "Text: " + text.strip()
         )
 
-        ollama_url = os.environ.get("NIMA_OMNICODER_URL", "http://100.83.10.119:11434/api/chat")
+        from nima_core.config import NIMA_OLLAMA_BASE_URL, NIMA_LLM_MODEL
+
+        ollama_url = f"{NIMA_OLLAMA_BASE_URL}/api/chat"
         payload = {
-            "model": os.environ.get(
-                "NIMA_OMNICODER_MODEL",
-                "zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest",
-            ),
+            "model": NIMA_LLM_MODEL,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},

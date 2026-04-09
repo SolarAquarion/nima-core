@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+import time
 from pathlib import Path
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
@@ -236,7 +237,10 @@ def _create_schema(conn: Any) -> None:
             uncertainty REAL,               -- SOMNI: uncertainty score (0.0-1.0)
             consolidation_epoch INTEGER DEFAULT 0,  -- SOMNI: consolidation pass count
             last_consolidated INTEGER,       -- SOMNI: epoch ms of last consolidation
-            neighbor_mean_sim REAL           -- SOMNI: mean similarity to neighbors
+            neighbor_mean_sim REAL,          -- SOMNI: mean similarity to neighbors
+            lobe TEXT,                       -- Brain-spatial: top-level domain
+            region TEXT,                     -- Brain-spatial: specific topic within lobe
+            cortex TEXT                      -- Brain-spatial: memory type class
         );
 
         -- Semantic edges between memories
@@ -1240,3 +1244,90 @@ def get_memories_by_response_pattern(
         reverse=True,
     )
     return [memory_id for memory_id, _ in ranked[:limit]]
+
+
+# ---------------------------------------------------------------------------
+# Darwinism support — memory deduplication queries
+# ---------------------------------------------------------------------------
+
+
+def fetch_candidate_memories(
+    conn: Any,
+    min_text_length: int,
+    limit: int = 500,
+) -> List[Dict[str, Any]]:
+    """Fetch memory candidates with embeddings for darwinian deduplication.
+
+    Returns dicts with keys: id, embedding, text, strength, uncertainty.
+    """
+    prev_factory = conn.row_factory
+    conn.row_factory = _stdlib_sqlite3.Row
+    rows = conn.execute(
+        """
+        SELECT id, embedding, text, strength,
+               COALESCE(uncertainty, 0.5) as uncertainty
+        FROM memory_nodes
+        WHERE is_ghost = 0
+          AND strength > 0.1
+          AND embedding IS NOT NULL
+          AND LENGTH(COALESCE(text, '')) >= ?
+        ORDER BY RANDOM()
+        LIMIT ?
+        """,
+        (min_text_length, limit),
+    ).fetchall()
+    conn.row_factory = prev_factory
+    return [
+        {
+            "id": int(row["id"]),
+            "embedding": row["embedding"],
+            "text": str(row["text"] or ""),
+            "strength": float(row["strength"] or 1.0),
+            "uncertainty": float(row["uncertainty"]),
+        }
+        for row in rows
+    ]
+
+
+def ghost_memories(
+    conn: Any,
+    loser_ids: List[int],
+    survivor_id: int,
+) -> None:
+    """Mark memories as ghosted (merged into survivor)."""
+    if not loser_ids:
+        return
+    placeholders = ",".join("?" * len(loser_ids))
+    ghost_text = f"[Ghosted: Merged into {survivor_id}]"
+    conn.execute(
+        f"""
+        UPDATE memory_nodes
+        SET is_ghost = 1,
+            text = ?,
+            strength = 0.0
+        WHERE id IN ({placeholders})
+        """,  # noqa: S608
+        [ghost_text] + loser_ids,
+    )
+    # Remove ghosted entries from vector index so they don't appear in searches
+    conn.execute(
+        f"DELETE FROM memories_vec WHERE memory_id IN ({placeholders})",  # noqa: S608
+        loser_ids,
+    )
+
+
+def boost_survivor(
+    conn: Any,
+    memory_id: int,
+    new_strength: float,
+) -> None:
+    """Update survivor memory's strength and last_accessed timestamp."""
+    now_ms = int(time.time() * 1000)
+    conn.execute(
+        """
+        UPDATE memory_nodes
+        SET strength = ?, last_accessed = ?
+        WHERE id = ?
+        """,
+        (new_strength, now_ms, memory_id),
+    )

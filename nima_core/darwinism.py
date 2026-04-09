@@ -23,8 +23,6 @@ import json
 import logging
 import os
 import random
-import sqlite3
-import time
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
@@ -36,14 +34,20 @@ logger = logging.getLogger("nima.darwinism")
 from nima_core.config import (  # noqa: E402
     NIMA_HOME,
     NIMA_LLM_API_KEY,
+    NIMA_LLM_MODEL,
+    NIMA_OLLAMA_BASE_URL,
     OPENAI_API_KEY,
     DARWIN_THRESHOLD,
     DARWIN_MAX_CLUSTER,
     DARWIN_MIN_TEXT,
-    DARWIN_LLM_ENDPOINT,
-    DARWIN_LLM_MODEL,
     NIMA_DB_PATH,
     OPENCLAW_CONFIG,
+)
+from nima_core.storage.unified_db import (
+    fetch_candidate_memories,
+    get_unified_conn,
+    ghost_memories,
+    boost_survivor,
 )
 
 NIMA_HOME_STR = str(NIMA_HOME)
@@ -53,8 +57,8 @@ OPENCLAW_CFG = str(OPENCLAW_CONFIG)
 SIMILARITY_THRESHOLD = DARWIN_THRESHOLD
 MAX_CLUSTER_SIZE = DARWIN_MAX_CLUSTER
 MIN_TEXT_LENGTH = DARWIN_MIN_TEXT
-LLM_ENDPOINT = DARWIN_LLM_ENDPOINT
-LLM_MODEL = DARWIN_LLM_MODEL
+LLM_ENDPOINT = f"{NIMA_OLLAMA_BASE_URL}/v1/chat/completions"
+LLM_MODEL = NIMA_LLM_MODEL
 
 # ---------------------------------------------------------------------------
 # Optional numpy for cosine similarity
@@ -97,11 +101,9 @@ def _cosine_similarity(a: bytes, b: bytes) -> float:
 
 def get_llm_api_key() -> Optional[str]:
     """Get API key for LLM verification."""
-    key = os.environ.get("DARWIN_LLM_API_KEY")
+    key = NIMA_LLM_API_KEY or OPENAI_API_KEY
     if not key and "ollama" in LLM_ENDPOINT.lower():
         key = os.environ.get("OLLAMA_API_KEY")
-    if not key and "openai.com" in LLM_ENDPOINT:
-        key = NIMA_LLM_API_KEY or OPENAI_API_KEY
     if key:
         return key
     try:
@@ -198,13 +200,9 @@ class DarwinianEngine:
             "skipped": 0,
         }
 
-    def _open(self) -> sqlite3.Connection:
-        """Open a read-write connection to the memory database."""
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+    def _get_conn(self):
+        """Get a database connection via unified_db."""
+        return get_unified_conn(self.db_path)
 
     def find_clusters(self, limit: int = 10) -> List[List[Dict]]:
         """
@@ -218,21 +216,10 @@ class DarwinianEngine:
             logger.error("Database not found: %s", self.db_path)
             return []
 
-        conn = self._open()
+
+        conn = self._get_conn()
         try:
-            rows = conn.execute(
-                """
-                SELECT id, embedding, text, strength, COALESCE(uncertainty, 0.5) as uncertainty
-                FROM memory_nodes
-                WHERE is_ghost = 0
-                  AND strength > 0.1
-                  AND embedding IS NOT NULL
-                  AND LENGTH(COALESCE(text, '')) >= ?
-                ORDER BY RANDOM()
-                LIMIT 500
-                """,
-                (MIN_TEXT_LENGTH,),
-            ).fetchall()
+            candidates = fetch_candidate_memories(conn, MIN_TEXT_LENGTH, limit=500)
         except Exception as e:
             logger.error("Cluster scan query failed: %s", e)
             conn.close()
@@ -240,20 +227,8 @@ class DarwinianEngine:
         finally:
             conn.close()
 
-        if not rows:
+        if not candidates:
             return []
-
-        # Build list of candidates
-        candidates = [
-            {
-                "id": int(r["id"]),
-                "embedding": r["embedding"],
-                "text": str(r["text"] or ""),
-                "strength": float(r["strength"] or 1.0),
-                "uncertainty": float(r["uncertainty"] if r["uncertainty"] is not None else 0.5),
-            }
-            for r in rows
-        ]
 
         clusters: List[List[Dict]] = []
         assigned: Set[int] = set(self._processed_ids)
@@ -351,30 +326,13 @@ class DarwinianEngine:
             # Absorb 20% of each loser's strength
             absorbed = sum(loser.get("strength", 1.0) * 0.2 for loser in losers)
             new_strength = min(1.0, survivor.get("strength", 1.0) + absorbed)
-            now_ms = int(time.time() * 1000)
             loser_ids = [loser["id"] for loser in losers]
 
-            conn = self._open()
+
+            conn = self._get_conn()
             try:
-                placeholders = ",".join("?" * len(loser_ids))
-                conn.execute(
-                    f"""
-                    UPDATE memory_nodes
-                    SET is_ghost = 1,
-                        text = '[Ghosted: Merged into {survivor["id"]}]',
-                        strength = 0.0
-                    WHERE id IN ({placeholders})
-                    """,  # noqa: S608
-                    loser_ids,
-                )
-                conn.execute(
-                    """
-                    UPDATE memory_nodes
-                    SET strength = ?, last_accessed = ?
-                    WHERE id = ?
-                    """,
-                    (new_strength, now_ms, survivor["id"]),
-                )
+                ghost_memories(conn, loser_ids, survivor["id"])
+                boost_survivor(conn, survivor["id"], new_strength)
                 conn.commit()
                 ghosted += len(losers)
                 self.stats["ghosted"] += len(losers)
