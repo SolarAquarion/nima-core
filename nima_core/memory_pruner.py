@@ -16,6 +16,7 @@ Environment Variables:
 """
 
 import os
+import sys
 import json
 import sqlite3
 import subprocess
@@ -324,9 +325,12 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
     # Method 2: generic capture via NIMA_CAPTURE_CLI env var
     capture_env = NIMA_CAPTURE_CLI
     if capture_env and Path(capture_env).exists():
-        capture_methods.append(
-            ("env", [capture_env, memory_text, "--importance", "0.75"])
+        env_cmd = (
+            [sys.executable, capture_env, memory_text, "--importance", "0.75"]
+            if capture_env.endswith(".py")
+            else [capture_env, memory_text, "--importance", "0.75"]
         )
+        capture_methods.append(("env", env_cmd))
 
     # Try each method
     for method_name, cmd in capture_methods:

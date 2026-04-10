@@ -6,10 +6,7 @@ Single source of truth for all environment variables.
 Replaces scattered os.environ.get() calls across the codebase.
 All modules should import from here instead of reading env vars directly.
 
-Deprecated aliases (still read for backward compat, emit no warnings):
-  NIMA_DB        -> use NIMA_DB_PATH
-  NIMA_SQLITE_DB -> use NIMA_DB_PATH
-  LILU_WORKSPACE -> use OPENCLAW_WORKSPACE
+Canonical env vars only (legacy aliases removed).
 """
 
 import logging
@@ -45,6 +42,27 @@ def _load_nima_dotenv() -> None:
 _load_nima_dotenv()
 
 
+def _warn_legacy_env_vars_once() -> None:
+    """Warn once when removed legacy env vars are present without canonical replacements."""
+    legacy_to_canonical = {
+        "NIMA_DB": "NIMA_DB_PATH",
+        "NIMA_SQLITE_DB": "NIMA_DB_PATH",
+        "LILU_WORKSPACE": "OPENCLAW_WORKSPACE",
+        "NIMA_LLM_BASE": "NIMA_LLM_BASE_URL",
+        "NIMA_LLM_KEY": "NIMA_LLM_API_KEY",
+    }
+    for legacy, canonical in legacy_to_canonical.items():
+        if os.environ.get(legacy) and not os.environ.get(canonical):
+            logger.warning(
+                "Legacy env var %s is ignored; set %s instead.",
+                legacy,
+                canonical,
+            )
+
+
+_warn_legacy_env_vars_once()
+
+
 # ── Safe env-var helpers ──────────────────────────────────────────────────────
 
 
@@ -74,19 +92,10 @@ def get_db_path() -> str:
 
 NIMA_HOME: Path = Path(os.path.expanduser(os.environ.get("NIMA_HOME", "~/.nima")))
 
-# Canonical DB path (consolidates NIMA_DB, NIMA_SQLITE_DB, NIMA_DB_PATH)
+# Canonical DB path
 NIMA_DB_PATH: Path = Path(
     os.path.expanduser(
-        os.environ.get(
-            "NIMA_DB_PATH",
-            os.environ.get(
-                "NIMA_DB",
-                os.environ.get(
-                    "NIMA_SQLITE_DB",
-                    str(NIMA_HOME / "memory" / "nima.db"),
-                ),
-            ),
-        )
+        os.environ.get("NIMA_DB_PATH", str(NIMA_HOME / "memory" / "nima.db"))
     )
 )
 
@@ -103,17 +112,9 @@ NIMA_DREAMS_DIR: Path = Path(
 )
 
 # ── OpenClaw paths ────────────────────────────────────────────────────────────
-# Canonical workspace path (consolidates OPENCLAW_WORKSPACE and LILU_WORKSPACE)
+# Canonical workspace path
 OPENCLAW_WORKSPACE: Path = Path(
-    os.path.expanduser(
-        os.environ.get(
-            "OPENCLAW_WORKSPACE",
-            os.environ.get(
-                "LILU_WORKSPACE",
-                "~/.openclaw/workspace",
-            ),
-        )
-    )
+    os.path.expanduser(os.environ.get("OPENCLAW_WORKSPACE", "~/.openclaw/workspace"))
 )
 
 OPENCLAW_CONFIG: Path = Path(
@@ -122,19 +123,11 @@ OPENCLAW_CONFIG: Path = Path(
 
 # ── LLM config ────────────────────────────────────────────────────────────────
 NIMA_LLM_PROVIDER: str = os.environ.get("NIMA_LLM_PROVIDER", "")
-NIMA_LLM_API_KEY: str = os.environ.get(
-    "NIMA_LLM_API_KEY", os.environ.get("NIMA_LLM_KEY", "")
-)
-NIMA_LLM_BASE_URL: str = os.environ.get(
-    "NIMA_LLM_BASE_URL", os.environ.get("NIMA_LLM_BASE", "")
-)
+NIMA_LLM_API_KEY: str = os.environ.get("NIMA_LLM_API_KEY", "")
+NIMA_LLM_BASE_URL: str = os.environ.get("NIMA_LLM_BASE_URL", "")
 NIMA_LLM_MODEL: str = os.environ.get("NIMA_LLM_MODEL", "ministral-3:14b-cloud")
 NIMA_DISTILL_MODEL: str = os.environ.get("NIMA_DISTILL_MODEL", "claude-haiku-4-5")
 NIMA_BOT_NAME: str = os.environ.get("NIMA_BOT_NAME", "bot")
-
-# Backward-compatible aliases for legacy imports
-NIMA_LLM_BASE: str = NIMA_LLM_BASE_URL
-NIMA_LLM_KEY: str = NIMA_LLM_API_KEY
 
 # ── API keys ──────────────────────────────────────────────────────────────────
 OPENAI_API_KEY: str = os.environ.get("OPENAI_API_KEY", "")
@@ -162,7 +155,10 @@ NIMA_DREAM_HOURS: int = _get_env_int("NIMA_DREAM_HOURS", 24)
 NIMA_DREAM_MAX_MEMORIES: int = _get_env_int("NIMA_DREAM_MAX_MEMORIES", 500)
 
 # ── Memory pruner ─────────────────────────────────────────────────────────────
-NIMA_CAPTURE_CLI: str = os.environ.get("NIMA_CAPTURE_CLI", "")
+_DEFAULT_CAPTURE_CLI = (Path(__file__).resolve().parents[1] / "scripts" / "capture.py")
+NIMA_CAPTURE_CLI: str = os.environ.get(
+    "NIMA_CAPTURE_CLI", str(_DEFAULT_CAPTURE_CLI) if _DEFAULT_CAPTURE_CLI.exists() else ""
+)
 NIMA_TRACKED_FILES: str = os.environ.get(
     "NIMA_TRACKED_FILES", "MEMORY.md,LILU_STATUS.md"
 )

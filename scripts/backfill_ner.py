@@ -36,14 +36,13 @@ _REPO_ROOT = os.path.abspath(os.path.join(_SCRIPTS_DIR, ".."))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from nima_core.config import _load_nima_dotenv  # noqa: E402
 from nima_core.cognition.ner_extractor import NERExtractor  # noqa: E402
 from nima_core.cognition.ontology import NIMA_ONTOLOGY  # noqa: E402
 
+_load_nima_dotenv()
 DEFAULT_DB = os.path.expanduser(
-    os.environ.get(
-        "NIMA_DB_PATH",
-        os.environ.get("NIMA_SQLITE_DB", "~/.nima/memory/nima.db"),
-    )
+    os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db")
 )
 
 # Fallback to graph.sqlite if nima.db doesn't have data

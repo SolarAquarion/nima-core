@@ -190,7 +190,6 @@ export NIMA_LLM_PROVIDER=openai
 export NIMA_LLM_API_KEY=your-llm-api-key
 export NIMA_LLM_MODEL=gpt-4o-mini
 export NIMA_LLM_BASE_URL=https://api.openai.com/v1
-# Legacy alias still supported: NIMA_LLM_BASE (falls back when NIMA_LLM_BASE_URL is unset)
 ```
 
 Full hook config in `openclaw.json`:

@@ -5,10 +5,8 @@ from typing import Optional
 
 from nima_core.config import (
     NIMA_LLM_BASE_URL,
-    NIMA_LLM_BASE,
     NIMA_LLM_PROVIDER,
     NIMA_LLM_API_KEY,
-    NIMA_LLM_KEY,
     NIMA_LLM_MODEL,
     NIMA_DISTILL_MODEL,
     OPENAI_API_KEY,
@@ -61,7 +59,7 @@ def resolve_llm_config(
     model: Optional[str] = None,
     base_url: Optional[str] = None,
 ) -> LLMConfig:
-    env_base = _clean(NIMA_LLM_BASE_URL) or _clean(NIMA_LLM_BASE)
+    env_base = _clean(NIMA_LLM_BASE_URL)
     resolved_base_url = _clean(base_url) or env_base
 
     resolved_provider = _clean(provider) or _clean(NIMA_LLM_PROVIDER)
@@ -71,7 +69,7 @@ def resolve_llm_config(
     if resolved_provider in {"openai-compatible", "generic"}:
         resolved_provider = "openai"
 
-    resolved_api_key = _clean(api_key) or _clean(NIMA_LLM_API_KEY) or _clean(NIMA_LLM_KEY)
+    resolved_api_key = _clean(api_key) or _clean(NIMA_LLM_API_KEY)
     if not resolved_api_key:
         if resolved_provider == "openai":
             resolved_api_key = _clean(OPENAI_API_KEY)

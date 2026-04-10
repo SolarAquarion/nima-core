@@ -5,7 +5,7 @@ Usage:
     PYTHONPATH=/path/to/nima-core python3 scripts/backfill_ner_llm.py [--db PATH] [--batch-size N]
 
 Environment:
-    NIMA_DB - path to the NIMA SQLite database (defaults to ~/.nima/memory/nima.db)
+    NIMA_DB_PATH - path to the NIMA SQLite database (defaults to ~/.nima/memory/nima.db)
 """
 import json
 import logging
@@ -78,7 +78,7 @@ def _entity_col_types(db: sqlite3.Connection) -> Dict[str, str]:
 
 # CLI / env config
 DEFAULT_DB = os.path.expanduser("~/.nima/memory/nima.db")
-DB = os.environ.get("NIMA_DB", DEFAULT_DB)
+DB = os.environ.get("NIMA_DB_PATH", DEFAULT_DB)
 
 # Skip words — hoisted out of the hot loop
 SKIP_WORDS: set = frozenset({
