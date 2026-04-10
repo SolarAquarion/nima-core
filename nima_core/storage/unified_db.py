@@ -1259,10 +1259,10 @@ def fetch_candidate_memories(
     """Fetch memory candidates with embeddings for darwinian deduplication.
 
     Returns dicts with keys: id, embedding, text, strength, uncertainty.
+    Uses column indices to avoid row_factory incompatibility between
+    sqlite3.Connection and sqlean.dbapi2.Connection.
     """
-    prev_factory = conn.row_factory
-    conn.row_factory = _stdlib_sqlite3.Row
-    rows = conn.execute(
+    cursor = conn.execute(
         """
         SELECT id, embedding, text, strength,
                COALESCE(uncertainty, 0.5) as uncertainty
@@ -1275,15 +1275,15 @@ def fetch_candidate_memories(
         LIMIT ?
         """,
         (min_text_length, limit),
-    ).fetchall()
-    conn.row_factory = prev_factory
+    )
+    rows = cursor.fetchall()
     return [
         {
-            "id": int(row["id"]),
-            "embedding": row["embedding"],
-            "text": str(row["text"] or ""),
-            "strength": float(row["strength"] or 1.0),
-            "uncertainty": float(row["uncertainty"]),
+            "id": int(row[0]),
+            "embedding": row[1],
+            "text": str(row[2] or ""),
+            "strength": float(row[3] or 1.0),
+            "uncertainty": float(row[4]),
         }
         for row in rows
     ]
