@@ -35,6 +35,17 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+
+def _dict_row_factory(cursor, row):
+    """Driver-agnostic row factory with stable dict output."""
+    desc = getattr(cursor, "description", None)
+    if not desc:
+        raise ValueError("Row factory missing cursor.description")
+    cols = [col[0] for col in desc]
+    if len(cols) != len(row):
+        raise ValueError(f"Row/column length mismatch: cols={len(cols)} row={len(row)}")
+    return {cols[i]: row[i] for i in range(len(cols))}
+
 # ── Constants ─────────────────────────────────────────────────────────────────
 MAX_MEMORIES = NIMA_DREAM_MAX_MEMORIES
 MIN_IMPORTANCE = 0.2
@@ -43,9 +54,9 @@ MIN_IMPORTANCE = 0.2
 # ── Database Connection ────────────────────────────────────────────────────────
 
 def open_connection(db_path: Path) -> sqlite3.Connection:
-    """Open a database connection with Row factory."""
+    """Open a database connection with driver-agnostic dict rows."""
     conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
+    conn.row_factory = _dict_row_factory
     return conn
 
 
@@ -194,8 +205,10 @@ def _detect_timestamp_format(conn: sqlite3.Connection, table: str) -> str:
     try:
         cursor = conn.execute(f"SELECT timestamp FROM {table} WHERE timestamp IS NOT NULL LIMIT 1")
         row = cursor.fetchone()
-        if row and row[0]:
-            sample = row[0]
+        if row:
+            sample = row.get("timestamp") if isinstance(row, dict) else row[0]
+            if sample is None:
+                return "iso"
             # If it's a large integer (> 1 trillion), it's likely milliseconds
             try:
                 if int(sample) > 1_000_000_000_000:

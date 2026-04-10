@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
@@ -157,8 +159,7 @@ def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, 
     # Handle Anthropic content arrays (may contain thinking blocks)
     if isinstance(out, list):
         out = _find_text_block(out)
-    # Disabled reasoning-model fallback: was grabbing internal "thinking" text instead of actual content
-    # If content is empty, return empty string — do NOT fall back to reasoning field
+    # Disabled reasoning-model fallback: do NOT use provider "reasoning" fields as content.
     return out.strip() if isinstance(out, str) else out
 
 
@@ -179,42 +180,84 @@ def llm_complete(
     if not config:
         logger.warning("No LLM provider configured (set NIMA_LLM_PROVIDER, NIMA_LLM_API_KEY, NIMA_LLM_MODEL, and optionally NIMA_LLM_BASE_URL)")
         return None
-    try:
-        messages = []
+
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    if config["provider"] == "anthropic":
+        payload = {"model": config["model"], "max_tokens": max_tokens, "messages": [m for m in messages if m["role"] != "system"]}
         if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-        if config["provider"] == "anthropic":
-            payload = {"model": config["model"], "max_tokens": max_tokens, "messages": [m for m in messages if m["role"] != "system"]}
-            if system:
-                payload["system"] = system
-        else:
-            payload = {"model": config["model"], "max_tokens": max_tokens, "messages": messages}
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(config["endpoint"], data=data, headers=config["headers"])
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            result = json.loads(resp.read())
-            value = result
-            for key in config["response_path"]:
+            payload["system"] = system
+    else:
+        payload = {"model": config["model"], "max_tokens": max_tokens, "messages": messages}
+
+    endpoint = config.get("endpoint", "")
+    parsed = urlparse(endpoint)
+    if parsed.scheme not in ("http", "https"):
+        logger.warning("Invalid URL scheme in endpoint: %s", endpoint)
+        return None
+
+    data = json.dumps(payload).encode("utf-8")
+    retries = 3
+    backoff = 0.75
+
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(config["endpoint"], data=data, headers=config["headers"])
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                result = json.loads(resp.read())
+                value = result
+                for key in config["response_path"]:
+                    if isinstance(value, list):
+                        if isinstance(key, int):
+                            value = value[key]
+                            continue
+                        value = value[0]
+                    value = value[key]
                 if isinstance(value, list):
-                    if isinstance(key, int):
-                        value = value[key]
-                        continue
-                    value = value[0]
-                value = value[key]
-            # Handle Anthropic content arrays (may contain thinking blocks)
-            if isinstance(value, list):
-                value = _find_text_block(value)
-            text = value.strip() if isinstance(value, str) else str(value)
-            # Strip  thinking blocks from MiniMax responses
-            text = _strip_thinking(text)
-            return text if text and len(text) > 5 else None
-    except urllib.error.HTTPError as e:
-        logger.warning("LLM HTTP %d from %s (%s) — %s", e.code, config["provider"], config["endpoint"], e.read().decode()[:200] if hasattr(e, "read") else str(e))
-        return None
-    except Exception as e:
-        logger.warning("LLM error from %s: %s", config["provider"], e)
-        return None
+                    value = _find_text_block(value)
+                if not isinstance(value, str):
+                    return None
+                text = _strip_thinking(value.strip())
+                return text if text else None
+        except urllib.error.HTTPError as e:
+            if hasattr(e, "read"):
+                raw = e.read()
+                if isinstance(raw, bytes):
+                    body = raw.decode("utf-8", errors="replace")[:200]
+                else:
+                    body = str(raw)[:200]
+            else:
+                body = repr(e)
+            retryable = e.code in {408, 429, 500, 502, 503, 504}
+            if retryable and attempt < retries:
+                logger.warning(
+                    "LLM HTTP %d from %s (%s) [attempt %d/%d] — retrying",
+                    e.code,
+                    config["provider"],
+                    config["endpoint"],
+                    attempt,
+                    retries,
+                )
+                time.sleep(backoff * attempt)
+                continue
+            logger.warning("LLM HTTP %d from %s (%s) — %s", e.code, config["provider"], config["endpoint"], body)
+            return None
+        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as e:
+            if attempt < retries:
+                logger.warning("LLM error from %s [attempt %d/%d]: %s — retrying", config["provider"], attempt, retries, e)
+                time.sleep(backoff * attempt)
+                continue
+            logger.warning("LLM error from %s: %s", config["provider"], e)
+            return None
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as e:
+            logger.warning("LLM response parse error from %s: %s", config["provider"], e)
+            return None
+        except Exception as e:
+            logger.warning("LLM non-retryable error from %s: %s", config["provider"], e)
+            return None
+    return None
 
 
 def llm_complete_with_fallback(prompt: str, model: Optional[str] = None, max_tokens: int = 200, timeout: int = 30, system: Optional[str] = None) -> Optional[str]:

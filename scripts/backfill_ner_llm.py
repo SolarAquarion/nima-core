@@ -26,6 +26,55 @@ from nima_core.config import _load_nima_dotenv
 from nima_core.llm_client import llm_complete
 
 logger = logging.getLogger(__name__)
+_ENTITY_COLS_CACHE: Dict[int, set] = {}
+_ENTITY_COLTYPE_CACHE: Dict[int, Dict[str, str]] = {}
+
+
+def _json_changed_fields(old_attrs, new_attrs):
+    """SQLite trigger helper expected by current NIMA schema."""
+    try:
+        old = json.loads(old_attrs) if old_attrs else {}
+        new = json.loads(new_attrs) if new_attrs else {}
+    except (json.JSONDecodeError, TypeError):
+        return "[]"
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return "[]"
+    changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+    return json.dumps(changed)
+
+
+def _connect_db(path: str) -> sqlite3.Connection:
+    """Create SQLite connection with required custom functions registered."""
+    conn = sqlite3.connect(path)
+    conn.create_function("json_changed_fields", 2, _json_changed_fields)
+    return conn
+
+
+def _entity_columns(db: sqlite3.Connection) -> set:
+    """Return cached set of columns in entities table for schema-flex writes."""
+    key = id(db)
+    if key in _ENTITY_COLS_CACHE:
+        return _ENTITY_COLS_CACHE[key]
+    cols = {
+        row[1]
+        for row in db.execute("PRAGMA table_info(entities)").fetchall()
+        if len(row) > 1
+    }
+    _ENTITY_COLS_CACHE[key] = cols
+    return cols
+
+
+def _entity_col_types(db: sqlite3.Connection) -> Dict[str, str]:
+    key = id(db)
+    if key in _ENTITY_COLTYPE_CACHE:
+        return _ENTITY_COLTYPE_CACHE[key]
+    types = {
+        row[1]: str(row[2] or "").upper()
+        for row in db.execute("PRAGMA table_info(entities)").fetchall()
+        if len(row) > 2
+    }
+    _ENTITY_COLTYPE_CACHE[key] = types
+    return types
 
 # CLI / env config
 DEFAULT_DB = os.path.expanduser("~/.nima/memory/nima.db")
@@ -56,27 +105,54 @@ def upsert_entity(db: sqlite3.Connection, name: str, etype: str, method: str) ->
     """Get or create entity, bumping mention_count on existing rows."""
     name_lower = name.lower().strip()
     etype_upper = etype.upper().strip()
+    cols = _entity_columns(db)
+    col_types = _entity_col_types(db)
+
     row = db.execute(
         "SELECT id FROM entities WHERE name = ? COLLATE NOCASE AND type = ?",
         (name_lower, etype_upper),
     ).fetchone()
     if row:
-        db.execute(
-            "UPDATE entities SET mention_count = mention_count + 1, last_seen = ? WHERE id = ?",
-            (time.strftime("%Y-%m-%dT%H:%M:%S"), row[0]),
-        )
+        now_ms = int(time.time() * 1000)
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
+        seen_is_int = "INT" in col_types.get("last_seen", "")
+        seen_val = now_ms if seen_is_int else now_iso
+        if "mention_count" in cols:
+            if "updated_at" in cols:
+                db.execute(
+                    "UPDATE entities SET mention_count = mention_count + 1, last_seen = ?, updated_at = ? WHERE id = ?",
+                    (seen_val, now_iso, row[0]),
+                )
+            else:
+                db.execute(
+                    "UPDATE entities SET mention_count = mention_count + 1, last_seen = ? WHERE id = ?",
+                    (seen_val, row[0]),
+                )
+        else:
+            db.execute(
+                "UPDATE entities SET occurrence_count = occurrence_count + 1, last_seen = ? WHERE id = ?",
+                (seen_val, row[0]),
+            )
         return row[0]
 
     now_ms = int(time.time() * 1000)
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
-    # Use the correct column set for the entities table
-    cur = db.execute(
-        """INSERT INTO entities 
-           (name, type, mention_count, first_seen, last_seen, extraction_method,
-            occurrence_count, attributes_json, attributes, workspace_path)
-           VALUES (?, ?, 1, ?, ?, ?, 1, '{}', '', '')""",
-        (name_lower, etype_upper, now_ms, now_ms, method),
-    )
+    # Support both migrated and canonical unified entities schemas.
+    if {"created_at", "updated_at", "mention_count", "attributes_json", "extraction_method"}.issubset(cols):
+        cur = db.execute(
+            """INSERT INTO entities 
+               (name, type, created_at, updated_at, mention_count, first_seen, last_seen, extraction_method,
+                occurrence_count, attributes_json, attributes, workspace_path)
+               VALUES (?, ?, ?, ?, 1, ?, ?, ?, 1, '{}', '', '')""",
+            (name_lower, etype_upper, now_iso, now_iso, now_ms, now_ms, method),
+        )
+    else:
+        cur = db.execute(
+            """INSERT INTO entities
+               (name, type, attributes, first_seen, last_seen, occurrence_count, workspace_path)
+               VALUES (?, ?, '{}', ?, ?, 1, '')""",
+            (name_lower, etype_upper, now_ms, now_ms),
+        )
     return cur.lastrowid if cur.lastrowid else -1
 
 
@@ -163,7 +239,7 @@ def main() -> None:
         print(f"❌ Database not found: {db_path}")
         sys.exit(1)
 
-    db = sqlite3.connect(db_path)
+    db = _connect_db(db_path)
     db.execute("PRAGMA journal_mode=WAL")
 
     # Stable worklist
