@@ -162,8 +162,8 @@ class RRFRetriever:
                     emb_blob = struct.pack(f"{len(query_arr)}f", *query_arr)
                     rows = conn.execute(
                         "SELECT memory_id, distance FROM memories_vec "
-                        "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-                        (emb_blob, top_k),
+                        f"WHERE embedding MATCH ? ORDER BY distance LIMIT {top_k}",
+                        (emb_blob,),
                     ).fetchall()
                     return [row[0] for row in rows]
                 finally:
