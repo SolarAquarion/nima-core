@@ -421,7 +421,7 @@ def route_memory(text: str) -> CorticalAssignment:
     engine = CorticalFilterEngine()
     assignment.lobe = engine.detect_frontal_lobe(text)
     assignment.region = engine.detect_temporal_region(text)
-    assignment.cortex = engine.detect_parietal_cortex(text)
+    assignment.cortex = engine.detect_parietal_hall(text)
     return assignment
 
 
