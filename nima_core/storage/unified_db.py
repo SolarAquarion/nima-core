@@ -651,6 +651,59 @@ def _create_schema(conn: Any) -> None:
     conn.commit()
 
 
+def store_episodic_memory(
+    db_path: str,
+    text: str,
+    who: str = "capture",
+    layer: str = "episodic",
+    timestamp: Optional[int] = None,
+    session_key: str = "",
+    affect_json: Optional[str] = None,
+    lobe: Optional[str] = None,
+    region: Optional[str] = None,
+    cortex: Optional[str] = None,
+) -> int:
+    """Store an episodic memory directly to the unified database.
+
+    This is a convenience wrapper for capture_memory and CLI usage.
+
+    Args:
+        db_path: Path to the database file
+        text: Memory content
+        who: Source of the memory
+        layer: Memory layer/type
+        timestamp: Unix epoch timestamp (auto-generated if None)
+        session_key: Session identifier
+        affect_json: Optional affect/emotion JSON string
+        lobe: Frontal Lobe (person/project context)
+        region: Temporal Lobe (topic)
+        cortex: Parietal Cortex (memory type)
+
+    Returns:
+        Memory ID on success, -1 on failure
+    """
+    import time as _time
+
+    if timestamp is None:
+        timestamp = int(_time.time() * 1000)
+
+    conn = get_unified_conn(db_path)
+    try:
+        cursor = conn.execute(
+            """INSERT INTO memory_nodes
+               (timestamp, layer, text, who, affect_json, session_key, lobe, region, cortex)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (timestamp, layer, text, who, affect_json, session_key, lobe, region, cortex),
+        )
+        conn.commit()
+        return cursor.lastrowid or -1
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def insert_memory_vec(conn: Any, memory_id: int, embedding_blob: bytes) -> None:
     """Insert or update the vector index entry for a memory node.
 

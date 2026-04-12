@@ -128,6 +128,28 @@ Unified SQLite backend with optional extensions for production workloads:
 
 Single file. Zero config. WAL mode for concurrent access.
 
+### Retrieval wiring, as it exists today
+
+NIMA's current fast path is:
+
+```text
+query
+  → embed(query)
+  → memories_vec (sqlite-vec HNSW index)
+  → seed memory IDs
+  → keyword recall (FTS5) + response-pattern recall
+  → graph expansion (hebbian_edges via GraphRetriever)
+  → Hebbian expansion
+  → RRF fuse
+```
+
+Important details:
+- The vector index table is named **`memories_vec`**.
+- `memory_nodes.embedding` stores the canonical float32 embedding blob.
+- `memories_vec` is the **accelerator index**, keyed by `memory_id` back to `memory_nodes(id)`.
+- Graph recall is **wired** through `GraphRetriever`, which expands the vector seeds over `hebbian_edges`.
+- If `sqlite-vec` is unavailable, `RRFRetriever` falls back to a numpy cosine scan over `memory_nodes.embedding`.
+
 ---
 
 ## 🧹 Memory Pruner — Forgetting as a Feature
@@ -198,19 +220,27 @@ Full hook config in `openclaw.json`:
 {
   "plugins": {
     "allow": ["nima-openclaw-plugin"],
+    "slots": {
+      "memory": "nima-openclaw-plugin"
+    },
     "entries": {
       "nima-openclaw-plugin": {
         "enabled": true,
-        "identityName": "my_bot",
-        "baseline": "guardian",
-        "topK": 7,
-        "skipHeartbeats": true,
-        "skipSubagents": true
+        "config": {
+          "identityName": "my_bot",
+          "baseline": "guardian",
+          "topK": 7,
+          "skipHeartbeats": true,
+          "skipSubagents": true,
+          "baseUrl": "http://localhost:8766"
+        }
       }
     }
   }
 }
 ```
+
+If you still have old `nima-memory` / `nima-recall-live` hook-era config, the v4 path is the **memory slot** above, backed by the NIMA API server.
 
 ---
 

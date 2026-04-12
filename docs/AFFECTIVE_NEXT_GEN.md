@@ -42,7 +42,7 @@ class AffectiveEntityProfile:
 
 **Query Examples:**
 - `find_affectively_similar_entities(target_affect)` — "Who else makes me feel this way?"
-- `get_entity_affect(entity_id)` — "How do I feel about David?"
+- `get_entity_affect(entity_id)` — "How do I feel about the user?"
 - `update_entity_affect(interaction_affect, outcome)` — Learn from each interaction
 
 ### 2. AffectiveMemoryRetriever
@@ -64,7 +64,7 @@ memories = retriever.retrieve_affectively_resonant(
 **Use Cases:**
 - Match current: "What past experiences felt like this?"
 - Shift toward baseline: "What memories would restore my calm?"
-- Entity + affect: "Show me happy memories with David"
+- Entity + affect: "Show me happy memories with the user"
 - Avoid trigger: "What should I avoid when I'm stressed?"
 
 ### 3. HebbianAffectiveLearner
@@ -167,8 +167,8 @@ def store_memory_with_affect(text, metadata, affect_vector):
 ```python
 def build_affective_graph_edges():
     """Create edges weighted by affective co-occurrence."""
-    # If "David" and "joy" frequently co-occur in high-PLAY memories
-    # Create affective edge: David --[evokes]--> PLAY
+    # If "User" and "joy" frequently co-occur in high-PLAY memories
+    # Create affective edge: User --[evokes]--> PLAY
 ```
 
 ### With Existing DynamicAffectSystem
@@ -232,7 +232,7 @@ david_profile = agent.affective_kg.get_entity_affect(entity_id=42)
 
 print(david_profile)
 # AffectiveEntityProfile(
-#   entity_name="David",
+#   entity_name="User",
 #   affect_signature=[0.6, 0.05, 0.1, 0.15, 0.8, 0.05, 0.4]
 #   # High CARE (caring relationship)
 #   # Moderate SEEKING (curious about updates)
@@ -242,7 +242,7 @@ print(david_profile)
 
 # Use for retrieval
 agent.retrieve_memories_about(entity_id=42, desired_affect=JOYFUL)
-# Returns only happy memories with David
+# Returns only happy memories with the user
 ```
 
 ### Example 3: Hebbian Learning

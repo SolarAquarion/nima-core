@@ -94,6 +94,13 @@ from .knowledge_miner import (
     KnowledgeExtractionResult,
 )
 
+# Cortical Pre-Filter (Brain-inspired spatial memory filtering)
+from .cortical_filter import (
+    CorticalFilterEngine,
+    HippocampalQueryBuilder,
+    thalamic_route,
+)
+
 __all__ = [
     # Sparse Block VSA
     "SparseBlockHDVector",
@@ -159,4 +166,8 @@ __all__ = [
     "KnowledgeEntity",
     "KnowledgeRelation",
     "KnowledgeExtractionResult",
+    # Cortical Pre-Filter
+    "CorticalFilterEngine",
+    "HippocampalQueryBuilder",
+    "thalamic_route",
 ]

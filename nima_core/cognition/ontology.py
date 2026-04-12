@@ -11,7 +11,7 @@ NIMA_ONTOLOGY = {
         },
         {
             "name": "Agent",
-            "description": "AI agent or bot — NIMA, Nova, Celeste, sub-agents, hive members",
+            "description": "AI agent or bot — NIMA, Nova, Celeste, sub-agents, hive members. Includes named AI systems.",
             "attributes": ["agent_type", "capabilities"],
         },
         {
@@ -33,6 +33,21 @@ NIMA_ONTOLOGY = {
             "name": "Event",
             "description": "Discrete occurrence — a conversation, deployment, meeting, dream cycle, incident",
             "attributes": ["timestamp", "outcome"],
+        },
+        {
+            "name": "Technology",
+            "description": "Programming language, framework, database, or tool — Python, Postgres, Redis, React, Docker, etc.",
+            "attributes": ["category", "purpose"],
+        },
+        {
+            "name": "Location",
+            "description": "Geographic place — city, state, country, or workspace — Austin, New York, home office, church",
+            "attributes": ["type", "relevance"],
+        },
+        {
+            "name": "Religion",
+            "description": "Religious affiliation, tradition, or spiritual practice — Orthodox Christian, Catholic, Buddhist, etc.",
+            "attributes": ["tradition", "practice_level"],
         },
     ],
     "relation_types": [
@@ -98,6 +113,29 @@ NIMA_ONTOLOGY = {
             "name": "RELATED_TO",
             "description": "Generic conceptual association — fallback when no specific relation fits",
             "source_targets": [{"source": "Concept", "target": "Concept"}],
+        },
+        {
+            "name": "FEATURES",
+            "description": "Technology or tool used in a project — Python, Postgres, Redis, React, Docker",
+            "source_targets": [
+                {"source": "Project", "target": "Technology"},
+                {"source": "Agent", "target": "Technology"},
+            ],
+        },
+        {
+            "name": "AFFILIATED_WITH",
+            "description": "Religious or spiritual affiliation",
+            "source_targets": [
+                {"source": "Person", "target": "Religion"},
+            ],
+        },
+        {
+            "name": "LOCATED_AT",
+            "description": "Physical or virtual location",
+            "source_targets": [
+                {"source": "Person", "target": "Location"},
+                {"source": "Agent", "target": "Location"},
+            ],
         },
     ],
 }

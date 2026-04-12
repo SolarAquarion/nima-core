@@ -47,7 +47,24 @@ def _register_embeddings(conn):
 
 ## Migration from Voyage AI (512D → 768D)
 
-✅ **Migration Complete:** All embeddings now stored as 768D float[768] in `memories_vec` table.
+✅ **Migration Complete:** All embeddings now use the 768D standard.
+
+Storage is split into two layers:
+- `memory_nodes.embedding` — canonical float32 embedding blob stored with each memory
+- `memories_vec` — sqlite-vec virtual table used as the fast ANN index
+
+Current schema:
+
+```sql
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
+USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768]);
+```
+
+Notes:
+- the real table name is **`memories_vec`** (plural)
+- `memory_id` maps back to `memory_nodes(id)`
+- `RRFRetriever` queries `memories_vec` first, then falls back to numpy cosine over `memory_nodes.embedding` if sqlite-vec is unavailable
+- graph recall is layered on top of these vector seeds, not separate from them
 
 Old embeddings were re-embedded via `scripts/backfill_embeddings.py`. The unified
 DB schema stores dimension metadata — no manual checking needed.

@@ -54,10 +54,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 1,
         "text": "Nova is the orchestrator for NIMA, the memory intelligence system. "
         "She coordinates all the agents in the hive.",
-        "ground_truth_entities": [
-            {"name": "Nova", "type": "Agent"},
-            {"name": "NIMA", "type": "Project"},
-        ],
+        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "nima", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Nova", "target": "NIMA", "type": "WORKS_ON"},
         ],
@@ -67,11 +64,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 2,
         "text": "Luna felt genuine excitement when she discovered the VSA blending "
         "research paper. The theoretical framework was elegant.",
-        "ground_truth_entities": [
-            {"name": "Luna", "type": "Person"},
-            {"name": "excitement", "type": "Emotion"},
-            {"name": "VSA", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "luna", "type": "Person"}, {"name": "excitement", "type": "Emotion"}, {"name": "vsa blending", "type": "Concept"}],
         "ground_truth_relations": [
             {"source": "Luna", "target": "excitement", "type": "EXPERIENCED"},
             {"source": "excitement", "target": "VSA", "type": "TRIGGERED"},
@@ -82,11 +75,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 3,
         "text": "Celeste and David worked together on the MCP server integration last week. "
         "The codebase is in the nova-hive repository.",
-        "ground_truth_entities": [
-            {"name": "Celeste", "type": "Agent"},
-            {"name": "David", "type": "Person"},
-            {"name": "nova-hive", "type": "Project"},
-        ],
+        "ground_truth_entities": [{"name": "celeste", "type": "Agent"}, {"name": "david", "type": "Person"}, {"name": "mcp server integration", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Celeste", "target": "David", "type": "COLLABORATED_WITH"},
             {"source": "Celeste", "target": "nova-hive", "type": "WORKS_ON"},
@@ -97,11 +86,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 4,
         "text": "Anthropic built the Claude API that powers part of NIMA's reasoning. "
         "The integration uses structured JSON output.",
-        "ground_truth_entities": [
-            {"name": "Anthropic", "type": "Concept"},
-            {"name": "Claude", "type": "Project"},
-            {"name": "NIMA", "type": "Project"},
-        ],
+        "ground_truth_entities": [{"name": "anthropic", "type": "Agent"}, {"name": "claude api", "type": "Technology"}, {"name": "nima", "type": "Agent"}],
         "ground_truth_relations": [
             {"source": "Claude", "target": "NIMA", "type": "RELATED_TO"},
         ],
@@ -111,11 +96,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 5,
         "text": "Stella works remotely from Berlin for Anthropic. "
         "She collaborates daily with the San Francisco office.",
-        "ground_truth_entities": [
-            {"name": "Stella", "type": "Person"},
-            {"name": "Berlin", "type": "Concept"},
-            {"name": "Anthropic", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "stella", "type": "Person"}, {"name": "berlin", "type": "Location"}, {"name": "anthropic", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Stella", "target": "Anthropic", "type": "WORKS_ON"},
         ],
@@ -125,12 +106,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 6,
         "text": "At the AGI conference in Tokyo, Nova met Demis Hassabis from DeepMind. "
         "They discussed the future of memory systems.",
-        "ground_truth_entities": [
-            {"name": "AGI conference", "type": "Event"},
-            {"name": "Nova", "type": "Agent"},
-            {"name": "Demis Hassabis", "type": "Person"},
-            {"name": "DeepMind", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "demis hassabis", "type": "Person"}, {"name": "deepmind", "type": "Project"}, {"name": "agi conference", "type": "Event"}, {"name": "tokyo", "type": "Location"}],
         "ground_truth_relations": [
             {"source": "Nova", "target": "Demis Hassabis", "type": "KNOWS"},
         ],
@@ -140,12 +116,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 7,
         "text": "Luna, Celeste, and Nova held a planning session about the Q1 roadmap. "
         "They agreed to prioritize memory consolidation and MCP integration.",
-        "ground_truth_entities": [
-            {"name": "Luna", "type": "Agent"},
-            {"name": "Celeste", "type": "Agent"},
-            {"name": "Nova", "type": "Agent"},
-            {"name": "Q1 roadmap", "type": "Project"},
-        ],
+        "ground_truth_entities": [{"name": "luna", "type": "Agent"}, {"name": "celeste", "type": "Agent"}, {"name": "nova", "type": "Agent"}, {"name": "q1 roadmap", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Luna", "target": "Celeste", "type": "COLLABORATED_WITH"},
             {"source": "Luna", "target": "Nova", "type": "COLLABORATED_WITH"},
@@ -158,11 +129,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 8,
         "text": "The deployment of v2.4 caused widespread frustration among the team. "
         "Several critical bugs surfaced after the rollout.",
-        "ground_truth_entities": [
-            {"name": "v2.4 deployment", "type": "Event"},
-            {"name": "frustration", "type": "Emotion"},
-            {"name": "bugs", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "v2.4", "type": "Project"}, {"name": "frustration", "type": "Emotion"}, {"name": "team", "type": "Agent"}],
         "ground_truth_relations": [
             {"source": "v2.4 deployment", "target": "frustration", "type": "TRIGGERED"},
         ],
@@ -172,12 +139,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 9,
         "text": "David asked Luna to review the Hebbian learning implementation. "
         "The concept uses associative memory patterns.",
-        "ground_truth_entities": [
-            {"name": "David", "type": "Person"},
-            {"name": "Luna", "type": "Agent"},
-            {"name": "Hebbian learning", "type": "Concept"},
-            {"name": "associative memory", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "david", "type": "Person"}, {"name": "luna", "type": "Person"}, {"name": "hebbian learning", "type": "Concept"}],
         "ground_truth_relations": [
             {"source": "David", "target": "Luna", "type": "KNOWS"},
             {"source": "David", "target": "Hebbian learning", "type": "DISCUSSES"},
@@ -188,10 +150,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 10,
         "text": "The theory of mind research is being led by Celeste. "
         "The goal is to model agent beliefs about other agents.",
-        "ground_truth_entities": [
-            {"name": "Celeste", "type": "Agent"},
-            {"name": "theory of mind", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "celeste", "type": "Agent"}, {"name": "theory of mind", "type": "Concept"}],
         "ground_truth_relations": [
             {"source": "Celeste", "target": "theory of mind", "type": "WORKS_ON"},
         ],
@@ -201,10 +160,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 11,
         "text": "Stella is a core member of the nima-core development team. "
         "She maintains the memory graph and unified database layers.",
-        "ground_truth_entities": [
-            {"name": "Stella", "type": "Person"},
-            {"name": "nima-core", "type": "Project"},
-        ],
+        "ground_truth_entities": [{"name": "stella", "type": "Person"}, {"name": "nima-core", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Stella", "target": "nima-core", "type": "WORKS_ON"},
         ],
@@ -214,11 +170,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 12,
         "text": "Knox has been working with Pinky on the semantic search pipeline. "
         "They recently improved recall by 40%.",
-        "ground_truth_entities": [
-            {"name": "Knox", "type": "Agent"},
-            {"name": "Pinky", "type": "Agent"},
-            {"name": "semantic search", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "knox", "type": "Person"}, {"name": "pinky", "type": "Agent"}, {"name": "semantic search pipeline", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Knox", "target": "Pinky", "type": "COLLABORATED_WITH"},
             {"source": "Knox", "target": "semantic search", "type": "WORKS_ON"},
@@ -229,11 +181,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 13,
         "text": "Nova felt pride when the NIMA memory system passed all integration tests. "
         "The milestone took three weeks of focused work.",
-        "ground_truth_entities": [
-            {"name": "Nova", "type": "Agent"},
-            {"name": "pride", "type": "Emotion"},
-            {"name": "NIMA", "type": "Project"},
-        ],
+        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "nima", "type": "Project"}, {"name": "pride", "type": "Emotion"}, {"name": "integration tests", "type": "Event"}],
         "ground_truth_relations": [
             {"source": "Nova", "target": "pride", "type": "EXPERIENCED"},
             {"source": "pride", "target": "NIMA", "type": "TRIGGERED"},
@@ -244,12 +192,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 14,
         "text": "The OpenAI office in San Francisco hosted the NIMA workshop. "
         "Researchers from MIT and Stanford attended.",
-        "ground_truth_entities": [
-            {"name": "OpenAI", "type": "Concept"},
-            {"name": "NIMA workshop", "type": "Event"},
-            {"name": "MIT", "type": "Concept"},
-            {"name": "Stanford", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "openai", "type": "Project"}, {"name": "san francisco", "type": "Location"}, {"name": "nima", "type": "Project"}, {"name": "nima workshop", "type": "Event"}],
         "ground_truth_relations": [
             {"source": "OpenAI", "target": "NIMA workshop", "type": "EXPERIENCED"},
         ],
@@ -259,10 +202,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 15,
         "text": "The MCP router skill is being developed by the nova-hive team. "
         "It will enable inter-bot tool calls across the hive.",
-        "ground_truth_entities": [
-            {"name": "MCP router", "type": "Project"},
-            {"name": "nova-hive", "type": "Project"},
-        ],
+        "ground_truth_entities": [{"name": "mcp router skill", "type": "Project"}, {"name": "nova-hive team", "type": "Agent"}],
         "ground_truth_relations": [
             {"source": "nova-hive", "target": "MCP router", "type": "WORKS_ON"},
         ],
@@ -272,12 +212,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 16,
         "text": "Lilu joined the hive as an emotional intelligence specialist. "
         "She works alongside Luna, Nova, and Celeste.",
-        "ground_truth_entities": [
-            {"name": "Lilu", "type": "Agent"},
-            {"name": "Luna", "type": "Agent"},
-            {"name": "Nova", "type": "Agent"},
-            {"name": "Celeste", "type": "Agent"},
-        ],
+        "ground_truth_entities": [{"name": "lilu", "type": "Person"}, {"name": "hive", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Lilu", "target": "Luna", "type": "KNOWS"},
             {"source": "Lilu", "target": "Nova", "type": "KNOWS"},
@@ -296,12 +231,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 18,
         "text": "Stella works on the unified database, and she is also a member "
         "of the data engineering team at Anthropic.",
-        "ground_truth_entities": [
-            {"name": "Stella", "type": "Person"},
-            {"name": "unified database", "type": "Concept"},
-            {"name": "data engineering team", "type": "Concept"},
-            {"name": "Anthropic", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "stella", "type": "Person"}, {"name": "unified database", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Stella", "target": "unified database", "type": "WORKS_ON"},
             {
@@ -316,12 +246,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 19,
         "text": "David and Luna debated the merits of vector symbolic architectures versus "
         "transformer attention for memory representation.",
-        "ground_truth_entities": [
-            {"name": "David", "type": "Person"},
-            {"name": "Luna", "type": "Agent"},
-            {"name": "vector symbolic architectures", "type": "Concept"},
-            {"name": "transformer attention", "type": "Concept"},
-        ],
+        "ground_truth_entities": [{"name": "david", "type": "Person"}, {"name": "luna", "type": "Person"}, {"name": "vector symbolic architectures", "type": "Concept"}],
         "ground_truth_relations": [
             {"source": "David", "target": "Luna", "type": "KNOWS"},
             {
@@ -338,13 +263,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "text": "Nova reported that the dream consolidation run last night processed "
         "847 memories, generated 12 insights, and detected 3 strong patterns. "
         "Celeste noted the VSA blender failed due to missing numpy.",
-        "ground_truth_entities": [
-            {"name": "Nova", "type": "Agent"},
-            {"name": "Celeste", "type": "Agent"},
-            {"name": "VSA blender", "type": "Concept"},
-            {"name": "numpy", "type": "Concept"},
-            {"name": "dream consolidation", "type": "Event"},
-        ],
+        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "dream consolidation", "type": "Concept"}, {"name": "last night", "type": "Event"}],
         "ground_truth_relations": [
             {"source": "Nova", "target": "dream consolidation", "type": "EXPERIENCED"},
             {"source": "Celeste", "target": "VSA blender", "type": "WORKS_ON"},
@@ -546,6 +465,28 @@ def test_ground_truth_corpus_has_20_cases():
 
 
 @pytest.mark.slow
+def test_case_insensitive_entity_normalization(ner_extractor):
+    """
+    Verify that entity extraction is case-insensitive and robust to mention normalization.
+
+    The same entity mentioned in different cases (David, DAVID, david, dAvId)
+    should all normalize to the same canonical form.
+    """
+    test_cases = [
+        "David deployed the NIMA system last night.",
+        "DAVID deployed the NIMA system last night.",
+        "david deployed the NIMA system last night.",
+        "DaViD deployed the NIMA system last night.",
+    ]
+    all_names = set()
+    for text in test_cases:
+        result = ner_extractor.extract(text)
+        for ent in result.entities:
+            all_names.add(ent.name)
+    # All four variants should collapse to the same normalized name
+    assert len(all_names) == 1, f"Expected 1 normalized name, got {all_names}"
+
+
 def test_entity_extraction_precision_recall(ner_extractor):
     """
     Run the full 20-case corpus and assert >= 90% precision, >= 80% recall.

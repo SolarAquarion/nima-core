@@ -32,9 +32,8 @@ def _load_nima_dotenv() -> None:
                 val = val.strip()
                 if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
                     val = val[1:-1]
-                # Only set if not already in environment (explicit env takes priority)
-                if key not in os.environ:
-                    os.environ[key] = val
+                # Always override with ~/.nima/.env values (this is the source of truth)
+                os.environ[key] = val
     except OSError as exc:
         logger.debug("Failed to read %s: %s", env_path, exc)
 
@@ -122,11 +121,13 @@ OPENCLAW_CONFIG: Path = Path(
 )
 
 # ── LLM config ────────────────────────────────────────────────────────────────
+# Sourced from ~/.nima/.env (loaded by _load_nima_dotenv() above)
+# No hardcoded defaults — if ~/.nima/.env doesn't set it, it will be empty string
 NIMA_LLM_PROVIDER: str = os.environ.get("NIMA_LLM_PROVIDER", "")
 NIMA_LLM_API_KEY: str = os.environ.get("NIMA_LLM_API_KEY", "")
 NIMA_LLM_BASE_URL: str = os.environ.get("NIMA_LLM_BASE_URL", "")
-NIMA_LLM_MODEL: str = os.environ.get("NIMA_LLM_MODEL", "ministral-3:14b-cloud")
-NIMA_DISTILL_MODEL: str = os.environ.get("NIMA_DISTILL_MODEL", "claude-haiku-4-5")
+NIMA_LLM_MODEL: str = os.environ.get("NIMA_LLM_MODEL", "")
+NIMA_DISTILL_MODEL: str = os.environ.get("NIMA_DISTILL_MODEL", "")
 NIMA_BOT_NAME: str = os.environ.get("NIMA_BOT_NAME", "bot")
 
 # ── API keys ──────────────────────────────────────────────────────────────────

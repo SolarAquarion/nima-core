@@ -941,15 +941,14 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
             if existing:
                 eid = existing[0]
                 conn.execute(
-                    "UPDATE entities SET mention_count = mention_count + 1, "
-                    "occurrence_count = occurrence_count + 1, last_seen = ? WHERE id = ?",
+                    "UPDATE entities SET occurrence_count = occurrence_count + 1, "
+                    "last_seen = ? WHERE id = ?",
                     (now_ts, eid),
                 )
             else:
                 cur = conn.execute(
-                    "INSERT INTO entities (name, type, first_seen, last_seen, "
-                    "mention_count, occurrence_count, extraction_method) "
-                    "VALUES (?, ?, ?, ?, 1, 1, 'omnicoder_live')",
+                    "INSERT INTO entities (name, type, first_seen, last_seen, occurrence_count) "
+                    "VALUES (?, ?, ?, ?, 1)",
                     (name, etype, now_ts, now_ts),
                 )
                 eid = cur.lastrowid

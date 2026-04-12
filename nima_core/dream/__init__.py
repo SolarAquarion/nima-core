@@ -111,6 +111,16 @@ from .insight_generator import InsightGenerator, STRONG_PATTERN
 # Narrative generation
 from .narrative_generator import generate_dream_narrative, save_dream_markdown
 
+# Temporal narrative synthesis
+from .temporal_narrative import (
+    TemporalNarrativeSynthesizer,
+    NarrativeArc,
+    NarrativeBeat,
+    synthesize_temporal_narrative,
+    lobe,
+    lobes_for_domains,
+)
+
 # Database operations
 from .db_operations import open_connection, ensure_tables, load_memories, load_sqlite_turns, MAX_MEMORIES, MIN_IMPORTANCE
 
@@ -370,6 +380,13 @@ __all__ = [
     # Narrative generation
     "generate_dream_narrative",
     "save_dream_markdown",
+    # Temporal narrative synthesis
+    "TemporalNarrativeSynthesizer",
+    "NarrativeArc",
+    "NarrativeBeat",
+    "synthesize_temporal_narrative",
+    "lobe",
+    "lobes_for_domains",
     # Database operations
     "open_connection",
     "ensure_tables",

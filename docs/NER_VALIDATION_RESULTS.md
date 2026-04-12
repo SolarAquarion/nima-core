@@ -68,8 +68,8 @@ Non-lowercased names found: `[]`
 ### Stored vs Ground-Truth Detail
 
 **Person**  
-- Stored: `celeste, david, david dorta, lilu, melissa, stella`  
-- GT:     `celeste, david, david dorta, lilu, melissa, nova, stella`  
+- Stored: `celeste, david, user, lilu, partner, stella`  
+- GT:     `celeste, david, user, lilu, partner, nova, stella`  
 - Missing: `nova` — see Known Limitation §1 below.
 
 **Org (Project)**  

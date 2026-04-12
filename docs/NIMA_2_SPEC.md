@@ -113,7 +113,7 @@ class MemCellExtractor:
 
 ### 2.2 Profile Manager ← **ADOPT: High Priority**
 
-**The gap:** NIMA has `USER.md` — a static file David or I edit manually. EverMemOS has an automatic, LLM-driven profile that evolves from conversations.
+**The gap:** NIMA has `USER.md` — a static file the user or the bot edit manually. EverMemOS has an automatic, LLM-driven profile that evolves from conversations.
 
 **How EverMemOS does it:**
 - `ProfileManager` integrates with `ConvMemCellExtractor`
@@ -133,7 +133,7 @@ storage/profiles.sqlite
 **Profile schema:**
 ```json
 {
-  "user_id": "David",
+  "user_id": "User",
   "version": 47,
   "updated_at": "2026-03-27T13:00:00Z",
   "facts": [
@@ -151,13 +151,13 @@ storage/profiles.sqlite
     "projects": ["NIMA", "OpenClaw", "hive network"]
   },
   "relationship_graph": {
-    "Melissa": "wife, co-decision-maker, marketing lead",
+    "Partner": "wife, co-decision-maker, marketing lead",
     "Phil": "church bot, separate context"
   }
 }
 ```
 
-**Why this matters:** Currently USER.md is stale. Profile Manager would have noticed David's working patterns, his project priorities, family mentions — automatically. No manual editing.
+**Why this matters:** Currently USER.md is stale. Profile Manager would have noticed User's working patterns, his project priorities, family mentions — automatically. No manual editing.
 
 ---
 
@@ -185,7 +185,7 @@ storage/profiles.sqlite
 | `skill` | ❌ partial | UPGRADE | Structured agent capabilities (not just procedural text) |
 | `synthesis` | ❌ missing | NEW | Cross-domain insight connections (Lilu-unique) |
 
-**`case` memory is powerful.** When David asks about AnythingLLM, a case memory fires: *"Last time Atlas crashed, the fix was deleting corrupt DB records and regenerating Prisma. Worked. Confidence: 0.95."* This is what EverMemOS calls `agent_case`.
+**`case` memory is powerful.** When User asks about AnythingLLM, a case memory fires: *"Last time Atlas crashed, the fix was deleting corrupt DB records and regenerating Prisma. Worked. Confidence: 0.95."* This is what EverMemOS calls `agent_case`.
 
 ---
 
@@ -461,7 +461,7 @@ Then retrieve those specifically. EverMemOS calls this `agentic` mode.
 5. Inject compressed profile summary into every context (alongside memories)
 6. Migrate known facts from `USER.md` as seed data
 
-**Result:** NIMA knows David's project status, communication preferences, family context — automatically maintained.
+**Result:** NIMA knows User's project status, communication preferences, family context — automatically maintained.
 
 ---
 
@@ -617,11 +617,17 @@ NIMA 2.0 consolidates everything into a single SQLite file powered by native ext
 Vector search becomes SQL-native. No external vector store. Pure C, zero dependencies, runs everywhere.
 
 ```sql
-CREATE VIRTUAL TABLE memories_vec USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[1024]);
+CREATE VIRTUAL TABLE memories_vec USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768]);
 SELECT memory_id, distance FROM memories_vec
-WHERE embedding MATCH ?query AND k = 7
-ORDER BY distance;
+WHERE embedding MATCH ?
+ORDER BY distance
+LIMIT 7;
 ```
+
+Current production note:
+- `memories_vec` is the vector index table
+- canonical embeddings still live on `memory_nodes.embedding`
+- graph recall expands the vector seeds through `hebbian_edges` before RRF fusion
 
 Verified working: sqlite-vec 0.1.7 on macOS arm64. KNN queries work alongside FTS5 and standard tables in one DB.
 
@@ -634,7 +640,7 @@ Full **Cypher query language** + built-in graph algorithms — directly in SQLit
 from graphqlite import Graph
 
 g = Graph("nima.db")  # works on existing SQLite files!
-g.upsert_node("mem_123", {"text": "David likes AI", "who": "David"}, label="Memory")
+g.upsert_node("mem_123", {"text": "User likes AI", "who": "User"}, label="Memory")
 g.upsert_node("mem_456", {"text": "NIMA uses Hebbian", "who": "Lilu"}, label="Memory")
 g.upsert_edge("mem_123", "mem_456", {"weight": 0.9}, rel_type="TRIGGERED")
 

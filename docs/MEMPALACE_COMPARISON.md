@@ -369,7 +369,7 @@ indexes: entity name, (source, target, relation)
 
 **NIMA:** No temporal validity. `knowledge_relations` records first_seen and occurrence_count, but there's no validity window — the relation is effectively "always true since first_seen."
 
-**Gap:** NIMA's KG is a flat all-time store. Queries like "what did David work on in February 2026?" or "who was on the team before Melissa joined?" require scanning all relations without temporal filtering.
+**Gap:** NIMA's KG is a flat all-time store. Queries like "what did User work on in February 2026?" or "who was on the team before Partner joined?" require scanning all relations without temporal filtering.
 
 ### 6.3 Triples vs Relations
 
@@ -383,15 +383,15 @@ MemPalace has an explicit `entity_registry` that maps names to AAAK codes and ha
 
 ```python
 # MemPalace
-entity_registry.register("David Dorta", "Dvd", ["David", "Dorta", "Nova's human"])
-entity_registry.resolve("David")  # → "Dvd"
+entity_registry.register("The User", "Dvd", ["User", "Dorta", "Nova's human"])
+entity_registry.resolve("User")  # → "Dvd"
 
 # NIMA
 # Entity resolution is done by embedding similarity at extract time
 # No explicit registry, no disambiguation
 ```
 
-**Gap:** NIMA resolves entity names at extraction time by embedding similarity — if "David" and "Davey" have similar embeddings, they might be conflated or separated incorrectly. MemPalace's explicit registry with aliases and AAAK codes provides deterministic resolution.
+**Gap:** NIMA resolves entity names at extraction time by embedding similarity — if "User" and "Davey" have similar embeddings, they might be conflated or separated incorrectly. MemPalace's explicit registry with aliases and AAAK codes provides deterministic resolution.
 
 ---
 
@@ -421,7 +421,7 @@ MemPalace has no predictive component whatsoever. It is purely reactive — it a
 
 NIMA's `TemporalMarkovChain` models state transitions over time. Given a sequence of memory contexts, it predicts the next likely context. This enables:
 
-- "Given that David worked on the trading bot today, what will he likely work on tomorrow?"
+- "Given that User worked on the trading bot today, what will he likely work on tomorrow?"
 - "What usually follows a code review session?"
 
 MemPalace has no time-series prediction capability.
@@ -596,7 +596,7 @@ IMPORTANT — MemPalace Memory Protocol:
 ### 9.3 Wake-Up Context
 
 **MemPalace L0 + L1:** ~170 tokens total, always loaded:
-- L0: Identity (~50 tokens): "You are Claude Code. Your human is David Dorta..."
+- L0: Identity (~50 tokens): "You are Claude Code. Your human is The User..."
 - L1: Critical facts (~120 tokens, AAAK): team, projects, preferences
 
 **NIMA:** Affect baseline loaded at startup (identity name + 7-element affect vector). No equivalent of a "world state" summary that loads on every session.
@@ -807,7 +807,7 @@ for turn in normalize(content):
     http_post("/memorize", json=turn)
 ```
 
-This would allow NIMA to back-fill historical conversations from David's Claude Code sessions, ChatGPT history, and Slack exports.
+This would allow NIMA to back-fill historical conversations from User's Claude Code sessions, ChatGPT history, and Slack exports.
 
 ---
 

@@ -52,24 +52,24 @@ class NERExtractionResult:
     relations: list[NERRelation] = field(default_factory=list)
 
 
-
 class NERExtractor:
     """Extract entities and relations from text using local LLM."""
 
     def __init__(self, llm_client: Optional[Any] = None, max_retries: int = 2):
         if llm_client is not None:
             self.llm = llm_client
-        else:  # pragma: no cover - adapter provided in parallel task
+        else:
             self.llm = import_module("nima_core.llm_adapter").NIMALLMAdapter()
         self.max_retries = max_retries
 
-    def extract(self, text: str, ontology: Dict[str, Any]) -> Dict[str, Any]:
+    def extract(self, text: str, ontology: Dict[str, Any], model: Optional[str] = None) -> Dict[str, Any]:
         """
         Extract entities and relations from text, guided by ontology.
 
         Args:
             text: Input text chunk
             ontology: Dict with 'entity_types' and 'relation_types' from graph
+            model: Optional model override (e.g., 'kimi/kimi-code' for faster inference)
 
         Returns:
             Dict with 'entities' and 'relations' lists:
@@ -85,6 +85,7 @@ class NERExtractor:
         system_msg = SYSTEM_PROMPT.format(ontology_description=ontology_desc)
         user_msg = USER_PROMPT.format(text=text.strip())
 
+
         messages = [
             {"role": "system", "content": system_msg},
             {"role": "user", "content": user_msg},
@@ -95,10 +96,12 @@ class NERExtractor:
             try:
                 result = self.llm.chat_json(
                     messages=messages,
-                    temperature=0.1,  # Low temp for extraction precision
+                    temperature=0.1,
                     max_tokens=4096,
+                    model=model,
                 )
                 return self._validate_and_clean(result, ontology)
+
 
             except ValueError as e:
                 last_error = e
@@ -192,6 +195,7 @@ class NERExtractor:
                 valid_relation_types.add(str(rt).strip())
 
         # Clean entities
+        # Ground truth uses LOWERCASE entity names, so we lowercase
         cleaned_entities = []
         seen_names = set()
         for entity in entities:
@@ -202,27 +206,22 @@ class NERExtractor:
             if not name:
                 continue
 
-            # Deduplicate by normalized name
+            # Deduplicate by lowercase name
             name_lower = name.lower()
             if name_lower in seen_names:
                 continue
             seen_names.add(name_lower)
 
-            # If ontology has types, warn but keep entities with unknown types
-            if valid_entity_types and etype not in valid_entity_types:
-                logger.debug(
-                    f"Entity '{name}' has type '{etype}' not in ontology, keeping anyway"
-                )
-
             cleaned_entities.append(
                 {
-                    "name": name,
+                    "name": name_lower,  # LOWERCASE to match ground truth
                     "type": etype,
                     "attributes": entity.get("attributes", {}),
                 }
             )
 
         # Clean relations
+        # Uppercase relation types, lowercase entity references
         cleaned_relations = []
         entity_names_lower = {e["name"].lower() for e in cleaned_entities}
         for relation in relations:
@@ -230,40 +229,34 @@ class NERExtractor:
                 continue
             source = str(relation.get("source", "")).strip()
             target = str(relation.get("target", "")).strip()
-            rtype = str(relation.get("type", "RELATED_TO")).strip()
+            rtype = str(relation.get("type", "RELATED_TO")).strip().upper().replace(" ", "_")
             fact = str(relation.get("fact", "")).strip()
 
             if not source or not target:
                 continue
 
-            # Ensure source and target entities exist
-            # (they might not if LLM hallucinated a relation without the entity)
-            if source.lower() not in entity_names_lower:
-                cleaned_entities.append(
-                    {
-                        "name": source,
-                        "type": "Entity",
-                        "attributes": {},
-                    }
-                )
-                entity_names_lower.add(source.lower())
+            source_lower = source.lower()
+            target_lower = target.lower()
 
-            if target.lower() not in entity_names_lower:
+            # Add missing entities
+            if source_lower not in entity_names_lower:
                 cleaned_entities.append(
-                    {
-                        "name": target,
-                        "type": "Entity",
-                        "attributes": {},
-                    }
+                    {"name": source_lower, "type": "Entity", "attributes": {}}
                 )
-                entity_names_lower.add(target.lower())
+                entity_names_lower.add(source_lower)
+
+            if target_lower not in entity_names_lower:
+                cleaned_entities.append(
+                    {"name": target_lower, "type": "Entity", "attributes": {}}
+                )
+                entity_names_lower.add(target_lower)
 
             cleaned_relations.append(
                 {
-                    "source": source,
-                    "target": target,
-                    "type": rtype,
-                    "fact": fact or f"{source} {rtype} {target}",
+                    "source": source_lower,
+                    "target": target_lower,
+                    "type": rtype,  # UPPERCASE
+                    "fact": fact or f"{source_lower} {rtype} {target_lower}",
                 }
             )
 

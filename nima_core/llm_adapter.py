@@ -437,8 +437,16 @@ Return ONLY valid JSON:
         messages: List[Dict[str, str]],
         temperature: float = 0.1,
         max_tokens: int = 4096,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Backwards-compatible chat_json interface."""
+        """Backwards-compatible chat_json interface.
+        
+        Args:
+            messages: List of message dicts with 'role' and 'content'
+            temperature: Sampling temperature
+            max_tokens: Maximum tokens to generate
+            model: Optional model override (e.g., 'kimi/kimi-code')
+        """
         parts = []
         for message in messages:
             role = str(message.get("role", "user")).strip().lower()
@@ -447,7 +455,11 @@ Return ONLY valid JSON:
                 parts.append(f"{role.upper()}: {content}")
 
         prompt = "\n\n".join(parts)
-        result = self.extract_entities(prompt, None)
+        
+        if model:
+            result = self._extract_with_model(prompt, model)
+        else:
+            result = self.extract_entities(prompt, None)
 
         if result.is_success or result.is_partial:
             return {
@@ -460,6 +472,26 @@ Return ONLY valid JSON:
             }
 
         raise ValueError(f"LLM extraction failed: {result.error}")
+
+    def _extract_with_model(self, prompt: str, model: str) -> ExtractionResult:
+        """Extract using a specific model directly."""
+        try:
+            from nima_core.llm_client import llm_complete
+            
+            response = llm_complete(
+                prompt=prompt,
+                model=model,
+                max_tokens=4096,
+                timeout=60,
+                system="You are a named entity extraction system. Extract entities and relations from text. Output only valid JSON.",
+            )
+            if response:
+                result = self._parse_and_validate(response)
+                return result
+            return ExtractionResult(status=ResultStatus.FAILURE, error="No response from model")
+        except Exception as e:
+            logger.debug(f"Model-specific extraction failed: {e}")
+            return ExtractionResult(status=ResultStatus.FAILURE, error=str(e))
 
 
 # Backwards compatibility - NIMALLMAdapter is the main entry point

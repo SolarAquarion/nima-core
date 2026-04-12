@@ -120,6 +120,26 @@ The ontology used in production is `NIMA_ONTOLOGY` from
 | `COLLABORATED_WITH` | Worked together | Person ↔ Person, Agent ↔ Agent |
 | `RELATED_TO` | Generic fallback | Concept → Concept |
 
+### Model Override
+
+`NERExtractor.extract()` accepts an optional `model` parameter:
+
+```python
+def extract(self, text: str, ontology: Dict[str, Any], model: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Args:
+        model: Optional model override (e.g., 'kimi/kimi-code' for faster inference)
+    """
+```
+
+Pass any Ollama model string (e.g., `"kimi/kimi-code"`) to bypass the default
+model for a specific extraction call.  Useful for:
+- **Fast-track simple extractions** with a lighter model
+- **Specialized models** for domain-specific ontologies
+- **A/B testing** different models on the same input
+
+If `model` is `None`, the instance-level default is used.
+
 ### Confidence-aware prompt (optional)
 
 `ner_prompts.SYSTEM_PROMPT_WITH_CONFIDENCE` extends the base prompt with
