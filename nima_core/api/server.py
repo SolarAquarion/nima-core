@@ -27,6 +27,7 @@ import logging
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1553,10 +1554,12 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
                     (now_ts, eid),
                 )
             else:
+                now_iso = datetime.now(timezone.utc).isoformat()
                 cur = conn.execute(
-                    "INSERT INTO entities (name, type, first_seen, last_seen, occurrence_count) "
-                    "VALUES (?, ?, ?, ?, 1)",
-                    (name, etype, now_ts, now_ts),
+                    "INSERT INTO entities "
+                    "(name, type, first_seen, last_seen, occurrence_count, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, 1, ?, ?)",
+                    (name, etype, now_ts, now_ts, now_iso, now_iso),
                 )
                 eid = cur.lastrowid
             conn.execute(

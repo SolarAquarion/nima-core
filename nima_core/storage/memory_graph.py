@@ -15,7 +15,7 @@ import queue
 import sqlite3
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
 
 from nima_core.config import NER_ENABLED, NIMA_MEMORY_GRAPH_PATH
@@ -89,7 +89,7 @@ EMOTION_WORDS = {
 
 
 def _now_iso() -> str:
-    return datetime.now().isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 class NEREnrichmentWorker:
@@ -265,6 +265,8 @@ class MemoryGraph:
             self._ensure_column(
                 conn, "entities", "extraction_method", "TEXT DEFAULT 'keyword'"
             )
+            self._ensure_column(conn, "entities", "created_at", "TEXT")
+            self._ensure_column(conn, "entities", "updated_at", "TEXT")
             self._ensure_column(conn, "edges", "ner_source", "BOOLEAN DEFAULT 0")
             self._ensure_column(conn, "edges", "fact", "TEXT DEFAULT NULL")
             self._ensure_column(conn, "edges", "directed", "BOOLEAN DEFAULT 0")
@@ -332,8 +334,9 @@ class MemoryGraph:
         cursor = conn.execute(
             """
             INSERT INTO entities
-            (name, type, mention_count, first_seen, last_seen, attributes_json, extraction_method)
-            VALUES (?, ?, 1, ?, ?, ?, ?)
+            (name, type, mention_count, first_seen, last_seen,
+             attributes_json, extraction_method, created_at, updated_at)
+            VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name_lower,
@@ -342,6 +345,8 @@ class MemoryGraph:
                 now,
                 json.dumps(attributes) if attributes else None,
                 extraction_method,
+                now,
+                now,
             ),
         )
         return int(cursor.lastrowid)
