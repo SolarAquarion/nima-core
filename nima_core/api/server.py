@@ -83,7 +83,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:*", "http://127.0.0.1:*"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -124,16 +124,14 @@ def _json_changed_fields(old_attrs, new_attrs):
 def _create_nima_conn(timeout: float = 5.0) -> sqlite3.Connection:
     """Create a NIMA-flavored SQLite connection with json_changed_fields registered.
 
-    This replaces the old global monkey-patch of sqlite3.connect.
-    Always use within a context manager or with try/finally:
-        conn = _create_nima_conn()
-        try:
-            ...
-        finally:
-            conn.close()
+    Enables foreign-key enforcement so DELETE on memory_nodes cascades to
+    dependent tables (memory_entities, memory_turns, tool_call_memories,
+    etc.) instead of silently orphaning rows. SQLite's foreign_keys pragma
+    is connection-local, so every new connection must set it explicitly.
     """
     import sqlite3 as _sqlite3
     conn = _sqlite3.connect(str(NIMA_DB_PATH), timeout=timeout)
+    conn.execute("PRAGMA foreign_keys = ON")
     conn.create_function("json_changed_fields", 2, _json_changed_fields)
     return conn
 
@@ -166,6 +164,7 @@ class MemorizeRequest(BaseModel):
 
 
 class MemoryResult(BaseModel):
+    id: Optional[int] = None   # memory_nodes.id — required for nima_forget
     turn_id: str
     timestamp: int
     who: str
@@ -191,6 +190,7 @@ class MemorizeResponse(BaseModel):
     stored: bool
     message: str
     elapsed_ms: float
+    memory_id: Optional[int] = None   # id of the input row, for later nima_forget
 
 
 class ProfileResponse(BaseModel):
@@ -236,6 +236,19 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         # Resolve (memory_id, score) tuples → full memory dicts
         raw_results = _resolve_memory_dicts(raw_tuples, top_k=retrieve_k)
         logger.debug("retrieve: raw_tuples=%d resolved=%d", len(raw_tuples), len(raw_results))
+
+        # Namespace isolation (PR1 minimum fix; PR2 pushes this into the
+        # SQL of every RRF signal for fail-closed behavior). Post-filter
+        # resolved rows against the caller's namespace. When userId is
+        # unset we fall back to 'lilu' — preserves legacy hook-path
+        # behavior where writes default to 'lilu' and reads need to see
+        # them. A future PR2 replaces this with a set-based filter
+        # sourced from a group resolver.
+        target_namespace = req.userId or "lilu"
+        raw_results = [
+            r for r in raw_results
+            if (r.get("namespace") or "lilu") == target_namespace
+        ]
 
         # Optional: filter by memory type (layer) if types specified
         if req.types:
@@ -294,22 +307,31 @@ async def memorize(req: MemorizeRequest) -> MemorizeResponse:
     t0 = time.monotonic()
 
     try:
-        # Phase 8: boundary detection — only crystallize when topic is complete
+        # Both storage paths return Optional[int]: the input row's id on
+        # success, None on skip/buffer/fail. MCP clients need this id
+        # so they can call nima_forget(memory_id=..., user_id=...)
+        # later, including the boundary-detection flush path.
         if req.boundaryDetection and req.conversationId:
-            stored = await _store_with_boundary(req)
+            stored_result = await _store_with_boundary(req)
         else:
-            stored = await _store_turn(req)
+            stored_result = await _store_turn(req)
+
+        memory_id: Optional[int] = (
+            stored_result if isinstance(stored_result, int) else None
+        )
+        stored_ok = memory_id is not None
 
         elapsed = (time.monotonic() - t0) * 1000
 
-        logger.info("memorize: msgs=%d toolCalls=%d stored=%s elapsed=%.1fms",
-                    len(req.messages), len(req.toolCalls), stored, elapsed)
+        logger.info("memorize: msgs=%d toolCalls=%d stored=%s memory_id=%s elapsed=%.1fms",
+                    len(req.messages), len(req.toolCalls), stored_ok, memory_id, elapsed)
 
         return MemorizeResponse(
             ok=True,
-            stored=stored,
-            message="Stored" if stored else "Skipped (filtered)",
+            stored=stored_ok,
+            message="Stored" if stored_ok else "Skipped (filtered)",
             elapsed_ms=round(elapsed, 2),
+            memory_id=memory_id,
         )
 
     except Exception as exc:
@@ -320,6 +342,7 @@ async def memorize(req: MemorizeRequest) -> MemorizeResponse:
             stored=False,
             message=str(exc),
             elapsed_ms=round(elapsed, 2),
+            memory_id=None,
         )
 
 
@@ -388,11 +411,49 @@ async def health() -> Dict[str, Any]:
     }
 
 
+# ── Delete endpoint ────────────────────────────────────────────────────────────
+
+@app.delete("/memory/{memory_id}")
+async def delete_memory(memory_id: int, namespace: str) -> Dict[str, Any]:
+    """
+    Delete a memory by id, enforcing namespace ownership.
+
+    Requires `?namespace=<user_id>` query param. The row is only deleted
+    when `memory_nodes.namespace = ?namespace`, preventing a caller in one
+    namespace from deleting memories owned by another. Returns 404 when
+    the row does not exist in that namespace (same response for "not
+    found" and "forbidden" to avoid leaking existence across namespaces).
+    """
+    if not namespace or not namespace.strip():
+        raise HTTPException(status_code=400, detail="namespace query param is required")
+
+    conn = _create_nima_conn(timeout=5.0)
+    try:
+        cursor = conn.execute(
+            "DELETE FROM memory_nodes WHERE id = ? AND namespace = ?",
+            (memory_id, namespace),
+        )
+        conn.commit()
+
+        if cursor.rowcount == 0:
+            raise HTTPException(
+                status_code=404,
+                detail=f"memory {memory_id} not found in namespace {namespace!r}",
+            )
+
+        logger.info("delete_memory: id=%d namespace=%r deleted (fk cascade on)", memory_id, namespace)
+        return {"ok": True, "memory_id": memory_id, "namespace": namespace}
+    finally:
+        conn.close()
+
+
 # ── Internal helpers ───────────────────────────────────────────────────────────
 
 def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
     """Convert recall result dict to MemoryResult schema."""
+    raw_id = r.get("id") or r.get("memory_id")
     return MemoryResult(
+        id=int(raw_id) if raw_id is not None else None,
         turn_id=str(r.get("turn_id", "")),
         timestamp=int(r.get("timestamp", 0)),
         who=str(r.get("who", "unknown")),
@@ -419,7 +480,7 @@ def _resolve_memory_dicts(raw_tuples: List[tuple], top_k: int = 20) -> List[Dict
     try:
         placeholders = ",".join("?" * len(unique_ids))
         rows = conn.execute(
-            f"SELECT id, turn_id, timestamp, who, layer, text, summary, is_ghost, strength "
+            f"SELECT id, turn_id, timestamp, who, layer, text, summary, is_ghost, strength, namespace "
             f"FROM memory_nodes WHERE id IN ({placeholders})",
             unique_ids,
         ).fetchall()
@@ -440,6 +501,7 @@ def _resolve_memory_dicts(raw_tuples: List[tuple], top_k: int = 20) -> List[Dict
                 "summary": str(row[6] or ""),
                 "is_ghost": bool(row[7] or 0),
                 "strength": float(row[8] or 1.0),
+                "namespace": str(row[9] or "lilu"),
                 "score": id_to_score.get(mem_id, 0.0),
             })
         if len(results) >= top_k:
@@ -509,11 +571,15 @@ def _filter_by_tool_name(
         return results  # Degrade gracefully
 
 
-async def _store_turn(req: MemorizeRequest) -> bool:
+async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     """
     Write conversation turn to graph.sqlite.
     Extracts input/output from messages, packages tool calls,
     then calls the existing Python storage layer.
+
+    Returns the input memory_nodes.id on success (so callers can surface
+    it to clients that need to reference the row later — e.g.
+    nima_forget), None on skip/empty/failure.
     """
     import sqlite3
     import secrets
@@ -522,6 +588,13 @@ async def _store_turn(req: MemorizeRequest) -> bool:
     input_text = ""
     input_who = req.userId or "user"
     output_text = ""
+
+    # Explicit namespace. Previously we relied on the memory_nodes
+    # DEFAULT 'lilu' at the column level, which silently mistenanted
+    # any non-'lilu' caller's writes into the 'lilu' bucket. Now every
+    # row is tagged with the caller's userId (or 'lilu' when unset,
+    # preserving legacy hook-path behavior).
+    namespace = req.userId or "lilu"
 
     user_msgs = [m for m in req.messages if m.role == "user"]
     assistant_msgs = [m for m in req.messages if m.role == "assistant"]
@@ -536,7 +609,7 @@ async def _store_turn(req: MemorizeRequest) -> bool:
 
     # Skip empty turns
     if not input_text and not output_text:
-        return False
+        return None
 
 
     graph_db = str(NIMA_DB_PATH)
@@ -567,20 +640,22 @@ async def _store_turn(req: MemorizeRequest) -> bool:
             cur = conn.execute(
                 """INSERT INTO memory_nodes
                    (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex)
-                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?)""",
+                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace)
+                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?)""",
                 (timestamp, input_text, summary_input, input_who,
-                 session_key, conversation_id, turn_id, workspace_path, lobe, input_memory_type, input_cortex),
+                 session_key, conversation_id, turn_id, workspace_path, lobe, input_memory_type, input_cortex,
+                 namespace),
             )
             input_id = cur.lastrowid
 
             cur = conn.execute(
                 """INSERT INTO memory_nodes
                    (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex)
-                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?)""",
+                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace)
+                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?)""",
                 (timestamp, output_text, summary_output,
-                 session_key, conversation_id, turn_id, workspace_path, lobe, output_memory_type, output_cortex),
+                 session_key, conversation_id, turn_id, workspace_path, lobe, output_memory_type, output_cortex,
+                 namespace),
             )
             output_id = cur.lastrowid
 
@@ -620,12 +695,12 @@ async def _store_turn(req: MemorizeRequest) -> bool:
                 if _node_text and _node_text.strip():
                     _track_task(_embed_and_index_node(_node_id, _node_text))
 
-            return True
+            return int(input_id) if input_id is not None else None
         finally:
             conn.close()
     except sqlite3.OperationalError as exc:
         logger.error("_store_turn: SQLite error: %s", exc)
-        return False
+        return None
 
 
 def _maybe_store_tool_calls(conn: Any, memory_id: int, tool_calls: List[ToolCallItem]) -> None:
@@ -664,12 +739,17 @@ def _maybe_store_tool_calls(conn: Any, memory_id: int, tool_calls: List[ToolCall
             logger.debug("_maybe_store_tool_calls: %s", exc)
 
 
-async def _store_with_boundary(req: "MemorizeRequest") -> bool:
+async def _store_with_boundary(req: "MemorizeRequest") -> Optional[int]:
     """
     Phase 8: Boundary-aware storage.
 
     Checks whether the conversation segment is complete before storing.
     Buffers messages mid-topic; flushes when boundary is detected.
+
+    Returns the input row id from _store_turn on flush, None when the
+    segment is still buffering or on error. Matching _store_turn's
+    contract so the /memorize handler can surface memory_id uniformly
+    across both paths.
     """
     try:
         from nima_core.cognition.boundary_detector import BoundaryDetector
@@ -698,7 +778,7 @@ async def _store_with_boundary(req: "MemorizeRequest") -> bool:
                     conversationId=req.conversationId,
                 )
                 return await _store_turn(flushed_req)
-        return False  # Not yet time to store; buffered
+        return None  # Not yet time to store; buffered
 
     except Exception as exc:
         logger.warning("_store_with_boundary: error, falling back to direct store: %s", exc)

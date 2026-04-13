@@ -167,6 +167,13 @@ def resolve_tier(tier: str) -> Optional[str]:
 # ─── Category Detection ──────────────────────────────────────────────────────
 
 CATEGORIES = {
+    # ─── General (fallback for unmatched) ──────────────────────────────────
+    "general": {
+        "patterns": [],  # No pattern match — only reached via explicit fallback
+        "tier": "balanced",
+        "actions": ["check_calendar", "recall_personal", "recall_research", "check_services"],
+    },
+
     # ─── Engineering ──────────────────────────────────────────────────────
     "coding": {
         "patterns": [r"coding|sprint|dev|technical|debug|refactor|implement|build|fix|PR|pull request|CI|typescript|python|rust|javascript"],

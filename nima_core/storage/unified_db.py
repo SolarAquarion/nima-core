@@ -150,6 +150,13 @@ _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("lobe", "TEXT"),      # Top-level domain (project/person/workspace)
     ("region", "TEXT"),    # Specific topic within lobe
     ("cortex", "TEXT"),    # Memory type class (facts/events/discoveries/preferences/advice)
+    # MCP namespace + dedup + surface metadata — canonicalized from runtime-only state
+    ("namespace", "TEXT DEFAULT 'lilu'"),   # Per-user memory isolation boundary
+    ("dedup_hash", "TEXT"),                 # namespace:hour_bucket:text hash for 1-hour dedup window
+    ("session_context", "TEXT"),            # Free-form session tag (e.g. "mcp", "cli", "api")
+    ("tags_json", "TEXT"),                  # JSON array of MCP-facing tags
+    ("importance", "REAL DEFAULT 0.5"),     # MCP-supplied 0..1 importance override
+    ("mcp_id", "TEXT"),                     # Claude Desktop-assigned correlation id
 )
 
 
@@ -240,7 +247,13 @@ def _create_schema(conn: Any) -> None:
             neighbor_mean_sim REAL,          -- SOMNI: mean similarity to neighbors
             lobe TEXT,                       -- Brain-spatial: top-level domain
             region TEXT,                     -- Brain-spatial: specific topic within lobe
-            cortex TEXT                      -- Brain-spatial: memory type class
+            cortex TEXT,                     -- Brain-spatial: memory type class
+            namespace TEXT DEFAULT 'lilu',   -- MCP: per-user memory isolation boundary
+            dedup_hash TEXT,                 -- MCP: namespace:hour_bucket:text hash (1h dedup window)
+            session_context TEXT,            -- MCP: free-form session tag ("mcp", "cli", "api")
+            tags_json TEXT,                  -- MCP: JSON array of user-facing tags
+            importance REAL DEFAULT 0.5,     -- MCP: 0..1 importance override
+            mcp_id TEXT                      -- MCP: Claude Desktop correlation id
         );
 
         -- Semantic edges between memories
@@ -600,6 +613,9 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_who ON memory_nodes(who);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_workspace ON memory_nodes(workspace_path);
         CREATE INDEX IF NOT EXISTS idx_mn_lobe_region ON memory_nodes(lobe, region);
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_namespace ON memory_nodes(namespace);
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_namespace_dedup ON memory_nodes(namespace, dedup_hash);
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_mcp_id ON memory_nodes(mcp_id);
         CREATE INDEX IF NOT EXISTS idx_mn_cortex ON memory_nodes(cortex);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_source ON memory_edges(source_id);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_target ON memory_edges(target_id);
