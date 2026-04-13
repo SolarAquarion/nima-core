@@ -735,7 +735,7 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
     }
   }, { priority: 10 });
 
-  // Legacy Hook 3: agent_end
+  // Legacy Hook 3: agent_end (may not fire in OpenClaw 2026.4.1+)
   api.on("agent_end", async (event, ctx) => {
     if (shouldSkip(ctx, cfg)) return;
 
@@ -772,6 +772,63 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
       } catch (err) {
         log.warn?.(`[nima-plugin] memorize failed (non-fatal): ${err.message}`);
       }
+    }
+  });
+
+  // Legacy Hook 3b: message_sent — backup for agent_end (OpenClaw 2026.4.1+)
+  // agent_end no longer fires for main-session conversations, so we capture on message_sent
+  api.on("message_sent", async (event, ctx) => {
+    if (shouldSkip(ctx, cfg)) return;
+    if (isSubagent(ctx)) return;
+    if (!event.success) return;
+    if (!cfg.memorizeEnabled) return;
+
+    // Build conversation from context.messages or event.messages
+    const messages = ctx.conversation || ctx.messages || event.messages || [];
+    if (!messages.length) return;
+
+    // Only capture if we have at least a user message and an assistant response
+    const hasUser = messages.some(m => (m.role || m.message?.role) === "user");
+    const hasAssistant = messages.some(m => (m.role || m.message?.role) === "assistant");
+    if (!hasUser || !hasAssistant) return;
+
+    const nimaMessages = toNimaMessages(messages, ctx);
+    const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
+    if (!nimaMessages.length) return;
+
+    const workspacePath = deriveWorkspaceFromContext(ctx);
+    try {
+      // PR #260 review (coderabbit major): the message_sent
+      // fallback exists precisely BECAUSE agent_end never fires
+      // for main-session conversations in OpenClaw 2026.4.1+.
+      // If we forwarded the user's `cfg.boundaryDetection === true`
+      // setting here, _store_with_boundary on the server would
+      // BUFFER the turn until a flush trigger… which never comes,
+      // because agent_end is dead. Short main-session conversations
+      // would silently never persist.
+      //
+      // Force boundaryDetection: false on this fallback so every
+      // turn lands via _store_turn directly. Boundary detection
+      // remains active on agent_end (subagent path), where this
+      // handler explicitly bails via isSubagent(ctx) above, so
+      // the two paths don't double-capture and the user's
+      // boundary-detection preference still applies where it can
+      // actually be flushed.
+      const result = await nimaApi.memorize({
+        messages: nimaMessages,
+        toolCalls: nimaToolCalls,
+        userId: cfg.userId || ctx.userId || ctx.senderId,
+        sessionKey: ctx.sessionKey,
+        conversationId: ctx.conversationId || ctx.channelId,
+        workspacePath: workspacePath,
+        boundaryDetection: false,
+        sessionEnded: false, // message_sent is per-turn, not session end
+      });
+      if (result.stored) {
+        log.debug?.(`[nima-plugin] Persisted turn via message_sent (${nimaMessages.length} msgs)`);
+      }
+    } catch (err) {
+      log.warn?.(`[nima-plugin] memorize via message_sent failed (non-fatal): ${err.message}`);
     }
   });
 }
