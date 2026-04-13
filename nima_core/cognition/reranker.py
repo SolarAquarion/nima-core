@@ -124,6 +124,58 @@ class CrossEncoderReranker:
     # Public API
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def normalize_scores(
+        scored: List[Tuple[int, float]],
+    ) -> List[Tuple[int, float]]:
+        """PR2b: min-max normalize raw reranker scores to [0, 1].
+
+        Raw cross-encoder scores live in different ranges depending
+        on the backend (ollama vs DeepInfra) and the query, so a
+        bare score has no meaning to the model. Normalizing lets
+        the API layer bucket scores into high/medium/low confidence
+        consistently across backends.
+
+        - Single-element lists collapse to score=1.0
+        - Constant-score lists (max == min, which includes but is
+          not limited to all-zero input) collapse to score=0.0 —
+          no relative quality signal is available, so everything is
+          rendered as "low" confidence downstream.
+        - Otherwise: score' = (score - min) / (max - min)
+
+        The order of the input is preserved; only the score values
+        are rewritten.
+        """
+        if not scored:
+            return []
+        if len(scored) == 1:
+            return [(scored[0][0], 1.0)]
+        scores_only = [s for _, s in scored]
+        lo = min(scores_only)
+        hi = max(scores_only)
+        if hi <= lo:
+            return [(mid, 0.0) for mid, _ in scored]
+        denom = hi - lo
+        return [(mid, (s - lo) / denom) for mid, s in scored]
+
+    @staticmethod
+    def confidence_bucket(normalized_score: float) -> str:
+        """Map a normalized [0, 1] score to a coarse confidence label.
+
+        > 0.8  → "high"
+        0.5–0.8 → "medium"
+        < 0.5  → "low"
+
+        These thresholds are pinned in the PR2b ralplan AC16 — they
+        are the contract the MCP client renders to the model so it
+        can decide how much to trust each recall result.
+        """
+        if normalized_score > 0.8:
+            return "high"
+        if normalized_score >= 0.5:
+            return "medium"
+        return "low"
+
     def rerank(
         self,
         query: str,

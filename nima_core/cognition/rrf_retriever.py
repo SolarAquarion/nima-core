@@ -665,6 +665,7 @@ class RRFRetriever:
         spatial_ids: Optional[set] = None,
         use_cortical_filter: bool = True,
         strict_spatial: Optional[bool] = None,
+        signal_counts: Optional[Dict[str, int]] = None,
     ) -> List[Tuple[int, float]]:
         """
         Run multi-signal RRF retrieval and return fused results.
@@ -807,11 +808,55 @@ class RRFRetriever:
                     namespaces=namespaces,
                 )
 
+        # PR2b: populate optional signal_counts output dict for the
+        # API layer's search_metadata.
+        #
+        # IMPORTANT (PR #259 review): these counts are AGGREGATED
+        # across all signals, NOT per-signal. The field names
+        # `semantic_candidates` / `symbolic_candidates` are kept
+        # for API contract stability but their actual semantics
+        # are:
+        #
+        #   semantic_candidates = number of UNIQUE memory ids
+        #     across all ranked_lists. Represents the size of the
+        #     UNION — the full set of memories the caller's query
+        #     reached before RRF fusion deduped and ranked them.
+        #     The "semantic" label is historical and does NOT mean
+        #     "vector-signal-only".
+        #
+        #   symbolic_candidates = TOTAL number of mids across all
+        #     ranked_lists, WITH DUPLICATES. An id that surfaces
+        #     in both the vector and keyword signals counts twice.
+        #     Represents the total work the retrievers did across
+        #     the signal stack, not any specific signal.
+        #
+        #   intersection_size = number of unique ids that appeared
+        #     in ≥2 signals. These are the strongest fusion
+        #     winners — high agreement across independent signals
+        #     is a strong relevance indicator.
+        #
+        # The SearchMetadata pydantic model in the API layer
+        # carries a matching "aggregate, not per-signal" comment.
+        # PR2c will refactor _run_parallel/_run_sequential to
+        # return a {signal_name: ranked_list} dict so true
+        # per-signal attribution becomes possible without
+        # breaking this contract.
+        if signal_counts is not None:
+            seen_counts: Dict[int, int] = {}
+            for rl in ranked_lists:
+                for mid in rl:
+                    seen_counts[mid] = seen_counts.get(mid, 0) + 1
+            signal_counts["semantic_candidates"] = len(seen_counts)
+            signal_counts["symbolic_candidates"] = sum(len(rl) for rl in ranked_lists)
+            signal_counts["intersection_size"] = sum(
+                1 for c in seen_counts.values() if c >= 2
+            )
+
         fused = reciprocal_rank_fusion(ranked_lists, k=self._k)
-        
+
         # Downweight generic prompts (Issue 3 fix)
         fused = self._downweight_generic_prompts(fused)
-        
+
         return fused[:top_k]
 
     def retrieve_ids(

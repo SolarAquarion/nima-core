@@ -172,8 +172,51 @@ class MemoryResult(BaseModel):
     summary: str
     text: str
     score: float
+    # PR2b: normalized score in [0, 1] derived from min-max scaling
+    # the reranker output, plus a coarse confidence bucket the
+    # model can render as "high|medium|low" without doing its own
+    # math. `score` stays as the raw RRF / reranker score for
+    # backwards-compatibility; the new `normalized_score` is what
+    # confidence is computed from.
+    normalized_score: Optional[float] = None
+    confidence: Optional[str] = None  # "high" | "medium" | "low"
     strength: float = 1.0
     is_ghost: bool = False
+
+
+class SearchMetadata(BaseModel):
+    """PR2b: per-query telemetry surfaced in /retrieve responses.
+
+    Lets the MCP client (and downstream debugging) understand
+    how a recall result was assembled — how many candidates the
+    retriever reached in total, how many overlapped across
+    signals, where time was spent — so the model can caveat
+    answers when the federation status is degraded or the
+    intersection is unusually small.
+
+    IMPORTANT (PR #259 review): the `semantic_candidates` and
+    `symbolic_candidates` field NAMES are historical but their
+    current SEMANTICS are AGGREGATED across every signal
+    (vector, keyword, graph, hebbian, response_patterns,
+    emotional), not per-signal. The retriever doesn't yet
+    attribute per-signal counts — PR2c will add that without
+    breaking this contract.
+    """
+    # Number of UNIQUE memory ids the query reached across every
+    # signal — the size of the union before RRF fusion. Despite
+    # the "semantic" name this is NOT vector-signal-only.
+    semantic_candidates: int = 0
+    # TOTAL number of mids the retriever produced across all
+    # signals, including duplicates — an id that surfaced in
+    # both the vector and keyword signals counts twice here.
+    # Despite the "symbolic" name this is NOT keyword-signal-only.
+    symbolic_candidates: int = 0
+    # Count of unique ids that appeared in ≥2 signals — the
+    # strongest fusion winners, where multiple independent
+    # signals agreed.
+    intersection_size: int = 0
+    search_time_ms: float = 0.0   # total /retrieve handler wall-clock
+    federation_status: str = "local-only"  # "complete" | "local-only" | "hub-degraded"
 
 
 class RetrieveResponse(BaseModel):
@@ -183,6 +226,7 @@ class RetrieveResponse(BaseModel):
     method: str
     elapsed_ms: float
     profile_summary: Optional[str] = None  # Phase 5: compressed profile context
+    search_metadata: Optional[SearchMetadata] = None  # PR2b
 
 
 class MemorizeResponse(BaseModel):
@@ -265,11 +309,13 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
             finally:
                 spatial_conn.close()
 
+        signal_counts: Dict[str, int] = {}
         raw_tuples = retriever.retrieve(
             req.query,
             namespaces=namespaces,
             top_k=retrieve_k,
             spatial_ids=spatial_ids,
+            signal_counts=signal_counts,
         )
 
         # Resolve (memory_id, score) tuples → full memory dicts.
@@ -277,8 +323,8 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         # in the SQL of every signal inside retriever.retrieve().
         raw_results = _resolve_memory_dicts(raw_tuples, top_k=retrieve_k)
         logger.debug(
-            "retrieve: raw_tuples=%d resolved=%d namespaces=%s",
-            len(raw_tuples), len(raw_results), sorted(namespaces),
+            "retrieve: raw_tuples=%d resolved=%d namespaces=%s signals=%s",
+            len(raw_tuples), len(raw_results), sorted(namespaces), signal_counts,
         )
 
         # Optional: filter by memory type (layer) if types specified
@@ -295,7 +341,23 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         if not req.skipRerank and len(raw_results) > 1 and elapsed_first_stage < 500:
             raw_results = _rerank_results(req.query, raw_results, req.topK)
 
-        memories = [_to_memory_result(r) for r in raw_results[: req.topK]]
+        # PR2b: normalize scores and bucket confidence on the final
+        # top_k slice. We do this on the post-rerank ordering so the
+        # min/max scaling reflects the actual fused-and-reranked
+        # quality of THIS query, not the pre-rerank quality. The
+        # normalized score is in [0, 1] and the bucket is
+        # high|medium|low per the contract documented on
+        # CrossEncoderReranker.confidence_bucket.
+        top_slice = raw_results[: req.topK]
+        if top_slice:
+            from nima_core.cognition.reranker import CrossEncoderReranker
+            score_pairs = [(idx, float(r.get("score", 0.0))) for idx, r in enumerate(top_slice)]
+            normalized = CrossEncoderReranker.normalize_scores(score_pairs)
+            for (orig_idx, norm_score), result_dict in zip(normalized, top_slice):
+                result_dict["normalized_score"] = norm_score
+                result_dict["confidence"] = CrossEncoderReranker.confidence_bucket(norm_score)
+
+        memories = [_to_memory_result(r) for r in top_slice]
         elapsed = (time.monotonic() - t0) * 1000
 
         logger.info("retrieve: query=%r topK=%d found=%d method=%s elapsed=%.1fms",
@@ -310,6 +372,16 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
             except Exception:
                 pass
 
+        # PR2b: build search_metadata from the real signal counts
+        # populated by the retriever (not hardcoded).
+        search_metadata = SearchMetadata(
+            semantic_candidates=int(signal_counts.get("semantic_candidates", 0)),
+            symbolic_candidates=int(signal_counts.get("symbolic_candidates", 0)),
+            intersection_size=int(signal_counts.get("intersection_size", 0)),
+            search_time_ms=round(elapsed, 2),
+            federation_status="local-only",  # PR4 will populate from sync state
+        )
+
         return RetrieveResponse(
             memories=memories,
             count=len(memories),
@@ -317,6 +389,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
             method=req.method,
             elapsed_ms=round(elapsed, 2),
             profile_summary=profile_summary or None,
+            search_metadata=search_metadata,
         )
 
     except ImportError as exc:
@@ -336,6 +409,22 @@ async def memorize(req: MemorizeRequest) -> MemorizeResponse:
     Reuses the same storage logic as the nima-memory plugin.
     """
     t0 = time.monotonic()
+
+    # PR2b: NAMESPACE_ADMIN_ALL is a reserved sentinel used by the
+    # retriever to grant cross-namespace read access for admin-style
+    # queries. Refuse to let any real user squat on the label by
+    # writing memories tagged with it. The sentinel must remain
+    # write-only at the API boundary (only constructed by trusted
+    # internal callers).
+    from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
+    if req.userId == NAMESPACE_ADMIN_ALL:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"userId {NAMESPACE_ADMIN_ALL!r} is a reserved admin "
+                "sentinel and cannot be used for memorize"
+            ),
+        )
 
     try:
         # Both storage paths return Optional[int]: the input row's id on
@@ -483,6 +572,7 @@ async def delete_memory(memory_id: int, namespace: str) -> Dict[str, Any]:
 def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
     """Convert recall result dict to MemoryResult schema."""
     raw_id = r.get("id") or r.get("memory_id")
+    raw_norm = r.get("normalized_score")
     return MemoryResult(
         id=int(raw_id) if raw_id is not None else None,
         turn_id=str(r.get("turn_id", "")),
@@ -492,6 +582,8 @@ def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
         summary=str(r.get("summary", ""))[:300],
         text=str(r.get("text", ""))[:4000],
         score=float(r.get("score", 0.0)),
+        normalized_score=float(raw_norm) if raw_norm is not None else None,
+        confidence=r.get("confidence"),
         strength=float(r.get("strength", 1.0)),
         is_ghost=bool(r.get("is_ghost", False)),
     )
@@ -602,15 +694,38 @@ def _filter_by_tool_name(
         return results  # Degrade gracefully
 
 
+def _compute_dedup_hash(namespace: str, hour_bucket: int, text: str) -> str:
+    """PR2b: Per-namespace, per-hour content hash for dedup detection.
+
+    Returns a short SHA-256 prefix derived from the tuple
+    (namespace, hour_bucket, normalized_text). Two writes that
+    differ only in the hour bucket produce different hashes — the
+    rolling 2-hour lookback in `_store_turn` catches the 23:59 →
+    00:01 boundary case by checking BOTH the current hour's hash
+    and the previous hour's hash before inserting.
+    """
+    import hashlib
+    payload = f"{namespace}:{hour_bucket}:{text.strip()}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     """
     Write conversation turn to graph.sqlite.
     Extracts input/output from messages, packages tool calls,
     then calls the existing Python storage layer.
 
-    Returns the input memory_nodes.id on success (so callers can surface
-    it to clients that need to reference the row later — e.g.
-    nima_forget), None on skip/empty/failure.
+    PR2b dedup: before inserting, computes a 2-hour rolling
+    dedup_hash window over (namespace, current_hour_bucket, text)
+    and (namespace, previous_hour_bucket, text). If either matches
+    an existing row in the same namespace, returns that row's id
+    instead of inserting a duplicate. This prevents double-saves
+    of the same content within roughly an hour, including the
+    23:59 → 00:01 boundary case.
+
+    Returns the input memory_nodes.id on success (so callers can
+    surface it to clients that need to reference the row later —
+    e.g. nima_forget), None on skip/empty/failure.
     """
     import sqlite3
     import secrets
@@ -625,6 +740,11 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     # any non-'lilu' caller's writes into the 'lilu' bucket. Now every
     # row is tagged with the caller's userId (or 'lilu' when unset,
     # preserving legacy hook-path behavior).
+    #
+    # PR2b: also reject the admin sentinel as a real userId so no
+    # human can squat on the cross-namespace admin label. The
+    # rejection happens at the API layer in `/memorize` before the
+    # request reaches this function — see the guard there.
     namespace = req.userId or "lilu"
 
     user_msgs = [m for m in req.messages if m.role == "user"]
@@ -662,20 +782,48 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     output_memory_type = infer_memory_type(output_text)
     output_cortex = classify_cortex(output_memory_type)
 
+    # PR2b: rolling 2-hour dedup window. Compute the hash for both
+    # the current and previous hour bucket so a write at 00:00:30
+    # still finds a duplicate written at 23:59:59 the day before.
+    # If either matches an existing input row in the same namespace,
+    # short-circuit and return that row's id.
+    current_hour = timestamp // (60 * 60 * 1000)
+    previous_hour = current_hour - 1
+    dedup_hash_current = _compute_dedup_hash(namespace, current_hour, input_text)
+    dedup_hash_previous = _compute_dedup_hash(namespace, previous_hour, input_text)
+
     try:
         conn = _create_nima_conn(timeout=5.0)
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("BEGIN TRANSACTION")
 
+            existing = conn.execute(
+                "SELECT id FROM memory_nodes "
+                "WHERE namespace = ? "
+                "  AND layer = 'input' "
+                "  AND is_ghost = 0 "
+                "  AND dedup_hash IN (?, ?) "
+                "ORDER BY id DESC LIMIT 1",
+                (namespace, dedup_hash_current, dedup_hash_previous),
+            ).fetchone()
+            if existing:
+                logger.info(
+                    "_store_turn: dedup hit namespace=%r existing_id=%d (rolling 2h window)",
+                    namespace, existing[0],
+                )
+                conn.commit()
+                return int(existing[0])
+
             cur = conn.execute(
                 """INSERT INTO memory_nodes
                    (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace)
-                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?)""",
+                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace,
+                    dedup_hash)
+                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
                 (timestamp, input_text, summary_input, input_who,
                  session_key, conversation_id, turn_id, workspace_path, lobe, input_memory_type, input_cortex,
-                 namespace),
+                 namespace, dedup_hash_current),
             )
             input_id = cur.lastrowid
 
