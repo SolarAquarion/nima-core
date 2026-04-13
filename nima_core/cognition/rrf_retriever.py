@@ -36,7 +36,9 @@ import re
 import struct
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
+
+from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
 
 import numpy as np
 
@@ -58,6 +60,57 @@ logger = logging.getLogger(__name__)
 
 # RRF rank-smoothing constant (standard default from the original paper)
 _RRF_K: int = 60
+
+
+def _build_namespace_filter(
+    namespaces: Set[str],
+    column: str = "mn.namespace",
+) -> Tuple[str, List[str]]:
+    """Return a (sql_fragment, bound_params) pair for fail-closed namespace filtering.
+
+    Args:
+        namespaces: The authorized namespace set from
+                    `resolve_read_namespaces(user_id)`.
+        column:     Fully-qualified SQL column to filter on
+                    (e.g. ``mn.namespace`` when the query joins
+                    `memory_nodes mn`, or ``namespace`` for a
+                    bare query against memory_nodes).
+
+    Returns:
+        ``(fragment, params)`` where:
+          - When ``NAMESPACE_ADMIN_ALL`` is in the set, fragment
+            is ``"1=1"`` (no filter) and params is empty — admin
+            queries see the whole corpus.
+          - Otherwise, fragment is ``"<column> IN (?, ?, ...)"``
+            with one placeholder per element, and params is the
+            sorted list of namespace strings (sorted for log
+            readability and deterministic parameter order).
+
+    Raises:
+        ValueError: when ``namespaces`` is None, empty, or any
+                    element is empty/non-string. Fail-closed: a
+                    caller that forgets to pass namespaces gets
+                    a ValueError, never an unscoped query.
+    """
+    if not namespaces:
+        raise ValueError(
+            "namespaces is required (got empty set); pass {user_id} for "
+            f"single-user reads or {{{NAMESPACE_ADMIN_ALL!r}}} for admin access"
+        )
+    cleaned: List[str] = []
+    for ns in namespaces:
+        if not isinstance(ns, str) or not ns.strip():
+            raise ValueError(
+                f"namespaces must contain non-empty strings; got element {ns!r}"
+            )
+        cleaned.append(ns.strip())
+
+    if NAMESPACE_ADMIN_ALL in cleaned:
+        return ("1=1", [])
+
+    sorted_ns = sorted(cleaned)
+    placeholders = ",".join("?" * len(sorted_ns))
+    return (f"{column} IN ({placeholders})", sorted_ns)
 
 # Relationship-question patterns for cross-persona memory expansion
 _RELATIONSHIP_RE = re.compile(
@@ -127,53 +180,70 @@ def _extract_relationship_subject(query: str) -> Optional[str]:
 def _get_cross_persona_memories(
     conn,
     subject_name: str,
+    namespaces: Set[str],
     exclude_wing: Optional[str] = None,
     limit: int = 30,
 ) -> set:
     """
     Find memories across ALL lobes that mention subject_name by name.
-    
+
     For relationship questions like "Who is Melissa to you?", the speaker's
     lobe (wing) is used for spatial filtering, but memories from OTHER lobes
     that mention the subject are also relevant — they provide the subject's
     perspective on the relationship.
-    
+
+    PR2a fail-closed: the namespace predicate is applied to EVERY row
+    returned by this helper, closing the bleed hole the spatial
+    prefilter used to have (cross-namespace memories with a matching
+    subject name would otherwise land in the RRF fusion as a standalone
+    spatial signal and bypass PR2a's per-signal SQL enforcement).
+
     Args:
         conn: Database connection
         subject_name: Lowercased subject keyword (e.g., "melissa")
+        namespaces: REQUIRED. Authorized namespace set from the caller.
         exclude_wing: Wing to exclude (the speaker's lobe — already covered)
         limit: Max memories to return per lobe expansion
-    
+
     Returns:
-        Set of memory IDs from other lobes that mention subject_name
+        Set of memory IDs from other lobes that mention subject_name,
+        restricted to the authorized namespace set.
     """
+    if not namespaces:
+        raise ValueError(
+            "_get_cross_persona_memories: namespaces is required"
+        )
+    # The shared builder raises ValueError on empty sets, short-
+    # circuits the admin sentinel, and emits sorted params for
+    # deterministic logging.
+    ns_sql, ns_params = _build_namespace_filter(namespaces)
     try:
+        like_pattern = f"%{subject_name}%"
         if exclude_wing:
-            rows = conn.execute(
-                """
-                SELECT id FROM memory_nodes
-                WHERE text LIKE '%' || :name || '%'
-                  AND is_ghost = 0
-                  AND lobe IS NOT NULL
-                  AND lobe != :exclude
-                ORDER BY timestamp DESC
-                LIMIT :limit
-                """,
-                {"name": subject_name, "exclude": exclude_wing, "limit": limit},
-            ).fetchall()
+            sql = (
+                "SELECT id FROM memory_nodes mn "
+                "WHERE text LIKE ? "
+                "  AND is_ghost = 0 "
+                "  AND lobe IS NOT NULL "
+                "  AND lobe != ? "
+                f"  AND {ns_sql} "
+                "ORDER BY timestamp DESC "
+                "LIMIT ?"
+            )
+            params = [like_pattern, exclude_wing] + ns_params + [limit]
         else:
-            rows = conn.execute(
-                """
-                SELECT id FROM memory_nodes
-                WHERE text LIKE '%' || :name || '%'
-                  AND is_ghost = 0
-                  AND lobe IS NOT NULL
-                ORDER BY timestamp DESC
-                LIMIT :limit
-                """,
-                {"name": subject_name, "limit": limit},
-            ).fetchall()
-        
+            sql = (
+                "SELECT id FROM memory_nodes mn "
+                "WHERE text LIKE ? "
+                "  AND is_ghost = 0 "
+                "  AND lobe IS NOT NULL "
+                f"  AND {ns_sql} "
+                "ORDER BY timestamp DESC "
+                "LIMIT ?"
+            )
+            params = [like_pattern] + ns_params + [limit]
+        rows = conn.execute(sql, params).fetchall()
+
         return {row[0] for row in rows}
     except Exception as exc:
         logger.debug("[ThalamicRoute] Cross-persona memory lookup failed: %s", exc)
@@ -272,8 +342,18 @@ class RRFRetriever:
     # Vector retrieval (SQLite cosine similarity)
     # ------------------------------------------------------------------
 
-    def _retrieve_vector(self, query: str, top_k: int) -> List[int]:
-        """Return ranked memory IDs via vec0 virtual table (O(log n)) with numpy fallback."""
+    def _retrieve_vector(self, query: str, top_k: int, namespaces: Set[str]) -> List[int]:
+        """Return ranked memory IDs via vec0 virtual table (O(log n)) with numpy fallback.
+
+        Fail-closed namespace enforcement (PR2a):
+        Both the vec0 path and the numpy fallback JOIN memory_nodes
+        and constrain `mn.namespace IN (?, ?, ...)`. Admin sentinel
+        short-circuits the filter via ``1=1``. The caller MUST
+        provide a non-empty namespace set; an empty set raises
+        ValueError before any SQL is issued.
+        """
+        ns_sql, ns_params = _build_namespace_filter(namespaces)
+
         try:
             query_vec = embed(query)
             query_arr = np.array(query_vec, dtype=np.float32)
@@ -281,33 +361,61 @@ class RRFRetriever:
             logger.debug("[rrf_retriever] Embedding failed: %s", exc)
             return []
 
-        # Fast path: use sqlite-vec vec0 virtual table index
-        # NOTE: vec0 returns distance (lower = more similar); numpy fallback uses
-        # cosine similarity (higher = more similar). Both paths return IDs in
-        # best-first order, which is all RRF needs (it only uses rank position).
+        # Fast path: use sqlite-vec vec0 virtual table index.
+        # vec0's MATCH operator can't be combined with arbitrary WHERE
+        # clauses on joined tables in a single statement, so we
+        # over-retrieve from vec0 (top_k * 4) then post-filter against
+        # memory_nodes via a second IN-clause query. The over-retrieval
+        # ratio of 4x is a defensive choice — if 75% of the top hits
+        # belong to other namespaces, the user still gets `top_k`
+        # results from their own. Documented as a perf tradeoff in
+        # the PR2a ADR; PR2b's recall test verifies the ratio is
+        # sufficient under realistic federation densities.
         if _HAS_SQLITE_VEC:
             try:
                 conn = get_unified_conn(self._db_path)
                 try:
+                    over_k = top_k * 4
                     emb_blob = struct.pack(f"{len(query_arr)}f", *query_arr)
-                    rows = conn.execute(
+                    raw_rows = conn.execute(
                         "SELECT memory_id, distance FROM memories_vec "
-                        f"WHERE embedding MATCH ? ORDER BY distance LIMIT {top_k}",
+                        f"WHERE embedding MATCH ? ORDER BY distance LIMIT {over_k}",
                         (emb_blob,),
                     ).fetchall()
-                    return [row[0] for row in rows]
+                    if not raw_rows:
+                        return []
+                    candidate_ids = [row[0] for row in raw_rows]
+                    # Post-filter by namespace: the canonical path is
+                    # always to ask memory_nodes, never to trust an
+                    # unfiltered intermediate result.
+                    id_placeholders = ",".join("?" * len(candidate_ids))
+                    sql = (
+                        f"SELECT id FROM memory_nodes mn "
+                        f"WHERE id IN ({id_placeholders}) AND {ns_sql}"
+                    )
+                    allowed_rows = conn.execute(
+                        sql, list(candidate_ids) + ns_params,
+                    ).fetchall()
+                    allowed = {row[0] for row in allowed_rows}
+                    # Preserve vec0's ordering for the IDs that survived.
+                    ordered = [mid for mid in candidate_ids if mid in allowed]
+                    return ordered[:top_k]
                 finally:
                     conn.close()
             except Exception as exc:
                 logger.debug("[rrf_retriever] vec0 query failed, falling back to numpy: %s", exc)
 
-        # Fallback: full table scan with numpy cosine similarity
+        # Fallback: full-table cosine scan, with the SAME namespace
+        # filter applied at SELECT time so we never even compute
+        # similarity for rows the caller can't read.
         try:
             conn = get_unified_conn(self._db_path)
             try:
-                rows = conn.execute(
-                    "SELECT id, embedding FROM memory_nodes WHERE embedding IS NOT NULL"
-                ).fetchall()
+                sql = (
+                    "SELECT id, embedding FROM memory_nodes mn "
+                    f"WHERE embedding IS NOT NULL AND {ns_sql}"
+                )
+                rows = conn.execute(sql, ns_params).fetchall()
             finally:
                 conn.close()
         except Exception as exc:
@@ -332,7 +440,9 @@ class RRFRetriever:
         scored.sort(reverse=True)
         return [row_id for _, row_id in scored[:top_k]]
 
-    def _retrieve_response_patterns(self, query: str, top_k: int) -> List[int]:
+    def _retrieve_response_patterns(
+        self, query: str, top_k: int, namespaces: Set[str]
+    ) -> List[int]:
         affects = detect_affect_from_text(query)
         if not affects:
             return []
@@ -342,22 +452,42 @@ class RRFRetriever:
             return []
 
         user_affect_sig = f"{dominant_affect}-{float(intensity):.1f}"
+        ns_sql, ns_params = _build_namespace_filter(namespaces)
 
         try:
             conn = get_unified_conn(self._db_path)
             try:
-                return get_memories_by_response_pattern(
+                # Helper returns memory IDs without namespace context;
+                # post-filter via memory_nodes to enforce the caller's
+                # authorized set. Over-fetch by 4x so the survivor
+                # count after filtering still meets top_k.
+                raw_ids = get_memories_by_response_pattern(
                     conn,
                     user_affect_sig=user_affect_sig,
-                    limit=top_k,
+                    limit=top_k * 4,
                 )
+                if not raw_ids:
+                    return []
+                id_placeholders = ",".join("?" * len(raw_ids))
+                sql = (
+                    f"SELECT id FROM memory_nodes mn "
+                    f"WHERE id IN ({id_placeholders}) AND {ns_sql}"
+                )
+                allowed_rows = conn.execute(
+                    sql, list(raw_ids) + ns_params,
+                ).fetchall()
+                allowed = {row[0] for row in allowed_rows}
+                ordered = [mid for mid in raw_ids if mid in allowed]
+                return ordered[:top_k]
             finally:
                 conn.close()
         except Exception as exc:
             logger.debug("[rrf_retriever] response-pattern lookup failed: %s", exc)
             return []
 
-    def _retrieve_emotional(self, query: str, top_k: int) -> List[int]:
+    def _retrieve_emotional(
+        self, query: str, top_k: int, namespaces: Set[str]
+    ) -> List[int]:
         """
         Retrieve memories based on emotional resonance with the query.
         
@@ -406,17 +536,36 @@ class RRFRetriever:
         else:
             valence_filter = None
         
-        # Retrieve affectively resonant memories
+        # Retrieve affectively resonant memories, then post-filter by
+        # namespace via memory_nodes. Over-fetch by 4x so the
+        # survivors after namespace pruning still meet top_k.
+        ns_sql, ns_params = _build_namespace_filter(namespaces)
         try:
             conn = get_unified_conn(self._db_path)
             try:
                 results = retrieve_affectively_resonant_memories(
                     conn,
                     target_affect=affect_vector,
-                    top_k=top_k,
+                    top_k=top_k * 4,
                     valence_filter=valence_filter,
                 )
-                return [r["id"] for r in results if r.get("affect_match_score", 0) > 0.3]
+                candidate_ids = [
+                    r["id"] for r in results
+                    if r.get("affect_match_score", 0) > 0.3
+                ]
+                if not candidate_ids:
+                    return []
+                id_placeholders = ",".join("?" * len(candidate_ids))
+                sql = (
+                    f"SELECT id FROM memory_nodes mn "
+                    f"WHERE id IN ({id_placeholders}) AND {ns_sql}"
+                )
+                allowed_rows = conn.execute(
+                    sql, list(candidate_ids) + ns_params,
+                ).fetchall()
+                allowed = {row[0] for row in allowed_rows}
+                ordered = [mid for mid in candidate_ids if mid in allowed]
+                return ordered[:top_k]
             finally:
                 conn.close()
         except Exception as exc:
@@ -439,6 +588,7 @@ class RRFRetriever:
         speaker_lobe: str,
         subject_lobe: str,
         top_k: int = 20,
+        namespaces: Optional[Set[str]] = None,
     ) -> List[int]:
         """
         Keyword search for relationship questions across ALL lobes.
@@ -466,35 +616,35 @@ class RRFRetriever:
         """
         if not subject_name:
             return []
+        if not namespaces:
+            raise ValueError("namespaces is required for relationship retrieval")
+        ns_sql, ns_params = _build_namespace_filter(namespaces, column="namespace")
         try:
-            # Order by lobe relevance: person_user first (facts about the person),
-            # then speaker's lobe (direct relationship memories), then everything else.
-            # This ensures the most relationship-relevant memories rank highest.
+            # Order by lobe relevance: person_user first (facts about
+            # the person), then speaker's lobe, then everything else.
+            # The namespace filter ensures relationship reads stay
+            # inside the caller's authorized set even when a name
+            # appears in multiple tenants' memories.
             conn = get_unified_conn(self._db_path)
             try:
-                rows = conn.execute(
-                    """
-                    SELECT id, lobe, timestamp FROM memory_nodes
-                    WHERE text LIKE '%' || :name || '%'
-                      AND is_ghost = 0
-                      AND lobe IS NOT NULL
-                    ORDER BY
-                      CASE lobe
-                        WHEN 'person_user' THEN 1
-                        WHEN :speaker THEN 2
-                        WHEN :subject_lobe THEN 3
-                        ELSE 4
-                      END,
-                      timestamp DESC
-                    LIMIT :limit
-                    """,
-                    {
-                        "name": subject_name,
-                        "speaker": speaker_lobe,
-                        "subject_lobe": subject_lobe,
-                        "limit": top_k,
-                    },
-                ).fetchall()
+                sql = (
+                    "SELECT id, lobe, timestamp FROM memory_nodes "
+                    "WHERE text LIKE ? "
+                    "  AND is_ghost = 0 "
+                    "  AND lobe IS NOT NULL "
+                    f"  AND {ns_sql} "
+                    "ORDER BY "
+                    "  CASE lobe "
+                    "    WHEN 'person_user' THEN 1 "
+                    "    WHEN ? THEN 2 "
+                    "    WHEN ? THEN 3 "
+                    "    ELSE 4 "
+                    "  END, "
+                    "  timestamp DESC "
+                    "LIMIT ?"
+                )
+                params = [f"%{subject_name}%"] + ns_params + [speaker_lobe, subject_lobe, top_k]
+                rows = conn.execute(sql, params).fetchall()
                 return [row[0] for row in rows]
             finally:
                 conn.close()
@@ -509,6 +659,7 @@ class RRFRetriever:
     def retrieve(
         self,
         query: str,
+        namespaces: Optional[Set[str]] = None,
         top_k: int = 7,
         methods: Optional[List[str]] = None,
         spatial_ids: Optional[set] = None,
@@ -520,6 +671,17 @@ class RRFRetriever:
 
         Args:
             query:       Natural-language query string.
+            namespaces:  REQUIRED. Set of namespace strings the caller
+                         is authorized to read. Built by
+                         ``resolve_read_namespaces(user_id)`` at the
+                         API boundary — typically ``{user_id}`` for
+                         single-user calls, ``{user_id, *groups}`` for
+                         group-aware calls, ``{NAMESPACE_ADMIN_ALL}``
+                         for admin access. An empty set or None
+                         raises ValueError before any SQL fires.
+                         This is the PR2a fail-closed contract: every
+                         SQL-issuing retriever inside this call expands
+                         the set into ``WHERE mn.namespace IN (?, ...)``.
             top_k:       Number of fused results to return.
             methods:     Subset of
                          ``["vector", "keyword", "graph", "hebbian", "response_patterns"]``
@@ -531,29 +693,40 @@ class RRFRetriever:
                          regions from the query using the thalamic routing
                          mechanism and pre-filter retrieval candidates.
                          Provides ~34% recall boost per MemPalace evidence.
-            strict_spatial: Controls how spatial filtering is applied:
-                         - ``True`` (strict mode): Intersect all signals with
-                           spatial_ids. Fast (~0ms overhead) but risks recall
-                           drop if spatial filter is too narrow.
-                         - ``False`` (boost mode, default): Add spatial_ids as
-                           an extra RRF signal with high weight. Maintains
-                           100% recall, adds ~20ms overhead.
-                         - ``None`` (auto mode): Adaptive selection based on
-                           spatial coverage. If spatial filter returns >50%
-                           of total memories, use strict mode (fast, still
-                           comprehensive). If <10%, use boost mode (avoid
-                           over-filtering). Auto-selects based on data coverage.
+            strict_spatial: Controls how spatial filtering is applied
+                         (see ralplan PR2 step 5 for the auto-mode
+                         coverage heuristic).
 
         Returns:
             List of (memory_id, rrf_score) tuples, best first.
+
+        Raises:
+            ValueError: when ``namespaces`` is None, empty, or
+                        contains empty/non-string elements.
         """
+        # Fail-closed: a caller that forgets to pass namespaces gets
+        # a ValueError, never an unscoped query. Validated up front
+        # before any SQL fires.
+        if namespaces is None:
+            raise ValueError(
+                "namespaces is required; use {user_id} for single-user reads "
+                f"or {{{NAMESPACE_ADMIN_ALL!r}}} for admin access"
+            )
+        # Run validation eagerly so the helper raises here, not deeper
+        # in a sub-retriever where the error would be harder to trace.
+        _build_namespace_filter(namespaces)
+
         if not query or not query.strip():
             return []
 
-        # Thalamic route: detect brain regions and build spatial filter
+        # Thalamic route: detect brain regions and build spatial filter.
+        # PR2a critical fix (coderabbit #258): pass namespaces so the
+        # spatial prefilter SQL intersects with the authorized set
+        # BEFORE spatial_ids reach _apply_spatial_strategy as an RRF
+        # signal.
         prefiltered_spatial_ids = spatial_ids
         if use_cortical_filter and spatial_ids is None:
-            prefiltered_spatial_ids = self._thalamic_route(query)
+            prefiltered_spatial_ids = self._thalamic_route(query, namespaces)
 
         enabled = (
             set(methods)
@@ -597,6 +770,7 @@ class RRFRetriever:
                 speaker_lobe=speaker_lobe or "",
                 subject_lobe=actual_subject_lobe,
                 top_k=20,
+                namespaces=namespaces,
             )
             ranked_lists = [relationship_ids] if relationship_ids else []
 
@@ -606,9 +780,9 @@ class RRFRetriever:
             # This avoids overly restrictive filtering that would silence
             # relevant vector/graph/hebbian hits that keyword missed.
             if self._parallel:
-                other_lists = self._run_parallel(query, enabled)
+                other_lists = self._run_parallel(query, enabled, namespaces)
             else:
-                other_lists = self._run_sequential(query, enabled)
+                other_lists = self._run_sequential(query, enabled, namespaces)
 
             for other_list in other_lists:
                 if other_list:
@@ -621,13 +795,16 @@ class RRFRetriever:
         else:
             # Normal retrieval: all signals + spatial filtering
             if self._parallel:
-                ranked_lists = self._run_parallel(query, enabled)
+                ranked_lists = self._run_parallel(query, enabled, namespaces)
             else:
-                ranked_lists = self._run_sequential(query, enabled)
+                ranked_lists = self._run_sequential(query, enabled, namespaces)
 
             if prefiltered_spatial_ids is not None:
                 ranked_lists = self._apply_spatial_strategy(
-                    ranked_lists, prefiltered_spatial_ids, strict_spatial
+                    ranked_lists,
+                    prefiltered_spatial_ids,
+                    strict_spatial,
+                    namespaces=namespaces,
                 )
 
         fused = reciprocal_rank_fusion(ranked_lists, k=self._k)
@@ -640,6 +817,7 @@ class RRFRetriever:
     def retrieve_ids(
         self,
         query: str,
+        namespaces: Optional[Set[str]] = None,
         top_k: int = 7,
         methods: Optional[List[str]] = None,
         spatial_ids: Optional[set] = None,
@@ -651,6 +829,7 @@ class RRFRetriever:
 
         Args:
             query:       Search query.
+            namespaces:  REQUIRED. See `retrieve()` for semantics.
             top_k:       Number of results.
             methods:     Optional method subset.
             spatial_ids: Optional brain-spatial pre-filter set.
@@ -659,14 +838,29 @@ class RRFRetriever:
 
         Returns:
             List of memory IDs, best first.
+
+        Raises:
+            ValueError: when ``namespaces`` is None or empty.
         """
-        return [mid for mid, _ in self.retrieve(query, top_k=top_k, methods=methods, spatial_ids=spatial_ids, use_cortical_filter=use_cortical_filter, strict_spatial=strict_spatial)]
+        return [
+            mid for mid, _ in self.retrieve(
+                query,
+                namespaces=namespaces,
+                top_k=top_k,
+                methods=methods,
+                spatial_ids=spatial_ids,
+                use_cortical_filter=use_cortical_filter,
+                strict_spatial=strict_spatial,
+            )
+        ]
 
     # ------------------------------------------------------------------
     # Internal orchestration
     # ------------------------------------------------------------------
 
-    def _run_parallel(self, query: str, enabled: set) -> List[List[int]]:
+    def _run_parallel(
+        self, query: str, enabled: set, namespaces: Set[str]
+    ) -> List[List[int]]:
         """Run all enabled retrieval methods concurrently."""
         ranked_lists: List[List[int]] = []
 
@@ -675,23 +869,25 @@ class RRFRetriever:
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             if "vector" in enabled:
                 futures["vector"] = pool.submit(
-                    self._retrieve_vector, query, self._vector_top_k
+                    self._retrieve_vector, query, self._vector_top_k, namespaces
                 )
             if "keyword" in enabled and self._keyword.available:
                 futures["keyword"] = pool.submit(
-                    self._keyword.retrieve, query, self._keyword_top_k
+                    self._keyword.retrieve, query, self._keyword_top_k, namespaces
                 )
             if "response_patterns" in enabled:
                 futures["response_patterns"] = pool.submit(
                     self._retrieve_response_patterns,
                     query,
                     self._response_pattern_top_k,
+                    namespaces,
                 )
             if "emotional" in enabled:
                 futures["emotional"] = pool.submit(
                     self._retrieve_emotional,
                     query,
                     self._emotional_top_k,
+                    namespaces,
                 )
 
             # Resolve vector results first so graph can use them as seeds.
@@ -706,11 +902,13 @@ class RRFRetriever:
 
             if "graph" in enabled and self._graph.available and vector_ids:
                 futures["graph"] = pool.submit(
-                    self._graph.retrieve, vector_ids[:20], self._graph_top_k
+                    self._graph.retrieve, vector_ids[:20], self._graph_top_k, namespaces
                 )
 
             if "hebbian" in enabled and vector_ids:
-                futures["hebbian"] = pool.submit(self._get_hebbian_ranked, vector_ids)
+                futures["hebbian"] = pool.submit(
+                    self._get_hebbian_ranked, vector_ids, namespaces
+                )
 
             # Collect remaining futures
             for name in ("keyword", "response_patterns", "emotional", "graph", "hebbian"):
@@ -724,38 +922,44 @@ class RRFRetriever:
 
         return ranked_lists
 
-    def _run_sequential(self, query: str, enabled: set) -> List[List[int]]:
+    def _run_sequential(
+        self, query: str, enabled: set, namespaces: Set[str]
+    ) -> List[List[int]]:
         """Run all enabled retrieval methods one at a time."""
         ranked_lists: List[List[int]] = []
 
         vector_ids: List[int] = []
         if "vector" in enabled:
-            vector_ids = self._retrieve_vector(query, self._vector_top_k)
+            vector_ids = self._retrieve_vector(query, self._vector_top_k, namespaces)
             if vector_ids:
                 ranked_lists.append(vector_ids)
 
         if "keyword" in enabled and self._keyword.available:
-            kw = self._keyword.retrieve(query, self._keyword_top_k)
+            kw = self._keyword.retrieve(query, self._keyword_top_k, namespaces)
             if kw:
                 ranked_lists.append(kw)
 
         if "response_patterns" in enabled:
-            rp = self._retrieve_response_patterns(query, self._response_pattern_top_k)
+            rp = self._retrieve_response_patterns(
+                query, self._response_pattern_top_k, namespaces
+            )
             if rp:
                 ranked_lists.append(rp)
 
         if "graph" in enabled and self._graph.available and vector_ids:
-            gr = self._graph.retrieve(vector_ids[:20], self._graph_top_k)
+            gr = self._graph.retrieve(vector_ids[:20], self._graph_top_k, namespaces)
             if gr:
                 ranked_lists.append(gr)
 
         if "hebbian" in enabled and vector_ids:
-            hb = self._get_hebbian_ranked(vector_ids)
+            hb = self._get_hebbian_ranked(vector_ids, namespaces)
             if hb:
                 ranked_lists.append(hb)
 
         if "emotional" in enabled:
-            em = self._retrieve_emotional(query, self._emotional_top_k)
+            em = self._retrieve_emotional(
+                query, self._emotional_top_k, namespaces
+            )
             if em:
                 ranked_lists.append(em)
 
@@ -765,7 +969,9 @@ class RRFRetriever:
     # Thalamic Routing (Cortical Pre-Filter)
     # ------------------------------------------------------------------
 
-    def _thalamic_route(self, query: str) -> Optional[set]:
+    def _thalamic_route(
+        self, query: str, namespaces: Set[str]
+    ) -> Optional[set]:
         """
         Thalamic routing: detect brain regions from query and build
         spatial filter set for memory_ids.
@@ -775,13 +981,31 @@ class RRFRetriever:
         then uses the HippocampalQueryBuilder to generate SQL that
         filters memory_nodes by spatial metadata.
 
+        PR2a fail-closed (coderabbit #258 critical fix): the spatial
+        pre-filter was bypassing the namespace contract because it
+        fetched IDs from a raw SELECT that didn't include the
+        namespace predicate. Any cross-namespace memory with a
+        matching wing/room/hall would then land in the RRF signal
+        stack as a "spatial" signal and reach fusion without per-
+        signal enforcement. Now the namespace filter is applied at
+        the spatial query level AND propagated into the cross-
+        persona expansion path.
+
         Args:
-            query: Natural language query string.
+            query:      Natural language query string.
+            namespaces: REQUIRED. Authorized namespace set. Every
+                        spatial-prefilter ID returned has already
+                        been intersected with this set at the SQL
+                        level.
 
         Returns:
-            Set of memory_ids matching the spatial filter, or None if
-            no spatial regions detected (global search).
+            Set of memory_ids matching the spatial filter AND the
+            authorized namespace set, or None if no spatial regions
+            detected (global search).
         """
+        if not namespaces:
+            raise ValueError("_thalamic_route: namespaces is required")
+
         # Use cortical filter to detect brain regions
         regions = self._cortical_filter.detect_all_regions(query)
         wing = regions.get("wing")
@@ -802,50 +1026,59 @@ class RRFRetriever:
             return None
 
         # Build spatial SQL query using hippocampal builder
-        sql, params = self._hippocampal_builder.build_spatial_query(
+        spatial_sql, spatial_params = self._hippocampal_builder.build_spatial_query(
             wing=wing, room=room, hall=hall
         )
 
-        if sql is None:
+        if spatial_sql is None:
             return None
 
-        # Execute query against database using parameterized query
+        ns_sql, ns_params = _build_namespace_filter(namespaces)
+
+        # Execute query against database using parameterized query.
+        # The namespace predicate wraps the hippocampal SQL fragment
+        # so both the spatial and tenant constraints apply in one
+        # statement — no separate post-filter pass, no bleed window.
         try:
             conn = get_unified_conn(self._db_path)
             try:
-                # Parameterized SELECT — sql is safe (from internal builder)
-                # but we use execute() params for defense-in-depth
+                full_sql = (
+                    f"SELECT id FROM memory_nodes mn WHERE ({spatial_sql}) AND {ns_sql}"
+                )
                 rows = conn.execute(
-                    f"SELECT id FROM memory_nodes WHERE {sql}",
-                    params,
+                    full_sql, list(spatial_params) + ns_params,
                 ).fetchall()
                 # Use dict.fromkeys to preserve SQL result order while deduplicating.
-                # The set-like update() below also preserves insertion order of first occurrence.
                 spatial_ids = list(dict.fromkeys(row[0] for row in rows))
-                
-                # Cross-persona expansion for relationship questions:
-                # "Who is X to you?" retrieves the SPEAKER's lobe for memories about X,
-                # but should ALSO include memories from OTHER lobes that mention X by name.
-                # This brings in e.g. Melissa's perspective on her relationship with David.
+
+                # Cross-persona expansion for relationship questions.
+                # Must run with the same authorized namespace set so
+                # "Who is Melissa to you?" can't reach Melissa
+                # memories in a tenant the caller isn't part of.
                 subject_name = _extract_relationship_subject(query)
                 if subject_name:
-                    cross_persona_ids = _get_cross_persona_memories(conn, subject_name, exclude_wing=wing)
+                    cross_persona_ids = _get_cross_persona_memories(
+                        conn,
+                        subject_name,
+                        namespaces=namespaces,
+                        exclude_wing=wing,
+                    )
                     if cross_persona_ids:
-                        # Merge while preserving spatial_ids order (spatial first, cross-persona appended)
                         existing = set(spatial_ids)
-                        spatial_ids.extend(x for x in cross_persona_ids if x not in existing)
+                        spatial_ids.extend(
+                            x for x in cross_persona_ids if x not in existing
+                        )
                         logger.info(
                             "[ThalamicRoute] Cross-persona expansion: +%d memories "
-                            "mentioning '%s' from other lobes",
+                            "mentioning '%s' from other lobes (namespace-scoped)",
                             len(cross_persona_ids), subject_name,
                         )
-                
+
                 logger.info(
-                    "[ThalamicRoute] Spatial filter matched %d memories (wing=%s, room=%s, hall=%s)",
+                    "[ThalamicRoute] Spatial filter matched %d memories "
+                    "(wing=%s, room=%s, hall=%s, ns=%s)",
                     len(spatial_ids),
-                    wing,
-                    room,
-                    hall,
+                    wing, room, hall, sorted(namespaces),
                 )
                 return spatial_ids if spatial_ids else None
             finally:
@@ -854,22 +1087,47 @@ class RRFRetriever:
             logger.debug("[ThalamicRoute] Spatial query failed: %s", exc)
             return None
 
-    def _get_hebbian_ranked(self, vector_ids: List[int]) -> List[int]:
+    def _get_hebbian_ranked(
+        self, vector_ids: List[int], namespaces: Set[str]
+    ) -> List[int]:
         """
         Use HebbianGraphUpdater to produce a Hebbian-ranked list.
 
         Takes the top half of vector_ids as "top results" and scores
-        all vector_ids by Hebbian co-activation strength.
+        all vector_ids by Hebbian co-activation strength. The output
+        is filtered against the caller's authorized namespace set so
+        any boosted IDs that belong to other tenants are dropped.
 
-        Returns:
-            List of memory IDs sorted by Hebbian boost score, descending.
+        PR2a fail-closed semantics: vector_ids are already namespace-
+        scoped (they came from `_retrieve_vector` which applied the
+        same filter), so this method's filter is defense-in-depth —
+        it catches edges where the hebbian boost surfaces a node
+        whose namespace differs from the seed.
         """
         if not vector_ids:
             return []
+        ns_sql, ns_params = _build_namespace_filter(namespaces)
         try:
             top_half = vector_ids[: max(1, len(vector_ids) // 2)]
             boost = self._hebbian.get_hebbian_boost(vector_ids, top_half)
-            return sorted(boost.keys(), key=lambda n: boost[n], reverse=True)
+            ranked = sorted(boost.keys(), key=lambda n: boost[n], reverse=True)
+            if not ranked:
+                return []
+            # Defense-in-depth: filter the boosted IDs by namespace.
+            conn = get_unified_conn(self._db_path)
+            try:
+                id_placeholders = ",".join("?" * len(ranked))
+                sql = (
+                    f"SELECT id FROM memory_nodes mn "
+                    f"WHERE id IN ({id_placeholders}) AND {ns_sql}"
+                )
+                allowed_rows = conn.execute(
+                    sql, list(ranked) + ns_params,
+                ).fetchall()
+            finally:
+                conn.close()
+            allowed = {row[0] for row in allowed_rows}
+            return [mid for mid in ranked if mid in allowed]
         except Exception as exc:
             logger.debug("[rrf_retriever] Hebbian boost failed: %s", exc)
             return []
@@ -883,6 +1141,7 @@ class RRFRetriever:
         ranked_lists: List[List[int]],
         spatial_ids: Union[set, List[int]],
         strict_spatial: Optional[bool],
+        namespaces: Optional[Set[str]] = None,
     ) -> List[List[int]]:
         """
         Apply spatial filtering strategy based on strict_spatial mode.
@@ -897,8 +1156,21 @@ class RRFRetriever:
 
         Args:
             ranked_lists:  Current RRF signal lists from retrieval methods.
-            spatial_ids:   Set of spatially-filtered memory IDs.
+            spatial_ids:   Set of spatially-filtered memory IDs (already
+                           namespace-scoped by `_thalamic_route` or the
+                           API-layer `get_memory_ids_by_spatial` call).
             strict_spatial: Filtering strategy (True/False/None for auto).
+            namespaces:    PR2a round-2 fix (coderabbit PR #258 major):
+                           used as the denominator for auto-mode coverage.
+                           `spatial_ids` is already tenant-scoped, so
+                           comparing its length against the WHOLE corpus
+                           would under-estimate coverage and bias auto
+                           mode toward `boost` even when the spatial
+                           filter actually covers most of what the caller
+                           can read. Passing the caller's namespaces set
+                           lets `_count_total_memories` restrict its
+                           COUNT(*) to the authorized tenant(s) for a
+                           fair coverage ratio.
 
         Returns:
             Modified ranked_lists with spatial strategy applied.
@@ -909,7 +1181,7 @@ class RRFRetriever:
 
         # Auto mode: decide based on spatial coverage
         if strict_spatial is None:
-            total_memories = self._count_total_memories()
+            total_memories = self._count_total_memories(namespaces=namespaces)
             spatial_ratio = len(spatial_ids) / max(1, total_memories)
 
             if spatial_ratio > 0.50:
@@ -964,17 +1236,52 @@ class RRFRetriever:
             )
             return ranked_lists
 
-    def _count_total_memories(self) -> int:
+    def _count_total_memories(
+        self, namespaces: Optional[Set[str]] = None
+    ) -> int:
         """
         Count total memories in the database for coverage ratio calculation.
 
-        Returns:
-            Total number of memory_nodes rows.
+        PR2a round-2 fix (coderabbit PR #258 major): when a
+        namespace set is passed, restrict the count to the
+        authorized tenant(s) so the spatial auto-mode denominator
+        matches the numerator (which is `_thalamic_route`'s
+        namespace-filtered spatial_ids). Without this, a tenant
+        with a small slice of a large multi-tenant corpus would
+        always see spatial_ratio near 0 and get pushed into boost
+        mode even when their spatial filter actually covered 80%
+        of their own memories.
+
+        When `namespaces` is None or empty we fall back to the
+        global count — preserves legacy behavior for the hook
+        path that doesn't have a user_id.
         """
         try:
             conn = get_unified_conn(self._db_path)
             try:
-                row = conn.execute("SELECT COUNT(*) FROM memory_nodes").fetchone()
+                if namespaces:
+                    # Round 3 fix (coderabbit PR #258 major):
+                    # route through the shared namespace-filter
+                    # helper so input normalization matches the rest
+                    # of the retriever. Passing `{" alice "}` now
+                    # strips the whitespace (just like every other
+                    # SQL path) instead of treating it as a
+                    # zero-match set and flipping the spatial
+                    # auto-mode to the wrong branch.
+                    ns_sql, ns_params = _build_namespace_filter(
+                        namespaces, column="namespace",
+                    )
+                    if ns_sql == "1=1":
+                        row = conn.execute(
+                            "SELECT COUNT(*) FROM memory_nodes"
+                        ).fetchone()
+                    else:
+                        row = conn.execute(
+                            f"SELECT COUNT(*) FROM memory_nodes WHERE {ns_sql}",
+                            ns_params,
+                        ).fetchone()
+                else:
+                    row = conn.execute("SELECT COUNT(*) FROM memory_nodes").fetchone()
                 return row[0] if row else 0
             finally:
                 conn.close()

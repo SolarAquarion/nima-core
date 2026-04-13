@@ -214,41 +214,72 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
 
     try:
         from nima_core.cognition.rrf_retriever import RRFRetriever
+        from nima_core.mcp_server.namespace_resolver import resolve_read_namespaces
 
         retriever = RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
         # Over-retrieve 3x for reranker candidate pool
         retrieve_k = max(req.topK * 3, 30) if not req.skipRerank else req.topK
 
-        # Brain-spatial pre-filter: resolve candidate ID set before RRF signals fire
+        # PR2a fail-closed namespace resolution. PR2a round-3
+        # hardening (coderabbit PR #258 major):
+        #
+        # - Whitespace-only userId values (`"   "`) are treated as
+        #   missing, not as a real tenant identifier. The prior
+        #   `req.userId or "lilu"` would treat `"   "` as truthy and
+        #   then `resolve_read_namespaces("   ")` returned an empty
+        #   set, which later crashed with a 500 instead of returning
+        #   a clean 400.
+        #
+        # - The `'lilu'` default is preserved for the legacy hook
+        #   path (OpenClaw plugin posts to /retrieve without a
+        #   userId). This is documented as the hook-compat fallback
+        #   and exists only because rewriting every hook caller to
+        #   pass an explicit userId is out of scope for PR2a. The
+        #   fallback is narrow: unknown callers resolve to the
+        #   single-tenant 'lilu' namespace, never to a group or the
+        #   admin sentinel. A future PR will remove the fallback
+        #   once the hook plugin is updated.
+        raw_user_id = (req.userId or "").strip()
+        caller_user_id = raw_user_id or "lilu"
+        namespaces = resolve_read_namespaces(caller_user_id)
+
+        # Brain-spatial pre-filter: resolve candidate ID set before
+        # RRF signals fire. PR2a round-2 fix (coderabbit PR #258
+        # critical): `get_memory_ids_by_spatial` must receive the
+        # authorized namespace set so its WHERE clause intersects
+        # with the tenant filter before the IDs land in
+        # `_apply_spatial_strategy` as a standalone RRF signal.
+        # Without this, a caller supplying an explicit
+        # lobe/region/cortex filter would see cross-tenant
+        # memories bypass PR2a's per-signal enforcement.
         spatial_ids = None
         if req.lobe or req.region or req.cortex:
             from nima_core.storage.unified_db import get_memory_ids_by_spatial
             spatial_conn = _create_nima_conn(timeout=3.0)
             try:
                 spatial_ids = get_memory_ids_by_spatial(
-                    spatial_conn, lobe=req.lobe, region=req.region, cortex=req.cortex,
+                    spatial_conn,
+                    lobe=req.lobe, region=req.region, cortex=req.cortex,
+                    namespaces=namespaces,
                 )
             finally:
                 spatial_conn.close()
 
-        raw_tuples = retriever.retrieve(req.query, top_k=retrieve_k, spatial_ids=spatial_ids)
+        raw_tuples = retriever.retrieve(
+            req.query,
+            namespaces=namespaces,
+            top_k=retrieve_k,
+            spatial_ids=spatial_ids,
+        )
 
-        # Resolve (memory_id, score) tuples → full memory dicts
+        # Resolve (memory_id, score) tuples → full memory dicts.
+        # No post-filter here — the namespace constraint was applied
+        # in the SQL of every signal inside retriever.retrieve().
         raw_results = _resolve_memory_dicts(raw_tuples, top_k=retrieve_k)
-        logger.debug("retrieve: raw_tuples=%d resolved=%d", len(raw_tuples), len(raw_results))
-
-        # Namespace isolation (PR1 minimum fix; PR2 pushes this into the
-        # SQL of every RRF signal for fail-closed behavior). Post-filter
-        # resolved rows against the caller's namespace. When userId is
-        # unset we fall back to 'lilu' — preserves legacy hook-path
-        # behavior where writes default to 'lilu' and reads need to see
-        # them. A future PR2 replaces this with a set-based filter
-        # sourced from a group resolver.
-        target_namespace = req.userId or "lilu"
-        raw_results = [
-            r for r in raw_results
-            if (r.get("namespace") or "lilu") == target_namespace
-        ]
+        logger.debug(
+            "retrieve: raw_tuples=%d resolved=%d namespaces=%s",
+            len(raw_tuples), len(raw_results), sorted(namespaces),
+        )
 
         # Optional: filter by memory type (layer) if types specified
         if req.types:

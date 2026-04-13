@@ -23,9 +23,45 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from nima_core.config import NIMA_DB_PATH
+from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
 from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger(__name__)
+
+
+def _build_graph_namespace_filter(
+    namespaces: Set[str],
+    a_alias: str = "na",
+    b_alias: str = "nb",
+):
+    """Return (sql_fragment, params) constraining BOTH hebbian endpoints.
+
+    The both-endpoint filter is stricter than "either endpoint":
+    a memory in group X must not surface a hebbian edge connecting
+    to a private memory in some other namespace, even if one
+    endpoint is in the caller's set. Both must be authorized.
+    """
+    if not namespaces:
+        raise ValueError(
+            "namespaces is required for GraphRetriever; pass {user_id} "
+            f"for single-user reads or {{{NAMESPACE_ADMIN_ALL!r}}} for admin"
+        )
+    cleaned = []
+    for ns in namespaces:
+        if not isinstance(ns, str) or not ns.strip():
+            raise ValueError(
+                f"namespaces must contain non-empty strings; got {ns!r}"
+            )
+        cleaned.append(ns.strip())
+    if NAMESPACE_ADMIN_ALL in cleaned:
+        return ("1=1", [])
+    sorted_ns = sorted(cleaned)
+    placeholders = ",".join("?" * len(sorted_ns))
+    fragment = (
+        f"{a_alias}.namespace IN ({placeholders}) "
+        f"AND {b_alias}.namespace IN ({placeholders})"
+    )
+    return (fragment, sorted_ns + sorted_ns)
 
 
 class GraphRetriever:
@@ -64,30 +100,54 @@ class GraphRetriever:
         """True if unified DB connection can be opened."""
         return self._available
 
-    def _get_direct_neighbours(self, conn, node_ids: List[int]) -> Dict[int, float]:
+    def _get_direct_neighbours(
+        self,
+        conn,
+        node_ids: List[int],
+        namespaces: Set[str],
+    ) -> Dict[int, float]:
         """
         Return all 1-hop neighbours of *node_ids* with their Hebbian weights.
 
+        PR2a: both endpoints of every traversed hebbian edge must
+        belong to the caller's authorized namespace set. This is
+        stricter than "either endpoint" — it prevents a group
+        member's seed from reaching a private memory in some
+        other tenant's namespace via a co-activation edge.
+
         Args:
-            conn:     Open SQLite connection.
-            node_ids: Seed node IDs.
+            conn:       Open SQLite connection.
+            node_ids:   Seed node IDs.
+            namespaces: Authorized namespace set from
+                        `resolve_read_namespaces(user_id)`.
 
         Returns:
-            Dict mapping neighbour_id → best Hebbian weight from any seed.
+            Dict mapping neighbour_id → best Hebbian weight from any
+            seed, restricted to neighbours whose namespace AND whose
+            paired seed both fall inside the authorized set.
         """
         if not node_ids:
             return {}
+        if not namespaces:
+            raise ValueError(
+                "GraphRetriever._get_direct_neighbours: namespaces is required"
+            )
 
+        ns_sql, ns_params = _build_graph_namespace_filter(namespaces)
         placeholders = ",".join("?" * len(node_ids))
         try:
+            sql = (
+                "SELECT he.node_a, he.node_b, he.weight "
+                "FROM   hebbian_edges he "
+                "JOIN   memory_nodes na ON na.id = he.node_a "
+                "JOIN   memory_nodes nb ON nb.id = he.node_b "
+                f"WHERE  {ns_sql} "
+                f"  AND  (he.node_a IN ({placeholders}) "
+                f"        OR he.node_b IN ({placeholders}))"
+            )
             rows = conn.execute(
-                f"""
-                SELECT node_a, node_b, weight
-                FROM   hebbian_edges
-                WHERE  node_a IN ({placeholders})
-                   OR  node_b IN ({placeholders})
-                """,
-                node_ids + node_ids,
+                sql,
+                ns_params + node_ids + node_ids,
             ).fetchall()
         except Exception as exc:
             logger.warning("[graph_retriever] Query failed: %s", exc)
@@ -114,27 +174,45 @@ class GraphRetriever:
         self,
         seed_ids: List[int],
         top_k: int = 20,
+        namespaces: Optional[Set[str]] = None,
         max_hops: int = 2,
     ) -> List[int]:
         """
         Expand seed IDs via Hebbian graph traversal and return ranked IDs.
 
         Args:
-            seed_ids: Initial memory IDs (e.g., from vector search).
-            top_k:    Maximum number of IDs to return.
-            max_hops: Graph traversal depth (default 2).
+            seed_ids:   Initial memory IDs (e.g., from vector search).
+            top_k:      Maximum number of IDs to return.
+            namespaces: REQUIRED. Set of authorized namespaces. Both
+                        endpoints of every traversed hebbian edge must
+                        belong to this set.
+            max_hops:   Graph traversal depth (default 2).
 
         Returns:
-            List of memory IDs ordered by aggregate Hebbian score (best first).
-            Seeds are excluded from the output — this returns *new* candidates.
+            List of memory IDs ordered by aggregate Hebbian score
+            (best first). Seeds are excluded from the output — this
+            returns *new* candidates from inside the authorized set.
+
+        Raises:
+            ValueError: when ``namespaces`` is None or empty.
         """
         if not self._available or not seed_ids:
             return []
+        if namespaces is None:
+            raise ValueError("GraphRetriever.retrieve: namespaces is required")
+        # Eager validation (coderabbit PR #258 major): empty set,
+        # set containing "" / whitespace-only / non-string elements
+        # would otherwise reach `_get_direct_neighbours` and raise
+        # ValueError there — but that exception is swallowed by the
+        # broad `except Exception` below, which turns a fail-closed
+        # violation into a silent `[]`. Surface it at the public
+        # API boundary instead so bad call sites fail loudly.
+        _build_graph_namespace_filter(namespaces)
 
         try:
             conn = get_unified_conn(self._db_path)
             try:
-                return self._traverse(conn, seed_ids, top_k, max_hops)
+                return self._traverse(conn, seed_ids, top_k, max_hops, namespaces)
             finally:
                 conn.close()
         except Exception as exc:
@@ -147,6 +225,7 @@ class GraphRetriever:
         seed_ids: List[int],
         top_k: int,
         max_hops: int,
+        namespaces: Set[str],
     ) -> List[int]:
         """Internal graph BFS with Hebbian weight accumulation."""
         seed_set: Set[int] = set(seed_ids)
@@ -159,7 +238,9 @@ class GraphRetriever:
             if not current_frontier:
                 break
 
-            neighbours = self._get_direct_neighbours(conn, current_frontier)
+            neighbours = self._get_direct_neighbours(
+                conn, current_frontier, namespaces
+            )
             next_frontier: List[int] = []
 
             for node_id, weight in neighbours.items():
@@ -181,6 +262,7 @@ class GraphRetriever:
         self,
         seed_ids: List[int],
         top_k: int = 20,
+        namespaces: Optional[Set[str]] = None,
         max_hops: int = 2,
     ) -> List[tuple]:
         """
@@ -189,11 +271,32 @@ class GraphRetriever:
         Useful for diagnostics or when the caller needs raw scores for
         custom fusion beyond standard RRF.
 
+        Args:
+            seed_ids:   Initial memory IDs.
+            top_k:      Max number of IDs to return.
+            namespaces: REQUIRED. Authorized namespace set. Both
+                        endpoints of every traversed hebbian edge
+                        must fall inside this set.
+            max_hops:   Traversal depth.
+
         Returns:
             List of (memory_id: int, score: float) tuples, best first.
+
+        Raises:
+            ValueError: when ``namespaces`` is None or empty.
         """
         if not self._available or not seed_ids:
             return []
+        if namespaces is None:
+            raise ValueError(
+                "GraphRetriever.retrieve_with_scores: namespaces is required"
+            )
+        # Eager validation (coderabbit PR #258 major) — see
+        # GraphRetriever.retrieve above. Surface empty-set /
+        # whitespace-only validation at the public API boundary
+        # instead of letting the broad except Exception below
+        # silently convert it to [].
+        _build_graph_namespace_filter(namespaces)
 
         try:
             conn = get_unified_conn(self._db_path)
@@ -205,7 +308,9 @@ class GraphRetriever:
                 for hop in range(max_hops):
                     if not current_frontier:
                         break
-                    neighbours = self._get_direct_neighbours(conn, current_frontier)
+                    neighbours = self._get_direct_neighbours(
+                        conn, current_frontier, namespaces
+                    )
                     next_frontier: List[int] = []
                     for node_id, weight in neighbours.items():
                         if node_id in seed_set:

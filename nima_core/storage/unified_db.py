@@ -319,6 +319,22 @@ def _create_schema(conn: Any) -> None:
             PRIMARY KEY (node_a, node_b)
         );
 
+        -- User → group memberships for fail-closed multi-tenant retrieval
+        -- (PR2a: scaffolds groups-as-namespaces; v1 leaves this table empty
+        -- and resolve_read_namespaces() returns {user_id} only). The same
+        -- schema is reused at the hub in the federation RFC §6 to map node
+        -- identities into shared group namespaces.
+        CREATE TABLE IF NOT EXISTS user_groups (
+            user_id         TEXT NOT NULL,
+            group_namespace TEXT NOT NULL,
+            role            TEXT DEFAULT 'member',
+            joined_at       TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, group_namespace)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_user_groups_user
+            ON user_groups(user_id);
+
         -- Embedding cache
         CREATE TABLE IF NOT EXISTS embedding_cache (
             text_hash TEXT PRIMARY KEY,
@@ -1200,17 +1216,27 @@ def get_memory_ids_by_spatial(
     lobe: Optional[str] = None,
     region: Optional[str] = None,
     cortex: Optional[str] = None,
+    namespaces: Optional[Set[str]] = None,
 ) -> Optional[Set[int]]:
     """Pre-filter memory IDs by brain-spatial metadata.
 
     Returns ``None`` when no filters are supplied (caller should use global
-    search).  Returns an empty set when filters match nothing.
+    search). Returns an empty set when filters match nothing.
+
+    PR2a fail-closed (coderabbit PR #258 critical round 2): the
+    optional ``namespaces`` set is required from any caller that
+    needs tenant isolation. When provided, it's expanded into a
+    ``namespace IN (?, ...)`` clause so cross-tenant IDs can't
+    leak into the spatial pre-filter result. When None, the call
+    runs unconstrained — this matches the legacy hook path that
+    doesn't have a user_id — but the /retrieve API layer must
+    always pass a non-None set.
     """
     if not any([lobe, region, cortex]):
         return None
 
     clauses: list[str] = ["is_ghost = 0"]
-    params: list[str] = []
+    params: list[Any] = []
     if lobe:
         clauses.append("lobe = ?")
         params.append(lobe)
@@ -1220,6 +1246,17 @@ def get_memory_ids_by_spatial(
     if cortex:
         clauses.append("cortex = ?")
         params.append(cortex)
+
+    if namespaces:
+        # Sentinel short-circuit: an admin-style call passes
+        # {NAMESPACE_ADMIN_ALL} to bypass the tenant filter.
+        from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
+        if NAMESPACE_ADMIN_ALL not in namespaces:
+            sorted_ns = sorted(ns for ns in namespaces if ns)
+            if sorted_ns:
+                placeholders = ",".join("?" * len(sorted_ns))
+                clauses.append(f"namespace IN ({placeholders})")
+                params.extend(sorted_ns)
 
     where_clause = " AND ".join(clauses)  # sourcery skip: avoid-sql-string-concat
     sql = "SELECT id FROM memory_nodes WHERE " + where_clause  # sourcery skip: avoid-sql-string-concat
