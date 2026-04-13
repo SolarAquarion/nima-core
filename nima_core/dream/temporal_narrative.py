@@ -8,9 +8,9 @@ This is the "Story Engine" — NIMA's ability to weave memories into
 a coherent temporal narrative, not just retrieve isolated facts.
 
 Brain terminology mapping:
-  - Frontal Lobe = wing/lobe  (planning, foresight, executive)
-  - Temporal Lobe = room/region  (memory, emotion, auditory)
-  - Parietal Lobe = hall/cortex  (spatial, integration, cross-domain)
+  - Frontal Lobe = lobe  (planning, foresight, executive)
+  - Temporal Lobe = region  (memory, emotion, auditory)
+  - Parietal Lobe = cortex  (spatial, integration, cross-domain)
 
 Uses kimi/kimi-code via Ollama for fast narrative generation.
 Falls back to local LLM (ollama with ministral model) if unavailable.
@@ -37,17 +37,17 @@ __all__ = [
 # ── Brain-aware terminology ──────────────────────────────────────────────────
 
 LOBE_MAP = {
-    "planning": "wing",
-    "foresight": "wing",
-    "executive": "wing",
-    "memory": "room",
-    "emotion": "room",
-    "emotional": "room",
-    "temporal": "room",
-    "spatial": "hall",
-    "integration": "hall",
-    "cross_domain": "hall",
-    "synthesis": "hall",
+    "planning": "lobe",
+    "foresight": "lobe",
+    "executive": "lobe",
+    "memory": "region",
+    "emotion": "region",
+    "emotional": "region",
+    "temporal": "region",
+    "spatial": "cortex",
+    "integration": "cortex",
+    "cross_domain": "cortex",
+    "synthesis": "cortex",
 }
 
 
@@ -57,13 +57,13 @@ def lobe(term: str) -> str:
     for key, lobe in LOBE_MAP.items():
         if key in term_lower:
             return lobe
-    return "room"  # default to temporal/room
+    return "region"  # default to temporal/region
 
 
 def lobes_for_domains(domains: List[str]) -> str:
     """Map a list of domains to relevant brain lobes."""
     if not domains:
-        return "room"
+        return "region"
     unique_lobes = set(lobe(d) for d in domains)
     return "_".join(sorted(unique_lobes)) if len(unique_lobes) > 1 else list(unique_lobes)[0]
 
@@ -78,7 +78,7 @@ class NarrativeBeat:
     summary: str
     emotion: Optional[str] = None
     domains: List[str] = field(default_factory=list)
-    lobe: str = "room"  # brain lobe descriptor
+    lobe: str = "region"  # brain lobe descriptor
 
 
 @dataclass
@@ -89,7 +89,7 @@ class NarrativeArc:
     duration_days: int
     dominant_emotion: str
     key_insight: str
-    lobe_signature: str  # e.g., "wing_hall" for executive+cross-domain
+    lobe_signature: str  # e.g., "lobe_cortex" for executive+cross-domain
 
 
 # ── Timeline builder ──────────────────────────────────────────────────────────
@@ -256,7 +256,7 @@ class TemporalNarrativeSynthesizer:
       2. Arc detection — identify the type of narrative arc
       3. Narrative generation — weave beats into coherent text
 
-    Brain-aware: uses lobe terminology (wing/room/hall) in introspection
+    Brain-aware: uses lobe/region/cortex terminology in introspection
     and can route synthesis based on the lobe signature of the arc.
 
     Args:

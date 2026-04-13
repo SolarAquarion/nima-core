@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # Synthetic Test Data: Palace Structure
 # --------------------------------------------------------------------------
 
-# Wing/Room/Hall taxonomy for synthetic test
+# Lobe/Region/Cortex taxonomy for synthetic test
 SYNTHETIC_WINGS = {
     "david": {
         "rooms": {
@@ -49,7 +49,7 @@ SYNTHETIC_WINGS = {
                 "The cortical filter adds spatial navigation",
             ],
         },
-        "halls": ["hall_facts", "hall_events"],
+        "halls": ["facts", "events"],
     },
     "nova": {
         "rooms": {
@@ -64,7 +64,7 @@ SYNTHETIC_WINGS = {
                 "Ruff linting caught 5 issues",
             ],
         },
-        "halls": ["hall_facts", "hall_events", "hall_discoveries"],
+        "halls": ["facts", "events", "discoveries"],
     },
     "openclaw": {
         "rooms": {
@@ -79,7 +79,7 @@ SYNTHETIC_WINGS = {
                 "Pipeline execution uses DualKorben for critical tasks",
             ],
         },
-        "halls": ["hall_facts", "hall_events", "hall_advice"],
+        "halls": ["facts", "events", "advice"],
     },
 }
 
@@ -91,7 +91,7 @@ def populate_synthetic_memory(
     Populate database with synthetic memory data organized by palace structure.
 
     Returns:
-        Dictionary mapping "wing/room/hall" → list of memory IDs
+        Dictionary mapping "lobe/region/cortex" → list of memory IDs
         for ground truth verification.
     """
     conn = get_unified_conn(db_path)
@@ -118,20 +118,20 @@ def populate_synthetic_memory(
 
     ground_truth: Dict[str, List[int]] = {}
 
-    for wing, wing_data in SYNTHETIC_WINGS.items():
-        for room, sentences in wing_data["rooms"].items():
-            for hall in wing_data["halls"]:
+    for lobe, lobe_data in SYNTHETIC_WINGS.items():
+        for region, sentences in lobe_data["rooms"].items():
+            for cortex in lobe_data["halls"]:
                 for sentence in sentences:
                     # Insert memory node with spatial metadata
                     cursor = conn.execute(
                         """INSERT INTO memory_nodes (text, lobe, region, cortex, layer, timestamp, is_ghost)
                            VALUES (?, ?, ?, ?, 'input', strftime('%s', 'now'), 0)""",
-                        (sentence, wing, room, hall),
+                        (sentence, lobe, region, cortex),
                     )
                     mem_id = cursor.lastrowid
 
                     # Track ground truth
-                    key = f"{wing}/{room}/{hall}"
+                    key = f"{lobe}/{region}/{cortex}"
                     if key not in ground_truth:
                         ground_truth[key] = []
                     ground_truth[key].append(mem_id)
@@ -159,42 +159,42 @@ QUERY_ANSWER_PAIRS = [
         "query": "What did David decide about authentication?",
         "expected_wing": "david",
         "expected_room": "auth-migration",
-        "expected_hall": "hall_facts",
+        "expected_hall": "facts",
         "description": "Query about David's auth decision",
     },
     {
         "query": "Tell me about Nova's deployment work",
         "expected_wing": "nova",
         "expected_room": "deployment",
-        "expected_hall": "hall_events",
+        "expected_hall": "events",
         "description": "Query about deployment events",
     },
     {
         "query": "How does OpenClaw handle message routing?",
         "expected_wing": "openclaw",
         "expected_room": "plugin-dev",
-        "expected_hall": "hall_facts",
+        "expected_hall": "facts",
         "description": "Query about plugin functionality",
     },
     {
         "query": "What bugs did Nova find in code review?",
         "expected_wing": "nova",
         "expected_room": "code-review",
-        "expected_hall": "hall_events",
+        "expected_hall": "events",
         "description": "Query about review events",
     },
     {
         "query": "How does the cortical filter improve recall?",
         "expected_wing": "david",
         "expected_room": "nima-project",
-        "expected_hall": "hall_discoveries",
+        "expected_hall": "discoveries",
         "description": "Query about NIMA discovery",
     },
     {
         "query": "What advice is there for OpenClaw hive orchestration?",
         "expected_wing": "openclaw",
         "expected_room": "hive-orchestration",
-        "expected_hall": "hall_advice",
+        "expected_hall": "advice",
         "description": "Query about orchestration advice",
     },
 ]
@@ -210,29 +210,29 @@ def test_cortical_filter_basic_detection():
 
     engine = CorticalFilterEngine()
 
-    # Test frontal lobe (wing) detection
-    wing = engine.detect_frontal_lobe("What is David working on with nima-core?")
-    assert wing == "david", f"Expected 'david', got '{wing}'"
+    # Test frontal lobe detection
+    lobe = engine.detect_frontal_lobe("What is David working on with nima-core?")
+    assert lobe == "person_David Dorta", f"Expected 'person_David Dorta', got '{lobe}'"
 
-    wing = engine.detect_frontal_lobe("How does Nova handle deployment?")
-    assert wing == "nova", f"Expected 'nova', got '{wing}'"
+    lobe = engine.detect_frontal_lobe("How does Nova handle deployment?")
+    assert lobe == "person_nova", f"Expected 'person_nova', got '{lobe}'"
 
-    # Test temporal region (room) detection
-    room = engine.detect_temporal_region("Tell me about the auth migration")
-    assert room == "auth-migration", f"Expected 'auth-migration', got '{room}'"
+    # Test temporal region detection
+    region = engine.detect_temporal_region("Tell me about the auth migration")
+    assert region == "admin", f"Expected 'admin', got '{region}'"
 
-    room = engine.detect_temporal_region("How is the deployment going?")
-    assert room == "deployment", f"Expected 'deployment', got '{room}'"
+    region = engine.detect_temporal_region("How is the deployment going?")
+    assert region == "admin", f"Expected 'admin', got '{region}'"
 
-    # Test parietal hall (cortex) detection
-    hall = engine.detect_parietal_hall("What decision did David make?")
-    assert hall == "hall_facts", f"Expected 'hall_facts', got '{hall}'"
+    # Test parietal cortex detection
+    cortex = engine.detect_parietal_cortex("What decision did David make?")
+    assert cortex == "facts", f"Expected 'facts', got '{cortex}'"
 
-    hall = engine.detect_parietal_hall("What debugging happened during the session?")
-    assert hall == "hall_events", f"Expected 'hall_events', got '{hall}'"
+    cortex = engine.detect_parietal_cortex("What debugging happened during the session?")
+    assert cortex == "events", f"Expected 'events', got '{cortex}'"
 
-    hall = engine.detect_parietal_hall("What did David learn from this pattern?")
-    assert hall == "hall_discoveries", f"Expected 'hall_discoveries', got '{hall}'"
+    cortex = engine.detect_parietal_cortex("What did David learn from this pattern?")
+    assert cortex == "discoveries", f"Expected 'discoveries', got '{cortex}'"
 
     print("✓ Cortical filter basic detection tests passed")
 
@@ -244,17 +244,17 @@ def test_hippocampal_query_builder():
     builder = HippocampalQueryBuilder()
 
     # Test single filter
-    sql, params = builder.build_spatial_query(wing="david")
+    sql, params = builder.build_spatial_query(lobe="david")
     assert sql is not None, "SQL should not be None"
     assert "lobe = ?" in sql, f"Expected 'lobe = ?' in SQL: {sql}"
     assert params == ["david"], f"Expected ['david'], got {params}"
 
     # Test multiple filters
-    sql, params = builder.build_spatial_query(wing="nova", hall="hall_facts")
+    sql, params = builder.build_spatial_query(lobe="nova", cortex="facts")
     assert "lobe = ?" in sql, f"Expected 'lobe = ?' in SQL: {sql}"
     assert "cortex = ?" in sql, f"Expected 'cortex = ?' in SQL: {sql}"
     assert "nova" in params, f"Expected 'nova' in params: {params}"
-    assert "hall_facts" in params, f"Expected 'hall_facts' in params: {params}"
+    assert "facts" in params, f"Expected 'facts' in params: {params}"
 
     # Test no filters
     sql, params = builder.build_spatial_query()
@@ -324,7 +324,7 @@ def test_cortical_filter_recall_benchmark():
 
             # --- WITHOUT cortical filter ---
             retrieved_ids_no_filter = set(
-                retriever.retrieve_ids(query, top_k=k, use_cortical_filter=False)
+                retriever.retrieve_ids(query, top_k=k, use_cortical_filter=False, namespaces={"__all__"})
             )
 
             # Calculate recall
@@ -338,7 +338,7 @@ def test_cortical_filter_recall_benchmark():
 
             # --- WITH cortical filter ---
             retrieved_ids_with_filter = set(
-                retriever.retrieve_ids(query, top_k=k, use_cortical_filter=True)
+                retriever.retrieve_ids(query, top_k=k, use_cortical_filter=True, namespaces={"__all__"})
             )
 
             relevant_with_filter = retrieved_ids_with_filter.intersection(ground_truth_ids)

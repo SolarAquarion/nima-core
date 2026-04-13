@@ -181,14 +181,14 @@ def _get_cross_persona_memories(
     conn,
     subject_name: str,
     namespaces: Set[str],
-    exclude_wing: Optional[str] = None,
+    exclude_lobe: Optional[str] = None,
     limit: int = 30,
 ) -> set:
     """
     Find memories across ALL lobes that mention subject_name by name.
 
     For relationship questions like "Who is Melissa to you?", the speaker's
-    lobe (wing) is used for spatial filtering, but memories from OTHER lobes
+    lobe is used for spatial filtering, but memories from OTHER lobes
     that mention the subject are also relevant — they provide the subject's
     perspective on the relationship.
 
@@ -202,7 +202,7 @@ def _get_cross_persona_memories(
         conn: Database connection
         subject_name: Lowercased subject keyword (e.g., "melissa")
         namespaces: REQUIRED. Authorized namespace set from the caller.
-        exclude_wing: Wing to exclude (the speaker's lobe — already covered)
+        exclude_lobe: Lobe to exclude (the speaker's lobe — already covered)
         limit: Max memories to return per lobe expansion
 
     Returns:
@@ -219,7 +219,7 @@ def _get_cross_persona_memories(
     ns_sql, ns_params = _build_namespace_filter(namespaces)
     try:
         like_pattern = f"%{subject_name}%"
-        if exclude_wing:
+        if exclude_lobe:
             sql = (
                 "SELECT id FROM memory_nodes mn "
                 "WHERE text LIKE ? "
@@ -230,7 +230,7 @@ def _get_cross_persona_memories(
                 "ORDER BY timestamp DESC "
                 "LIMIT ?"
             )
-            params = [like_pattern, exclude_wing] + ns_params + [limit]
+            params = [like_pattern, exclude_lobe] + ns_params + [limit]
         else:
             sql = (
                 "SELECT id FROM memory_nodes mn "
@@ -757,7 +757,7 @@ class RRFRetriever:
             regions = None
             if use_cortical_filter:
                 regions = self._cortical_filter.detect_all_regions(query)
-            speaker_lobe = regions.get("wing") if regions else None
+            speaker_lobe = regions.get("lobe") if regions else None
 
             # Resolve the subject's lobe from the cortical filter's frontal map.
             # This ensures "melissa" → "person_Melissa" (correct canonical form)
@@ -1022,7 +1022,7 @@ class RRFRetriever:
         spatial filter set for memory_ids.
 
         The thalamus acts as a switch/router — it detects brain regions
-        (wing/room/hall) from the query using the CorticalFilterEngine,
+        (lobe/region/cortex) from the query using the CorticalFilterEngine,
         then uses the HippocampalQueryBuilder to generate SQL that
         filters memory_nodes by spatial metadata.
 
@@ -1030,7 +1030,7 @@ class RRFRetriever:
         pre-filter was bypassing the namespace contract because it
         fetched IDs from a raw SELECT that didn't include the
         namespace predicate. Any cross-namespace memory with a
-        matching wing/room/hall would then land in the RRF signal
+        matching lobe/region/cortex would then land in the RRF signal
         stack as a "spatial" signal and reach fusion without per-
         signal enforcement. Now the namespace filter is applied at
         the spatial query level AND propagated into the cross-
@@ -1053,26 +1053,26 @@ class RRFRetriever:
 
         # Use cortical filter to detect brain regions
         regions = self._cortical_filter.detect_all_regions(query)
-        wing = regions.get("wing")
-        room = regions.get("room")
-        hall = regions.get("hall")
+        lobe = regions.get("lobe")
+        region = regions.get("region")
+        cortex = regions.get("cortex")
 
         logger.debug(
-            "[ThalamicRoute] Query='%s' → wing=%s, room=%s, hall=%s",
+            "[ThalamicRoute] Query='%s' → lobe=%s, region=%s, cortex=%s",
             query[:80],
-            wing,
-            room,
-            hall,
+            lobe,
+            region,
+            cortex,
         )
 
         # If no regions detected, return None (global search)
-        if not any([wing, room, hall]):
+        if not any([lobe, region, cortex]):
             logger.debug("[ThalamicRoute] No brain regions detected — global search")
             return None
 
         # Build spatial SQL query using hippocampal builder
         spatial_sql, spatial_params = self._hippocampal_builder.build_spatial_query(
-            wing=wing, room=room, hall=hall
+            lobe=lobe, region=region, cortex=cortex
         )
 
         if spatial_sql is None:
@@ -1106,7 +1106,7 @@ class RRFRetriever:
                         conn,
                         subject_name,
                         namespaces=namespaces,
-                        exclude_wing=wing,
+                        exclude_lobe=lobe,
                     )
                     if cross_persona_ids:
                         existing = set(spatial_ids)
@@ -1121,9 +1121,9 @@ class RRFRetriever:
 
                 logger.info(
                     "[ThalamicRoute] Spatial filter matched %d memories "
-                    "(wing=%s, room=%s, hall=%s, ns=%s)",
+                    "(lobe=%s, region=%s, cortex=%s, ns=%s)",
                     len(spatial_ids),
-                    wing, room, hall, sorted(namespaces),
+                    lobe, region, cortex, sorted(namespaces),
                 )
                 return spatial_ids if spatial_ids else None
             finally:

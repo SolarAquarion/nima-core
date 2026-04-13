@@ -9,18 +9,18 @@ Provides ~34% recall boost (per MemPalace evidence) by filtering retrieval candi
 through brain-terminology metadata before RRF fusion.
 
 Brain Terminology Mapping:
-  - Frontal Lobe = wing (executive/project context)
-  - Temporal Lobe = room (semantic topics)
-  - Parietal Lobe = hall (spatial memory types / cortex classification)
+  - Frontal Lobe = lobe (executive/project context)
+  - Temporal Lobe = region (semantic topics)
+  - Parietal Lobe = cortex (spatial memory types / cortex classification)
   - Hippocampus = spatial query builder (constructs SQL)
   - Thalamus = routing/switching mechanism (detects brain regions from query)
   - Cortex = memory type class (facts/events/discoveries/preferences/advice)
 
 Database Schema:
   memory_nodes has columns:
-    - lobe TEXT (wing/top-level domain: project/person/workspace)
-    - region TEXT (room/specific topic within lobe)
-    - cortex TEXT (hall/memory type: facts/events/discoveries/preferences/advice)
+    - lobe TEXT (top-level domain: project/person/workspace)
+    - region TEXT (specific topic within lobe)
+    - cortex TEXT (memory type: facts/events/discoveries/preferences/advice)
 
 Usage:
     from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder
@@ -29,12 +29,12 @@ Usage:
     engine = CorticalFilterEngine()
     frontal = engine.detect_frontal_lobe("How is David working on nima-core?")
     temporal = engine.detect_temporal_region("Tell me about the auth migration")
-    parietal = engine.detect_parietal_hall("What decisions were made about deployment?")
-    
+    parietal = engine.detect_parietal_cortex("What decisions were made about deployment?")
+
     # Build spatial SQL query
     query_builder = HippocampalQueryBuilder()
     sql, params = query_builder.build_spatial_query(frontal, temporal, parietal)
-    # → ("SELECT id FROM memory_nodes WHERE is_ghost = 0 AND lobe = ? AND cortex = ?", ["nova", "hall_facts"])
+    # → ("SELECT id FROM memory_nodes WHERE is_ghost = 0 AND lobe = ? AND cortex = ?", ["nova", "facts"])
 
 Author: NIMA 2.0 — Cortical Pre-Filter Implementation
 Date: 2026-04-11
@@ -174,65 +174,65 @@ TEMPORAL_KEYWORDS = {
     "general": "general",
 }
 
-# Parietal Lobe (Hall/Cortex) — memory type classification
+# Parietal Lobe (Cortex) — memory type classification
 PARIETAL_KEYWORDS = {
-    # hall_facts — decisions, facts, locked choices
-    "decision": "hall_facts",
-    "decided": "hall_facts",
-    "decide": "hall_facts",
-    "chose": "hall_facts",
-    "choice": "hall_facts",
-    "fact": "hall_facts",
-    "facts": "hall_facts",
-    "rule": "hall_facts",
-    "configured": "hall_facts",
-    "set up": "hall_facts",
-    "setup": "hall_facts",
-    # hall_events — sessions, milestones, debugging
-    "event": "hall_events",
-    "session": "hall_events",
-    "milestone": "hall_events",
-    "debug": "hall_events",
-    "debugging": "hall_events",
-    "bug": "hall_events",
-    "error": "hall_events",
-    "fixed": "hall_events",
-    "issue": "hall_events",
-    "happened": "hall_events",
-    "occurred": "hall_events",
-    # hall_discoveries — breakthroughs, insights
-    "discovery": "hall_discoveries",
-    "discovered": "hall_discoveries",
-    "insight": "hall_discoveries",
-    "insights": "hall_discoveries",
-    "breakthrough": "hall_discoveries",
-    "learned": "hall_discoveries",
-    "found": "hall_discoveries",
-    "realized": "hall_discoveries",
-    "understand": "hall_discoveries",
-    "pattern": "hall_discoveries",
-    # hall_preferences — habits, likes, opinions
-    "prefer": "hall_preferences",
-    "preference": "hall_preferences",
-    "like": "hall_preferences",
-    "likes": "hall_preferences",
-    "favorite": "hall_preferences",
-    "habit": "hall_preferences",
-    "opinion": "hall_preferences",
-    "want": "hall_preferences",
-    "wanted": "hall_preferences",
-    "don't like": "hall_preferences",
-    "dislike": "hall_preferences",
-    # hall_advice — recommendations, solutions
-    "advice": "hall_advice",
-    "recommend": "hall_advice",
-    "recommendation": "hall_advice",
-    "solution": "hall_advice",
-    "suggest": "hall_advice",
-    "suggestion": "hall_advice",
-    "tip": "hall_advice",
-    "how to": "hall_advice",
-    "best practice": "hall_advice",
+    # facts — decisions, facts, locked choices
+    "decision": "facts",
+    "decided": "facts",
+    "decide": "facts",
+    "chose": "facts",
+    "choice": "facts",
+    "fact": "facts",
+    "facts": "facts",
+    "rule": "facts",
+    "configured": "facts",
+    "set up": "facts",
+    "setup": "facts",
+    # events — sessions, milestones, debugging
+    "event": "events",
+    "session": "events",
+    "milestone": "events",
+    "debug": "events",
+    "debugging": "events",
+    "bug": "events",
+    "error": "events",
+    "fixed": "events",
+    "issue": "events",
+    "happened": "events",
+    "occurred": "events",
+    # discoveries — breakthroughs, insights
+    "discovery": "discoveries",
+    "discovered": "discoveries",
+    "insight": "discoveries",
+    "insights": "discoveries",
+    "breakthrough": "discoveries",
+    "learned": "discoveries",
+    "found": "discoveries",
+    "realized": "discoveries",
+    "understand": "discoveries",
+    "pattern": "discoveries",
+    # preferences — habits, likes, opinions
+    "prefer": "preferences",
+    "preference": "preferences",
+    "like": "preferences",
+    "likes": "preferences",
+    "favorite": "preferences",
+    "habit": "preferences",
+    "opinion": "preferences",
+    "want": "preferences",
+    "wanted": "preferences",
+    "don't like": "preferences",
+    "dislike": "preferences",
+    # advice — recommendations, solutions
+    "advice": "advice",
+    "recommend": "advice",
+    "recommendation": "advice",
+    "solution": "advice",
+    "suggest": "advice",
+    "suggestion": "advice",
+    "tip": "advice",
+    "how to": "advice",
+    "best practice": "advice",
 }
 
 
@@ -250,7 +250,7 @@ _RELATIONSHIP_PATTERNS = [
 
 class CorticalFilterEngine:
     """
-    Detect brain regions (wing/room/hall) from natural language queries.
+    Detect brain regions (lobe/region/cortex) from natural language queries.
 
     Uses keyword matching, regex patterns, and simple heuristics to map
     natural language queries to brain-spatial metadata fields.
@@ -271,9 +271,9 @@ class CorticalFilterEngine:
     ) -> None:
         """
         Args:
-            frontal_keywords:  Query keyword → wing mapping (default: FRONTAL_KEYWORDS)
-            temporal_keywords: Query keyword → room mapping (default: TEMPORAL_KEYWORDS)
-            parietal_keywords: Query keyword → hall mapping (default: PARIETAL_KEYWORDS)
+            frontal_keywords:  Query keyword → lobe mapping (default: FRONTAL_KEYWORDS)
+            temporal_keywords: Query keyword → region mapping (default: TEMPORAL_KEYWORDS)
+            parietal_keywords: Query keyword → cortex mapping (default: PARIETAL_KEYWORDS)
         """
         self._frontal = frontal_keywords or FRONTAL_KEYWORDS
         self._temporal = temporal_keywords or TEMPORAL_KEYWORDS
@@ -295,7 +295,7 @@ class CorticalFilterEngine:
 
     def detect_frontal_lobe(self, query: str) -> Optional[str]:
         """
-        Detect frontal lobe (wing) from query.
+        Detect frontal lobe from query.
 
         The frontal lobe handles executive function — project context,
         person identity, workspace boundaries.
@@ -304,7 +304,7 @@ class CorticalFilterEngine:
             query: Natural language query string.
 
         Returns:
-            Wing identifier (e.g., "david", "nima-core", "nova") or None.
+            Lobe identifier (e.g., "person_David Dorta", "person_nova", "general") or None.
         """
         if not query:
             return None
@@ -360,34 +360,34 @@ class CorticalFilterEngine:
         if matches:
             # Return the first match (highest priority)
             keyword = matches[0].lower()
-            wing = self._frontal.get(keyword)
-            if wing:
+            lobe = self._frontal.get(keyword)
+            if lobe:
                 logger.debug(
-                    "[CorticalFilter] Frontal lobe detected: wing=%s (from keyword '%s')",
-                    wing,
+                    "[CorticalFilter] Frontal lobe detected: lobe=%s (from keyword '%s')",
+                    lobe,
                     keyword,
                 )
-                return wing
+                return lobe
 
         # Heuristic: extract potential project names from quoted strings
         quoted = re.findall(r'"([^"]*)"', query)
         if quoted:
-            # Check if quoted text matches a known wing
+            # Check if quoted text matches a known lobe
             for text in quoted:
                 text_lower = text.lower()
                 if text_lower in self._frontal:
-                    wing = self._frontal[text_lower]
+                    lobe = self._frontal[text_lower]
                     logger.debug(
-                        "[CorticalFilter] Frontal lobe from quoted text: wing=%s",
-                        wing,
+                        "[CorticalFilter] Frontal lobe from quoted text: lobe=%s",
+                        lobe,
                     )
-                    return wing
+                    return lobe
 
         return None
 
     def detect_temporal_region(self, query: str) -> Optional[str]:
         """
-        Detect temporal region (room) from query.
+        Detect temporal region from query.
 
         The temporal lobe handles semantic topics — what the query is
         *about* in terms of subject matter.
@@ -396,7 +396,7 @@ class CorticalFilterEngine:
             query: Natural language query string.
 
         Returns:
-            Room identifier (e.g., "auth-migration", "deployment", "testing") or None.
+            Region identifier (e.g., "admin", "test", "general") or None.
         """
         if not query:
             return None
@@ -407,29 +407,29 @@ class CorticalFilterEngine:
         if not matches:
             return None
 
-        # Count keyword frequency — return the most frequent room
-        room_counts: Dict[str, int] = {}
+        # Count keyword frequency — return the most frequent region
+        region_counts: Dict[str, int] = {}
         for keyword in matches:
             keyword_lower = keyword.lower()
-            room = self._temporal.get(keyword_lower)
-            if room:
-                room_counts[room] = room_counts.get(room, 0) + 1
+            region = self._temporal.get(keyword_lower)
+            if region:
+                region_counts[region] = region_counts.get(region, 0) + 1
 
-        if room_counts:
-            # Return the room with the highest keyword count
-            dominant_room = max(room_counts, key=room_counts.get)
+        if region_counts:
+            # Return the region with the highest keyword count
+            dominant_region = max(region_counts, key=region_counts.get)
             logger.debug(
-                "[CorticalFilter] Temporal region detected: room=%s (keywords=%s)",
-                dominant_room,
-                room_counts[dominant_room],
+                "[CorticalFilter] Temporal region detected: region=%s (keywords=%s)",
+                dominant_region,
+                region_counts[dominant_region],
             )
-            return dominant_room
+            return dominant_region
 
         return None
 
-    def detect_parietal_hall(self, query: str) -> Optional[str]:
+    def detect_parietal_cortex(self, query: str) -> Optional[str]:
         """
-        Detect parietal hall (cortex/memory type) from query.
+        Detect parietal cortex (memory type) from query.
 
         The parietal lobe classifies memory types — factual knowledge,
         episodic events, discovered insights, personal preferences,
@@ -439,8 +439,8 @@ class CorticalFilterEngine:
             query: Natural language query string.
 
         Returns:
-            Hall identifier (e.g., "hall_facts", "hall_events",
-            "hall_discoveries", "hall_preferences", "hall_advice") or None.
+            Cortex identifier (e.g., "facts", "events",
+            "discoveries", "preferences", "advice") or None.
         """
         if not query:
             return None
@@ -451,22 +451,22 @@ class CorticalFilterEngine:
         if not matches:
             return None
 
-        # Count hall frequency
-        hall_counts: Dict[str, int] = {}
+        # Count cortex frequency
+        cortex_counts: Dict[str, int] = {}
         for keyword in matches:
             keyword_lower = keyword.lower()
-            hall = self._parietal.get(keyword_lower)
-            if hall:
-                hall_counts[hall] = hall_counts.get(hall, 0) + 1
+            cortex = self._parietal.get(keyword_lower)
+            if cortex:
+                cortex_counts[cortex] = cortex_counts.get(cortex, 0) + 1
 
-        if hall_counts:
-            dominant_hall = max(hall_counts, key=hall_counts.get)
+        if cortex_counts:
+            dominant_cortex = max(cortex_counts, key=cortex_counts.get)
             logger.debug(
-                "[CorticalFilter] Parietal hall detected: hall=%s (keywords=%s)",
-                dominant_hall,
-                hall_counts[dominant_hall],
+                "[CorticalFilter] Parietal cortex detected: cortex=%s (keywords=%s)",
+                dominant_cortex,
+                cortex_counts[dominant_cortex],
             )
-            return dominant_hall
+            return dominant_cortex
 
         return None
 
@@ -478,12 +478,12 @@ class CorticalFilterEngine:
             query: Natural language query string.
 
         Returns:
-            Dictionary with keys: "wing", "room", "hall"
+            Dictionary with keys: "lobe", "region", "cortex"
         """
         return {
-            "wing": self.detect_frontal_lobe(query),
-            "room": self.detect_temporal_region(query),
-            "hall": self.detect_parietal_hall(query),
+            "lobe": self.detect_frontal_lobe(query),
+            "region": self.detect_temporal_region(query),
+            "cortex": self.detect_parietal_cortex(query),
         }
 
 
@@ -492,7 +492,7 @@ class HippocampalQueryBuilder:
     Build SQL queries for brain-spatial memory filtering.
 
     The hippocampus constructs spatial queries that filter memory_nodes
-    by brain-spatial metadata (wing/room/hall) before retrieval.
+    by brain-spatial metadata (lobe/region/cortex) before retrieval.
     """
 
     def __init__(self) -> None:
@@ -501,17 +501,17 @@ class HippocampalQueryBuilder:
 
     def build_spatial_query(
         self,
-        wing: Optional[str] = None,
-        room: Optional[str] = None,
-        hall: Optional[str] = None,
+        lobe: Optional[str] = None,
+        region: Optional[str] = None,
+        cortex: Optional[str] = None,
     ) -> Tuple[Optional[str], List[str]]:
         """
         Build a SQL query that filters memory_nodes by brain-spatial metadata.
 
         Args:
-            wing:  Frontal lobe (project/person/workspace context)
-            room:  Temporal region (semantic topic)
-            hall:  Parietal hall (memory type: facts/events/discoveries/preferences/advice)
+            lobe:   Frontal lobe (project/person/workspace context)
+            region: Temporal region (semantic topic)
+            cortex: Parietal cortex (memory type: facts/events/discoveries/preferences/advice)
 
         Returns:
             Tuple of (WHERE clause SQL, parameter list ready for execute).
@@ -519,32 +519,32 @@ class HippocampalQueryBuilder:
 
         Example:
             sql, params = builder.build_spatial_query(
-                wing="nova", hall="hall_facts"
+                lobe="nova", cortex="facts"
             )
-            # → ("lobe = ? AND cortex = ?", ["nova", "hall_facts"])
+            # → ("lobe = ? AND cortex = ?", ["nova", "facts"])
 
             rows = conn.execute(
                 "SELECT id FROM memory_nodes WHERE is_ghost = 0 AND " + sql,
                 params,
             ).fetchall()
         """
-        if not any([wing, room, hall]):
+        if not any([lobe, region, cortex]):
             return None, []
 
         clauses: List[str] = ["is_ghost = 0"]
         params: List[str] = []
 
-        if wing:
+        if lobe:
             clauses.append("lobe = ?")
-            params.append(wing)
+            params.append(lobe)
 
-        if room:
+        if region:
             clauses.append("region = ?")
-            params.append(room)
+            params.append(region)
 
-        if hall:
+        if cortex:
             clauses.append("cortex = ?")
-            params.append(hall)
+            params.append(cortex)
 
         sql = " AND ".join(clauses)
         logger.debug(
@@ -556,9 +556,9 @@ class HippocampalQueryBuilder:
 
     def build_full_select(
         self,
-        wing: Optional[str] = None,
-        room: Optional[str] = None,
-        hall: Optional[str] = None,
+        lobe: Optional[str] = None,
+        region: Optional[str] = None,
+        cortex: Optional[str] = None,
         columns: str = "id",
         order_by: str = "timestamp DESC",
         limit: Optional[int] = None,
@@ -567,9 +567,9 @@ class HippocampalQueryBuilder:
         Build a complete SELECT query with spatial filtering.
 
         Args:
-            wing:  Frontal lobe filter
-            room:  Temporal region filter
-            hall:  Parietal hall filter
+            lobe:   Frontal lobe filter
+            region: Temporal region filter
+            cortex: Parietal cortex filter
             columns: Column list (default: "id")
             order_by: ORDER BY clause (default: "timestamp DESC")
             limit: Maximum rows to return
@@ -579,14 +579,14 @@ class HippocampalQueryBuilder:
 
         Example:
             sql, params = builder.build_full_select(
-                wing="david", hall="hall_facts", limit=10
+                lobe="david", cortex="facts", limit=10
             )
             # → (
             #     "SELECT id FROM memory_nodes WHERE is_ghost = 0 AND lobe = ? AND cortex = ? ORDER BY timestamp DESC LIMIT 10",
-            #     ["david", "hall_facts"],
+            #     ["david", "facts"],
             #   )
         """
-        where_clause, params = self.build_spatial_query(wing, room, hall)
+        where_clause, params = self.build_spatial_query(lobe, region, cortex)
 
         if where_clause is None:
             # Global search — no spatial filters
@@ -624,7 +624,7 @@ def thalamic_route(query: str) -> Tuple[Optional[str], List[str]]:
 
     builder = HippocampalQueryBuilder()
     return builder.build_spatial_query(
-        wing=regions["wing"],
-        room=regions["room"],
-        hall=regions["hall"],
+        lobe=regions["lobe"],
+        region=regions["region"],
+        cortex=regions["cortex"],
     )

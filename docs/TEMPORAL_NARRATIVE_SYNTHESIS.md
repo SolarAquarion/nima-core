@@ -26,34 +26,34 @@ The system uses brain anatomy metaphors for memory organization:
 
 | Brain Region | NIMA Term | Purpose | NIMA Field |
 |---|---|---|---|
-| **Frontal Lobe** | `wing` | Executive, planning, foresight | `lobe` |
-| **Temporal Lobe** | `room` | Memory, emotion, auditory | `region` |
-| **Parietal Lobe** | `hall` | Spatial, integration, cross-domain | `cortex` |
+| **Frontal Lobe** | `lobe` | Executive, planning, foresight | `lobe` |
+| **Temporal Lobe** | `region` | Memory, emotion, auditory | `region` |
+| **Parietal Lobe** | `cortex` | Spatial, integration, cross-domain | `cortex` |
 
 ### Lobe Mapping
 
 ```python
 LOBE_MAP = {
-    "planning": "wing",
-    "foresight": "wing",
-    "executive": "wing",
-    "memory": "room",
-    "emotion": "room",
-    "emotional": "room",
-    "temporal": "room",
-    "spatial": "hall",
-    "integration": "hall",
-    "cross_domain": "hall",
-    "synthesis": "hall",
+    "planning": "lobe",
+    "foresight": "lobe",
+    "executive": "lobe",
+    "memory": "region",
+    "emotion": "region",
+    "emotional": "region",
+    "temporal": "region",
+    "spatial": "cortex",
+    "integration": "cortex",
+    "cross_domain": "cortex",
+    "synthesis": "cortex",
 }
 ```
 
 The `lobe()` helper maps a domain keyword to its lobe:
 
 ```python
-lobe("faith planning")       # → "wing"
-lobe("emotional memory")     # → "room"
-lobe("cross-domain synthesis") # → "hall"
+lobe("faith planning")       # → "lobe"
+lobe("emotional memory")     # → "region"
+lobe("cross-domain synthesis") # → "cortex"
 ```
 
 ---
@@ -72,7 +72,7 @@ class NarrativeBeat:
     summary: str             # Memory text (truncated to 300 chars)
     emotion: Optional[str]    # Dominant emotion (e.g., "joy", "frustration")
     domains: List[str]       # Semantic domains (e.g., ["faith", "family"])
-    lobe: str                 # Brain lobe signature ("wing", "room", "hall")
+    lobe: str                 # Brain lobe signature ("lobe", "region", "cortex")
 ```
 
 ### NarrativeArc
@@ -172,7 +172,7 @@ arc = synth.synthesize(memories)
 print(arc.key_insight)
 # → "Over the course of nine days in early March, User's auth migration..."
 print(arc.arc_type)      # → "growth"
-print(arc.lobe_signature)  # → "room" (domains resolved to temporal lobe)
+print(arc.lobe_signature)  # → "region" (domains resolved to temporal lobe)
 ```
 
 ### With Topic Hint

@@ -245,7 +245,7 @@ def test_thalamic_route_applies_namespace_filter(seeded_db: SeededDB) -> None:
     contract, letting cross-namespace memories reach RRF fusion via
     the spatial signal. Pin the fix with a direct call.
 
-    Seeds a wing='general' memory for alice and bob, runs the
+    Seeds a lobe='general' memory for alice and bob, runs the
     prefilter for alice's namespace, and asserts bob's id is never
     returned — even though bob's row has the same spatial address.
     """
@@ -270,13 +270,13 @@ def test_thalamic_route_applies_namespace_filter(seeded_db: SeededDB) -> None:
     # deterministic. PR #258 round 3 review (coderabbit minor):
     # the previous version let `_thalamic_route` return None on a
     # detection miss and still pass the test, which would hide a
-    # namespace-bleed regression. Force a concrete wing so the
+    # namespace-bleed regression. Force a concrete lobe so the
     # spatial SQL actually runs.
     import unittest.mock as mock
     with mock.patch.object(
         retriever._cortical_filter,
         "detect_all_regions",
-        return_value={"wing": "general", "room": None, "hall": None},
+        return_value={"lobe": "general", "region": None, "cortex": None},
     ):
         alice_prefiltered = retriever._thalamic_route(
             "tell me about nima general facts",

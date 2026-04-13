@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 def test_frontal_lobe_detection():
-    """Frontal lobe (wing) detects project/person context."""
+    """Frontal lobe detects project/person context."""
     engine = CorticalFilterEngine()
 
     # Personal context
@@ -50,7 +50,7 @@ def test_frontal_lobe_detection():
 
 
 def test_temporal_region_detection():
-    """Temporal region (room) detects semantic topics."""
+    """Temporal region detects semantic topics."""
     engine = CorticalFilterEngine()
 
     # Auth topic
@@ -70,29 +70,29 @@ def test_temporal_region_detection():
     ) == "test"  # 'test' appears twice (testing, pytest)
 
 
-def test_parietal_hall_detection():
-    """Parietal hall (cortex/memory type) detects memory category."""
+def test_parietal_cortex_detection():
+    """Parietal cortex (memory type) detects memory category."""
     engine = CorticalFilterEngine()
 
     # Facts
-    assert engine.detect_parietal_hall("David decided to use Clerk") == "hall_facts"
-    assert engine.detect_parietal_hall("We configured the system") == "hall_facts"
+    assert engine.detect_parietal_cortex("David decided to use Clerk") == "facts"
+    assert engine.detect_parietal_cortex("We configured the system") == "facts"
 
     # Events
-    assert engine.detect_parietal_hall("Debugged the deployment issue") == "hall_events"
-    assert engine.detect_parietal_hall("Fixed the session bug") == "hall_events"
+    assert engine.detect_parietal_cortex("Debugged the deployment issue") == "events"
+    assert engine.detect_parietal_cortex("Fixed the session bug") == "events"
 
     # Discoveries
-    assert engine.detect_parietal_hall("We discovered a pattern here") == "hall_discoveries"
-    assert engine.detect_parietal_hall("I learned something important") == "hall_discoveries"
+    assert engine.detect_parietal_cortex("We discovered a pattern here") == "discoveries"
+    assert engine.detect_parietal_cortex("I learned something important") == "discoveries"
 
     # Preferences
-    assert engine.detect_parietal_hall("I prefer Clerk over Auth0") == "hall_preferences"
-    assert engine.detect_parietal_hall("I don't like this approach") == "hall_preferences"
+    assert engine.detect_parietal_cortex("I prefer Clerk over Auth0") == "preferences"
+    assert engine.detect_parietal_cortex("I don't like this approach") == "preferences"
 
     # Advice
-    assert engine.detect_parietal_hall("Recommendation: use Clerk") == "hall_advice"
-    assert engine.detect_parietal_hall("What's the best practice here?") == "hall_advice"
+    assert engine.detect_parietal_cortex("Recommendation: use Clerk") == "advice"
+    assert engine.detect_parietal_cortex("What's the best practice here?") == "advice"
 
 
 def test_all_regions_combined():
@@ -103,9 +103,9 @@ def test_all_regions_combined():
         "What decision did David make about the auth migration?"
     )
 
-    assert regions["wing"] == "person_David Dorta"
-    assert regions["room"] == "admin"
-    assert regions["hall"] == "hall_facts"
+    assert regions["lobe"] == "person_David Dorta"
+    assert regions["region"] == "admin"
+    assert regions["cortex"] == "facts"
 
 
 # --------------------------------------------------------------------------
@@ -114,10 +114,10 @@ def test_all_regions_combined():
 
 
 def test_spatial_query_single_filter():
-    """Build SQL with a single wing filter."""
+    """Build SQL with a single lobe filter."""
     builder = HippocampalQueryBuilder()
 
-    sql, params = builder.build_spatial_query(wing="david")
+    sql, params = builder.build_spatial_query(lobe="david")
 
     assert sql is not None, "SQL should not be None"
     assert "is_ghost = 0" in sql
@@ -126,11 +126,11 @@ def test_spatial_query_single_filter():
 
 
 def test_spatial_query_multiple_filters():
-    """Build SQL with wing + room + hall."""
+    """Build SQL with lobe + region + cortex."""
     builder = HippocampalQueryBuilder()
 
     sql, params = builder.build_spatial_query(
-        wing="nova", room="deployment", hall="hall_facts"
+        lobe="nova", region="deployment", cortex="facts"
     )
 
     assert sql is not None
@@ -139,7 +139,7 @@ def test_spatial_query_multiple_filters():
     assert "cortex = ?" in sql
     assert "nova" in params
     assert "deployment" in params
-    assert "hall_facts" in params
+    assert "facts" in params
 
 
 def test_spatial_query_no_filters():
@@ -157,7 +157,7 @@ def test_full_select_query():
     builder = HippocampalQueryBuilder()
 
     sql, params = builder.build_full_select(
-        wing="david", hall="hall_facts", order_by="timestamp DESC", limit=10
+        lobe="david", cortex="facts", order_by="timestamp DESC", limit=10
     )
 
     assert "SELECT id FROM memory_nodes" in sql
@@ -166,7 +166,7 @@ def test_full_select_query():
     assert "cortex = ?" in sql
     assert "ORDER BY timestamp DESC" in sql
     assert "LIMIT 10" in sql
-    assert params == ["david", "hall_facts"]
+    assert params == ["david", "facts"]
 
 
 # --------------------------------------------------------------------------
@@ -183,7 +183,7 @@ def test_thalamic_route_with_filters():
     assert sql is not None, "Expected SQL from thalamic route"
     assert len(params) > 0, "Expected params from thalamic route"
     assert "person_David Dorta" in params
-    assert "admin" in params or "hall_facts" in params
+    assert "admin" in params or "facts" in params
 
 
 def test_thalamic_route_no_filters():
@@ -226,38 +226,38 @@ def create_test_database(db_path: Path) -> Dict[str, List[int]]:
 
     # Insert synthetic memories
     test_memories = [
-        # David + auth-migration + hall_facts
+        # David + auth-migration + facts
         {
             "text": "David decided to use Clerk for authentication",
             "lobe": "person_David Dorta",
             "region": "admin",
-            "cortex": "hall_facts",
+            "cortex": "facts",
         },
         {
             "text": "Authentication migration completed on Monday",
             "lobe": "person_David Dorta",
             "region": "admin",
-            "cortex": "hall_facts",
+            "cortex": "facts",
         },
-        # Nova + deployment + hall_events
+        # Nova + deployment + events
         {
             "text": "Nova deployed the updated pipeline",
             "lobe": "person_nova",
             "region": "admin",
-            "cortex": "hall_events",
+            "cortex": "events",
         },
         {
             "text": "Deployment fixed the timeout issue",
             "lobe": "person_nova",
             "region": "admin",
-            "cortex": "hall_events",
+            "cortex": "events",
         },
-        # OpenClaw + plugin-dev + hall_facts
+        # OpenClaw + plugin-dev + facts
         {
             "text": "OpenClaw plugin handles message routing",
             "lobe": "openclaw",
             "region": "plugin-dev",
-            "cortex": "hall_facts",
+            "cortex": "facts",
         },
     ]
 
@@ -271,7 +271,7 @@ def create_test_database(db_path: Path) -> Dict[str, List[int]]:
         )
         mem_id = cursor.lastrowid
 
-        # Track ground truth by wing/room/hall
+        # Track ground truth by lobe/region/cortex
         key = f'{mem["lobe"]}/{mem["region"]}/{mem["cortex"]}'
         if key not in ground_truth:
             ground_truth[key] = []
@@ -292,14 +292,14 @@ def test_spatial_filtering():
         # Create test DB
         ground_truth = create_test_database(db_path)
 
-        # Test 1: Get all memories for david/auth-migration/hall_facts
-        key = "person_David Dorta/admin/hall_facts"
+        # Test 1: Get all memories for david/admin/facts
+        key = "person_David Dorta/admin/facts"
         expected_ids = set(ground_truth[key])
 
         # Use cortical filter to build SQL
         builder = HippocampalQueryBuilder()
         sql, params = builder.build_spatial_query(
-            wing="person_David Dorta", room="admin", hall="hall_facts"
+            lobe="person_David Dorta", region="admin", cortex="facts"
         )
 
         conn = get_unified_conn(db_path)
@@ -321,7 +321,7 @@ def test_spatial_filtering():
             len(expected_ids),
         )
 
-        # Test 2: Filter should exclude memories from other wings
+        # Test 2: Filter should exclude memories from other lobes
         all_ids = set()
         for ids in ground_truth.values():
             all_ids.update(ids)
@@ -361,13 +361,13 @@ def test_cortical_retriever_integration():
 
         # Test 2: Thalamic route should work with a test query
         query = "What did David decide about authentication?"
-        spatial_ids = retriever._thalamic_route(query)
+        spatial_ids = retriever._thalamic_route(query, namespaces={"__all__"})
 
         # Should detect david/auth-migration region
         assert spatial_ids is not None, "Expected spatial IDs from thalamic route"
 
         # Should match the ground truth
-        expected_key = "person_David Dorta/admin/hall_facts"
+        expected_key = "person_David Dorta/admin/facts"
         if expected_key in ground_truth:
             expected_ids = set(ground_truth[expected_key])
             assert set(spatial_ids) == expected_ids, (
@@ -398,9 +398,9 @@ def test_overall_cortical_filter_functionality():
     )
     print(f"1. Brain Region Detection:")
     print(f"   Query: 'What decision did David make about auth migration?'")
-    print(f"   Wing:  {regions['wing']}")
-    print(f"   Room:  {regions['room']}")
-    print(f"   Hall:  {regions['hall']}")
+    print(f"   Lobe:  {regions['lobe']}")
+    print(f"   Region: {regions['region']}")
+    print(f"   Cortex: {regions['cortex']}")
     passed = any(regions.values())
     print(f"   {'✓ PASS' if passed else '✗ FAIL'}")
     print()
@@ -408,7 +408,7 @@ def test_overall_cortical_filter_functionality():
     # Test 2: Query Building
     builder = HippocampalQueryBuilder()
     sql, params = builder.build_spatial_query(
-        wing="person_David Dorta", room="admin", hall="hall_facts"
+        lobe="person_David Dorta", region="admin", cortex="facts"
     )
     print(f"2. Hippocampal Query Builder:")
     print(f"   SQL: {sql}")
@@ -436,11 +436,11 @@ def test_overall_cortical_filter_functionality():
     assert any(regions.values()), "At least one brain region should be detected"
 
     builder = HippocampalQueryBuilder()
-    sql, params = builder.build_spatial_query(wing="person_David Dorta", room="admin", hall="hall_facts")
+    sql, params = builder.build_spatial_query(lobe="person_David Dorta", region="admin", cortex="facts")
     assert sql and len(params) == 3, f"Expected valid SQL with 3 params, got {sql}, {params}"
 
     sql, params = thalamic_route("Deployment issue fixed by Nova")
-    assert sql is not None, "Thalamic route should detect Nova/wing from this query"
+    assert sql is not None, "Thalamic route should detect Nova/lobe from this query"
 
 
 if __name__ == "__main__":
@@ -454,8 +454,8 @@ if __name__ == "__main__":
     test_temporal_region_detection()
     print("✗ test_temporal_region_detection passed")
 
-    test_parietal_hall_detection()
-    print("✗ test_parietal_hall_detection passed")
+    test_parietal_cortex_detection()
+    print("✗ test_parietal_cortex_detection passed")
 
     test_all_regions_combined()
     print("✗ test_all_regions_combined passed")

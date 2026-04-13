@@ -94,12 +94,12 @@ HALLS (universal across all wings):
   hall_preferences — habits, likes, opinions
   hall_advice      — recommendations and solutions
 
-TUNNELS — automatic cross-wing connections:
-  When the same room name appears in different wings, a tunnel connects them.
+TUNNELS — automatic cross-lobe connections:
+  When the same region name appears in different lobes, a tunnel connects them.
   wing_kai / auth-migration  ↔  wing_driftwood / auth-migration
 ```
 
-**Why the structure matters:** The +34% retrieval boost from the palace structure is demonstrated empirically in MemPalace's benchmark data. Searching wing + room achieves 94.8% R@10 vs 60.9% for global closet search. The structure is not cosmetic — it is a retrieval accuracy multiplier.
+**Why the structure matters:** The +34% retrieval boost from the palace structure is demonstrated empirically in MemPalace's benchmark data. Searching lobe + region achieves 94.8% R@10 vs 60.9% for global closet search. The structure is not cosmetic — it is a retrieval accuracy multiplier.
 
 **Closet compression:** MemPalace stores two layers per memory unit:
 - **Closet**: Compressed summary, fast for AI to read (indexed by ChromaDB)
@@ -147,7 +147,7 @@ PRECIGNITION (anticipatory — NIMA's unique layer)
 | Memory organization | Spatial (wings/rooms/closets/drawers) | Functional (affect/episodic/semantic/consolidation) |
 | Structure purpose | Navigation aid (findable) | Meaning extraction (understandable) |
 | Information loss | Zero (verbatim drawers) | Attempted but not measured |
-| Indexing | ChromaDB metadata (wing/room/hall) | Embedding vectors + entity graph |
+| Indexing | ChromaDB metadata (lobe/region/cortex) | Embedding vectors + entity graph |
 | Graph | Palace graph (BFS traversal of ChromaDB metadata) | Hebbian edge graph + knowledge relations |
 | Update mechanism | Additive only (invalidate old triples) | Additive + weight decay (Hebbian aging) |
 
@@ -254,11 +254,11 @@ AAAK is not a compression algorithm in the traditional sense (not Huffman or LZ)
 **MemPalace:**
 ```
 Query → ChromaDB (semantic cosine similarity)
-       → Wing/room metadata filter (optional)
+       → Lobe/region metadata filter (optional)
        → Keyword overlap scoring (hybrid)
        → Temporal boost (sessions near query date)
        → Haiku/Sonnet rerank (optional, ~$0.001/query)
-       → Verbatim results with wing/room/source metadata
+       → Verbatim results with lobe/region/source metadata
 ```
 
 **NIMA:**
@@ -288,24 +288,24 @@ When query keywords appear verbatim in a session, that session gets a boost prop
 
 ### 5.3 The Palace Structure as Retrieval Index
 
-This is MemPalace's most significant architectural innovation. The wing/room/hall structure is not just organizational metadata — it IS the retrieval index. The structure provides a +34% recall boost through purely structural navigation, independent of embedding quality.
+This is MemPalace's most significant architectural innovation. The lobe/region/cortex structure is not just organizational metadata — it IS the retrieval index. The structure provides a +34% recall boost through purely structural navigation, independent of embedding quality.
 
 **Retrieval hierarchy:**
 | Search scope | R@10 | Delta |
 |-------------|------|-------|
 | All closets (global) | 60.9% | baseline |
-| Within wing | 73.1% | +12% |
-| Wing + hall | 84.8% | +24% |
-| Wing + room | 94.8% | +34% |
+| Within lobe | 73.1% | +12% |
+| Lobe + cortex | 84.8% | +24% |
+| Lobe + region | 94.8% | +34% |
 
-**Gap:** NIMA has no equivalent structured navigation layer. All retrieval is query-driven (semantic search + fusion) with no spatial or organizational structure that lets the AI navigate to a specific "room" of memory. The closest NIMA has is the `layer` field on `memory_nodes` (input/output/contemplation), which is not used as a retrieval filter.
+**Gap:** NIMA has no equivalent structured navigation layer. All retrieval is query-driven (semantic search + fusion) with no spatial or organizational structure that lets the AI navigate to a specific "region" of memory. The closest NIMA has is the `layer` field on `memory_nodes` (input/output/contemplation), which is not used as a retrieval filter.
 
-**NIMA opportunity:** NIMA could implement a wing/room layer on top of its existing memory structure. The analogy would be:
-- **Wing** = project or person (e.g., `nova家庭`, `nima_core`, `clawwork`)
-- **Room** = topic within that wing (e.g., `memory_optimization`, `pr_review`, `deployment`)
-- **Hall** = memory type (factual, emotional, procedural)
+**NIMA opportunity:** NIMA could implement a lobe/region layer on top of its existing memory structure. The analogy would be:
+- **Lobe** = project or person (e.g., `nova家庭`, `nima_core`, `clawwork`)
+- **Region** = topic within that lobe (e.g., `memory_optimization`, `pr_review`, `deployment`)
+- **Cortex** = memory type (factual, emotional, procedural)
 
-This would require adding `wing`, `room`, `hall` fields to `memory_nodes` and updating the retrieval path to filter by wing/room before fusion.
+This would require adding `lobe`, `region`, `cortex` fields to `memory_nodes` and updating the retrieval path to filter by lobe/region before fusion.
 
 ### 5.4 Reranking
 
@@ -541,17 +541,17 @@ This is the most important strategic question in AI memory design, and MemPalace
 MemPalace exposes **19 MCP tools** to any MCP-compatible AI (Claude Code primary):
 
 **Read tools:**
-- `mempalace_status` — total drawers, wing/room breakdown
-- `mempalace_list_wings` — all wings with counts
-- `mempalace_list_rooms` — rooms within a wing
-- `mempalace_get_taxonomy` — full wing → room → count tree
-- `mempalace_search` — semantic search with wing/room filter
+- `mempalace_status` — total drawers, lobe/region breakdown
+- `mempalace_list_wings` — all lobes with counts
+- `mempalace_list_rooms` — regions within a lobe
+- `mempalace_get_taxonomy` — full lobe → region → count tree
+- `mempalace_search` — semantic search with lobe/region filter
 - `mempalace_check_duplicate` — check if content exists before filing
 - `mempalace_kg_query` — query knowledge graph for entity facts
 - `mempalace_wake_up` — load AAAK world context
 
 **Write tools:**
-- `mempalace_add_drawer` — file verbatim content into wing/room
+- `mempalace_add_drawer` — file verbatim content into lobe/region
 - `mempalace_delete_drawer` — remove a drawer by ID
 - `mempalace_kg_add` — add a knowledge triple
 - `mempalace_kg_invalidate` — invalidate an old fact
@@ -681,7 +681,7 @@ Ranked by implementation priority.
 
 ---
 
-### Priority 2: Wing/Room Structure (High Impact, Medium Effort)
+### Priority 2: Lobe/Region Structure (High Impact, Medium Effort)
 
 **Why:** The palace structure provides a +34% retrieval boost independent of embedding quality. This is the single highest-ROI architectural change available.
 
@@ -689,24 +689,24 @@ Ranked by implementation priority.
 
 ```python
 # Add to memory_nodes schema migration
-ALTER TABLE memory_nodes ADD COLUMN wing TEXT;
-ALTER TABLE memory_nodes ADD COLUMN room TEXT;
-ALTER TABLE memory_nodes ADD COLUMN hall TEXT;  -- facts/events/discoveries/preferences/advice
+ALTER TABLE memory_nodes ADD COLUMN lobe TEXT;
+ALTER TABLE memory_nodes ADD COLUMN region TEXT;
+ALTER TABLE memory_nodes ADD COLUMN cortex TEXT;  -- facts/events/discoveries/preferences/advice
 
 # At memorize time:
-# - wing = project or person from conversation context
-# - room = topic detected from keywords
-# - hall = memory type from affect + content analysis
+# - lobe = project or person from conversation context
+# - region = topic detected from keywords
+# - cortex = memory type from affect + content analysis
 
 # At retrieve time:
-# If query specifies wing/room → filter before RRF fusion
-# Else → full retrieval with wing/room boost in fusion scoring
+# If query specifies lobe/region → filter before RRF fusion
+# Else → full retrieval with lobe/region boost in fusion scoring
 ```
 
 **Implementation:** 
 - Phase 1: Add fields + auto-detection using keyword patterns (like MemPalace's `detect_convo_room`)
-- Phase 2: Tunnel detection (when the same room appears in different wings, create cross-reference)
-- Phase 3: Wing/room metadata indexed in ChromaDB-equivalent (NIMA's embedding layer already supports metadata filtering)
+- Phase 2: Tunnel detection (when the same region appears in different lobes, create cross-reference)
+- Phase 3: Lobe/region metadata indexed in ChromaDB-equivalent (NIMA's embedding layer already supports metadata filtering)
 
 **This does NOT require replacing SQLite** — the palace structure is a metadata layer, not a separate database.
 
@@ -758,8 +758,8 @@ def query_kg_temporal(entity_id, as_of_timestamp):
 # Compresses entity facts into structured shorthand
 
 FACT: ENT(name)→REL(type)→ENT(name) | IMPORTANCE:★☆☆☆ | CONF:0.9
-EPISODE: [TIMESTAMP] WHO:USER|PERSONA | TONE:SEEKING | TOPIC:room_slug
-PATTERN: IF:antecedent | THEN:consequent | FREQ:Nx | CONTEXT:room
+EPISODE: [TIMESTAMP] WHO:USER|PERSONA | TONE:SEEKING | TOPIC:region_slug
+PATTERN: IF:antecedent | THEN:consequent | FREQ:Nx | CONTEXT:region
 
 # Example
 FACT: ENT(nova)→REL(orchestrates)→ENT(lilu) | ★★★★★

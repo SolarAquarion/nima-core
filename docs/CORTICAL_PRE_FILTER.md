@@ -18,9 +18,9 @@ MemPalace benchmarked retrieval recall at different spatial granularities:
 | Search Scope | R@10 | Improvement |
 |-------------|------|-------------|
 | All closets (global search) | 60.9% | baseline |
-| Within wing | 73.1% | +12% |
-| Wing + hall | 84.8% | +24% |
-| **Wing + room** | **94.8%** | **+34%** |
+| Within lobe | 73.1% | +12% |
+| Lobe + cortex | 84.8% | +24% |
+| **Lobe + region** | **94.8%** | **+34%** |
 
 The cortical pre-filter enables NIMA to achieve similar improvements through automatic brain region detection from natural language queries.
 
@@ -32,24 +32,24 @@ The system uses brain anatomy metaphors for memory organization:
 
 | Brain Region | NIMA Field | Purpose | Example |
 |-------------|-----------|---------|---------|
-| **Frontal Lobe** | `lobe` (wing) | Executive/project/person context | `david`, `nova`, `openclaw` |
-| **Temporal Lobe** | `region` (room) | Semantic topics | `auth-migration`, `deployment`, `testing` |
-| **Parietal Lobe** | `cortex` (hall) | Memory type classification | `hall_facts`, `hall_events`, `hall_discoveries`, `hall_preferences`, `hall_advice` |
+| **Frontal Lobe** | `lobe` | Executive/project/person context | `david`, `nova`, `openclaw` |
+| **Temporal Lobe** | `region` | Semantic topics | `auth-migration`, `deployment`, `testing` |
+| **Parietal Lobe** | `cortex` | Memory type classification | `facts`, `events`, `discoveries`, `preferences`, `advice` |
 | **Hippocampus** | `HippocampalQueryBuilder` | Spatial query builder | Generates SQL filters |
 | **Thalamus** | `_thalamic_route()` | Routing/switching mechanism | Detects brain regions from queries |
-| **Cortex** | (field name) | Memory classification | Same as parietal hall |
+| **Cortex** | (field name) | Memory classification | Same as parietal cortex |
 
-### Memory Type Halls
+### Memory Type Cortex Values
 
-The parietal lobe classifies memories into five universal halls:
+The parietal lobe classifies memories into five universal types:
 
-| Hall | Content Type | Example Trigger Words |
-|------|-------------|----------------------|
-| `hall_facts` | Decisions, facts, locked choices | "decision", "decided", "chose", "fact", "configured" |
-| `hall_events` | Sessions, milestones, debugging | "event", "session", "debug", "bug", "fixed" |
-| `hall_discoveries` | Breakthroughs, insights, patterns | "discovery", "insight", "breakthrough", "learned" |
-| `hall_preferences` | Habits, likes, opinions | "prefer", "like", "favorite", "habit" |
-| `hall_advice` | Recommendations, solutions | "advice", "recommend", "solution", "how to" |
+| Cortex Value | Content Type | Example Trigger Words |
+|-------------|-------------|----------------------|
+| `facts` | Decisions, facts, locked choices | "decision", "decided", "chose", "fact", "configured" |
+| `events` | Sessions, milestones, debugging | "event", "session", "debug", "bug", "fixed" |
+| `discoveries` | Breakthroughs, insights, patterns | "discovery", "insight", "breakthrough", "learned" |
+| `preferences` | Habits, likes, opinions | "prefer", "like", "favorite", "habit" |
+| `advice` | Recommendations, solutions | "advice", "recommend", "solution", "how to" |
 
 ---
 
@@ -67,18 +67,18 @@ from nima_core.cognition.cortical_filter import CorticalFilterEngine
 engine = CorticalFilterEngine()
 
 # Detect individual brain regions
-wing = engine.detect_frontal_lobe("User is working on nima-core")
-# → "david"
+lobe = engine.detect_frontal_lobe("User is working on nima-core")
+# → "person_User"
 
-room = engine.detect_temporal_region("Tell me about auth migration")
-# → "auth-migration"
+region = engine.detect_temporal_region("Tell me about auth migration")
+# → "admin"
 
-hall = engine.detect_parietal_hall("What decision did the user make?")
-# → "hall_facts"
+cortex = engine.detect_parietal_cortex("What decision did the user make?")
+# → "facts"
 
 # Detect all at once
 regions = engine.detect_all_regions("What did Nova deploy?")
-# → {"wing": "nova", "room": "deployment", "hall": "hall_events"}
+# → {"lobe": "person_nova", "region": "admin", "cortex": "events"}
 ```
 
 **2. HippocampalQueryBuilder** (same file)
@@ -91,11 +91,11 @@ from nima_core.cognition.cortical_filter import HippocampalQueryBuilder
 builder = HippocampalQueryBuilder()
 
 sql, params = builder.build_spatial_query(
-    wing="david",
-    room="auth-migration",
-    hall="hall_facts"
+    lobe="person_User",
+    region="admin",
+    cortex="facts"
 )
-# → ("is_ghost = 0 AND lobe = ? AND region = ? AND cortex = ?", ["david", "auth-migration", "hall_facts"])
+# → ("is_ghost = 0 AND lobe = ? AND region = ? AND cortex = ?", ["person_User", "admin", "facts"])
 ```
 
 **3. Thalamic Router** (`_thalamic_route()` in `rrf_retriever.py`)
@@ -107,7 +107,7 @@ End-to-end routing that combines detection and query building:
 spatial_ids = self._thalamic_route(
     "What decision did the user make about authentication?"
 )
-# → {1, 2}  (set of memory IDs matching david/auth-migration/hall_facts)
+# → {1, 2}  (set of memory IDs matching person_User/admin/facts)
 ```
 
 ---
@@ -185,7 +185,7 @@ FRONTAL_KEYWORDS = {
     "nova": "nova",
     "openclaw": "openclaw",
     "nima-core": "nima-core",
-    "deployment": "deployment",  # can also be a room
+    "deployment": "deployment",  # can also be a region
     # ... (personal names, project names)
 }
 ```
@@ -208,15 +208,15 @@ TEMPORAL_KEYWORDS = {
 **Parietal Keywords** (memory types):
 ```python
 PARIETAL_KEYWORDS = {
-    "decision": "hall_facts",
-    "decided": "hall_facts",
-    "event": "hall_events",
-    "session": "hall_events",
-    "debug": "hall_events",
-    "discovery": "hall_discoveries",
-    "insight": "hall_discoveries",
-    "prefer": "hall_preferences",
-    "recommend": "hall_advice",
+    "decision": "facts",
+    "decided": "facts",
+    "event": "events",
+    "session": "events",
+    "debug": "events",
+    "discovery": "discoveries",
+    "insight": "discoveries",
+    "prefer": "preferences",
+    "recommend": "advice",
     # ... (40+ memory type indicators)
 }
 ```
@@ -277,9 +277,9 @@ python3 -m pytest tests/test_cortical_filter_validation.py -v
 ```
 
 **13 tests covering:**
-1. ✓ Frontal lobe (wing) detection
-2. ✓ Temporal region (room) detection
-3. ✓ Parietal hall (cortex) detection
+1. ✓ Frontal lobe detection
+2. ✓ Temporal region detection
+3. ✓ Parietal cortex detection
 4. ✓ Combined region detection
 5. ✓ Single-filter SQL generation
 6. ✓ Multi-filter SQL generation
@@ -306,7 +306,7 @@ CREATE TABLE memory_nodes (
     id INTEGER PRIMARY KEY,
     lobe TEXT,      -- Frontal lobe: project/person/workspace
     region TEXT,    -- Temporal lobe: semantic topic
-    cortex TEXT,    -- Parietal lobe: memory type (hall)
+    cortex TEXT,    -- Parietal lobe: memory type (facts/events/discoveries/preferences/advice)
     is_ghost INTEGER DEFAULT 0,
     -- ... other fields
 );
@@ -380,15 +380,15 @@ if not memory.lobe:
 if not memory.region:
     memory.region = engine.detect_temporal_region(memory.text)
 if not memory.cortex:
-    memory.cortex = engine.detect_parietal_hall(memory.text)
+    memory.cortex = engine.detect_parietal_cortex(memory.text)
 ```
 
 ### Phase 3: Tunnel Detection
 
-When the same room appears in multiple wings, create cross-references:
+When the same region appears in multiple lobes, create cross-references:
 
 ```sql
--- Example: "auth-migration" exists in both david and nova wings
+-- Example: "auth-migration" exists in both david and nova lobes
 SELECT id FROM memory_nodes 
 WHERE region = 'auth-migration' 
   AND lobe IN ('david', 'nova');
@@ -398,7 +398,7 @@ This enables "find all auth-related conversations across all projects" queries.
 
 ### Phase 4: Learned Spatial Associations
 
-Track which wing/room/hall combinations are most relevant for different query patterns using user feedback.
+Track which lobe/region/cortex combinations are most relevant for different query patterns using user feedback.
 
 ---
 
