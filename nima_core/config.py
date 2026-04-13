@@ -212,3 +212,14 @@ SOMNI_W_DRIFT: float = _get_env_float("SOMNI_W_DRIFT", 0.15)
 
 # ── Ollama endpoint ──────────────────────────────────────────────────
 NIMA_OLLAMA_BASE_URL: str = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434")
+
+# ── Federation (PR4) ─────────────────────────────────────────────────
+# Role: "disabled" (default), "leaf" (push to hub), or "hub" (accept leaf connections)
+NIMA_FEDERATION_ROLE: str = os.environ.get("NIMA_FEDERATION_ROLE", "disabled")
+NIMA_FEDERATION_HUB_URL: str = os.environ.get("NIMA_FEDERATION_HUB_URL", "")
+NIMA_FEDERATION_NODE_ID: str = os.environ.get("NIMA_FEDERATION_NODE_ID", "")
+NIMA_FEDERATION_ADMIN_NODE_ID: str = os.environ.get("NIMA_FEDERATION_ADMIN_NODE_ID", "nima-hub-admin")
+NIMA_FEDERATION_SYNC_INTERVAL_SECS: int = _get_env_int("NIMA_FEDERATION_SYNC_INTERVAL_SECS", 10)
+NIMA_FEDERATION_KEY_PATH: str = os.path.expanduser(os.environ.get(
+    "NIMA_FEDERATION_KEY_PATH", str(NIMA_HOME / "federation" / "hub.key")
+))

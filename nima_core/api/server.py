@@ -124,6 +124,15 @@ async def _nima_lifespan(app: FastAPI):
     _background_tasks.add(worker_task)
     logger.info("NIMA startup: enrichment worker started")
 
+    # Federation sync daemon (PR4)
+    _federation_stop_event: Optional[asyncio.Event] = None
+    _federation_task: Optional[asyncio.Task] = None
+    if os.environ.get("NIMA_FEDERATION_ROLE") == "leaf":
+        from nima_core.federation.sync_daemon import _sync_daemon_loop
+        _federation_stop_event = asyncio.Event()
+        _federation_task = asyncio.create_task(_sync_daemon_loop(_federation_stop_event))
+        logger.info("NIMA startup: federation sync daemon started")
+
     try:
         yield
     finally:
@@ -134,6 +143,18 @@ async def _nima_lifespan(app: FastAPI):
         except (asyncio.CancelledError, Exception):
             pass
         logger.info("NIMA shutdown: enrichment worker stopped")
+
+        if _federation_stop_event is not None and _federation_task is not None:
+            _federation_stop_event.set()
+            try:
+                await asyncio.wait_for(_federation_task, timeout=5.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                _federation_task.cancel()
+                try:
+                    await _federation_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            logger.info("NIMA shutdown: federation sync daemon stopped")
 
 
 app = FastAPI(
@@ -149,6 +170,12 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
+
+# Federation hub router — mounted only when this node is acting as a hub (PR4)
+if os.environ.get("NIMA_FEDERATION_ROLE") == "hub":
+    from nima_core.federation.hub_endpoints import router as federation_router
+    app.include_router(federation_router)
+    logger.info("NIMA startup: federation hub endpoints mounted at /federation/*")
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────
 

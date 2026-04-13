@@ -70,6 +70,8 @@ _ALLOWED_TABLES = frozenset(
         "memory_affective_tags",
         "entity_affective_profiles",
         "response_patterns",
+        # Federation (PR4)
+        "admission_keys",
     }
 )
 
@@ -89,6 +91,48 @@ def _validate_table_name(table: str) -> str:
 
 def _db_path() -> Path:
     return _DB_PATH
+
+
+def _migrate_federation_unique_index(conn: Any) -> None:
+    """Create unique index on (origin_node, origin_local_id) for idempotent federation ingest.
+
+    Uses CREATE UNIQUE INDEX IF NOT EXISTS so it is safe to call on every connection.
+    The partial WHERE clause excludes local rows (origin_node IS NULL) so non-federated
+    rows are never affected.
+
+    If an existing DB already contains duplicate (origin_node, origin_local_id)
+    pairs the index cannot be created. In that case we emit a loud WARNING so
+    the operator knows /federation/ingest is running WITHOUT its idempotency
+    guarantee until the duplicates are reconciled.
+    """
+    try:
+        dup_row = conn.execute(
+            """
+            SELECT origin_node, origin_local_id, COUNT(*) AS c
+            FROM memory_nodes
+            WHERE origin_node IS NOT NULL AND origin_local_id IS NOT NULL
+            GROUP BY origin_node, origin_local_id
+            HAVING c > 1
+            LIMIT 1
+            """
+        ).fetchone()
+        if dup_row is not None:
+            _log.warning(
+                "federation unique index NOT created — duplicate "
+                "(origin_node=%r, origin_local_id=%r) already exists in "
+                "memory_nodes. /federation/ingest will run WITHOUT idempotency "
+                "until duplicates are resolved.",
+                dup_row[0], dup_row[1],
+            )
+            return
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_nodes_origin_unique "
+            "ON memory_nodes (origin_node, origin_local_id) "
+            "WHERE origin_node IS NOT NULL AND origin_local_id IS NOT NULL"
+        )
+        conn.commit()
+    except Exception as exc:  # pragma: no cover
+        _log.warning("federation unique index migration failed: %s", exc)
 
 
 def get_unified_conn(db_path: str | Path | None = None) -> Any:
@@ -123,6 +167,7 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
     _migrate_memory_node_columns(conn)
     _migrate_edges_columns(conn)
     _create_schema(conn)
+    _migrate_federation_unique_index(conn)
     return conn
 
 
@@ -157,6 +202,12 @@ _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("tags_json", "TEXT"),                  # JSON array of MCP-facing tags
     ("importance", "REAL DEFAULT 0.5"),     # MCP-supplied 0..1 importance override
     ("mcp_id", "TEXT"),                     # Claude Desktop-assigned correlation id
+    # Federation columns (PR4)
+    ("origin_node", "TEXT"),
+    ("origin_local_id", "INTEGER"),
+    ("federation_sync_status", "TEXT DEFAULT 'local'"),
+    ("federation_forget_pending", "INTEGER DEFAULT 0"),
+    ("hub_memory_id", "INTEGER"),
 )
 
 
@@ -253,7 +304,14 @@ def _create_schema(conn: Any) -> None:
             session_context TEXT,            -- MCP: free-form session tag ("mcp", "cli", "api")
             tags_json TEXT,                  -- MCP: JSON array of user-facing tags
             importance REAL DEFAULT 0.5,     -- MCP: 0..1 importance override
-            mcp_id TEXT                      -- MCP: Claude Desktop correlation id
+            mcp_id TEXT,                     -- MCP: Claude Desktop correlation id
+            -- Federation columns (PR4)
+            origin_node TEXT,
+            origin_local_id INTEGER,
+            federation_sync_status TEXT DEFAULT 'local',
+            federation_forget_pending INTEGER DEFAULT 0,
+            hub_memory_id INTEGER,
+            UNIQUE (origin_node, origin_local_id)
         );
 
         -- Semantic edges between memories
@@ -334,6 +392,18 @@ def _create_schema(conn: Any) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_user_groups_user
             ON user_groups(user_id);
+
+        -- Federation node admission registry (PR4: hub-side only)
+        CREATE TABLE IF NOT EXISTS admission_keys (
+            node_id TEXT PRIMARY KEY,
+            ed25519_public_key TEXT NOT NULL,
+            status TEXT DEFAULT 'active',
+            admitted_at INTEGER NOT NULL,
+            revoked_at INTEGER
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_admission_keys_status
+            ON admission_keys(status);
 
         -- Embedding cache
         CREATE TABLE IF NOT EXISTS embedding_cache (
