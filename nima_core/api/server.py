@@ -28,7 +28,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import sqlite3
 import uvicorn
@@ -73,11 +73,73 @@ logging.basicConfig(
 )
 logger = logging.getLogger("nima.api")
 
-# ── FastAPI app ────────────────────────────────────────────────────────────────
+# ── FastAPI app + lifespan (PR3) ──────────────────────────────────────────────
+#
+# The lifespan context manager does two things at boot:
+#
+#  1. Verify that Ollama is reachable and `nomic-embed-text` is pulled.
+#     Federation requires every node to use the same embedding model,
+#     and the Claude Desktop path requires synchronous embedding at
+#     write time. If ollama is missing, we fail loudly at boot rather
+#     than silently degrade to empty recall. Opt out via
+#     `NIMA_REQUIRE_OLLAMA=0` for CI environments that don't have a
+#     model server.
+#
+#  2. Start the background enrichment worker that drains stuck
+#     extraction_status='pending' rows (PR3 change #4, added below).
+#     Stopped cleanly on shutdown.
+
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _nima_lifespan(app: FastAPI):
+    # ── Startup ───────────────────────────────────────────────────────────────
+    require_ollama = os.environ.get("NIMA_REQUIRE_OLLAMA", "1") not in ("0", "false", "False", "")
+    if require_ollama:
+        try:
+            from nima_core.embeddings import is_ollama_available, EMBEDDING_MODEL
+        except ImportError as exc:
+            raise RuntimeError(f"nima_core.embeddings import failed: {exc}") from exc
+
+        if not is_ollama_available():
+            raise RuntimeError(
+                f"NIMA requires Ollama running with `{EMBEDDING_MODEL}`. "
+                f"Start Ollama and run `ollama pull {EMBEDDING_MODEL}`. "
+                f"To bypass (not recommended), set NIMA_REQUIRE_OLLAMA=0."
+            )
+        logger.info("NIMA startup: ollama + %s available", EMBEDDING_MODEL)
+    else:
+        logger.warning(
+            "NIMA startup: NIMA_REQUIRE_OLLAMA=0 set — skipping ollama availability check. "
+            "Writes that depend on embeddings will soft-fail."
+        )
+
+    # Background enrichment worker (PR3 change #4).
+    # Drains extraction_status='pending' rows periodically and retries
+    # failed LLM extractions so no row stays stuck. See
+    # _enrichment_worker_loop below for the scan query and retry policy.
+    worker_task = asyncio.create_task(_enrichment_worker_loop())
+    _background_tasks.add(worker_task)
+    logger.info("NIMA startup: enrichment worker started")
+
+    try:
+        yield
+    finally:
+        # ── Shutdown ──────────────────────────────────────────────────────────
+        worker_task.cancel()
+        try:
+            await worker_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        logger.info("NIMA shutdown: enrichment worker stopped")
+
+
 app = FastAPI(
     title="NIMA Memory API",
     description="Local memory API for NIMA 2.0 OpenClaw plugin",
     version="2.0.0",
+    lifespan=_nima_lifespan,
 )
 
 app.add_middleware(
@@ -858,7 +920,11 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
             logger.debug("_store_turn: committed turn_id=%s input_id=%d output_id=%d",
                          turn_id, input_id, output_id)
 
-            # Phase 4: async MemCell extraction — fire-and-forget
+            # Phase 4: async MemCell extraction — fire-and-forget.
+            # Enrichment tasks stay async because they call LLMs and can
+            # take seconds. A background worker retries any that fail;
+            # the row is marked extraction_status='pending' until a
+            # worker pass confirms it.
             _track_task(_extract_and_persist(input_id, input_text))
 
             # Phase 4b: async NER extraction — fire-and-forget (entities + relations)
@@ -867,16 +933,22 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
             # Phase 5: async profile update — fire-and-forget
             _track_task(_update_profile(req.messages, req.userId, [input_id, output_id]))
 
-            # Phase 8: async embedding at ingest — fire-and-forget
-            # Ensures new memories are immediately visible to vector search
-            # (without waiting for SOMNI dream consolidation)
-            for _node_id, _node_text in [(input_id, input_text), (output_id, output_text)]:
-                if _node_text and _node_text.strip():
-                    _track_task(_embed_and_index_node(_node_id, _node_text))
-
-            return int(input_id) if input_id is not None else None
         finally:
             conn.close()
+
+        # Phase 8 (PR3): SYNC embedding at ingest. Batched single
+        # ollama call for input+output, so a just-written memory is
+        # immediately vec-searchable — closes the "write then
+        # immediately recall" race the MCP path would otherwise hit
+        # on Claude Desktop. Soft-fail: if ollama is transiently
+        # unreachable, the row stays without an embedding and the
+        # background enrichment worker picks it up on its next pass.
+        await _embed_nodes_sync([
+            (int(input_id), input_text) if input_text and input_text.strip() else None,
+            (int(output_id), output_text) if output_text and output_text.strip() else None,
+        ])
+
+        return int(input_id) if input_id is not None else None
     except sqlite3.OperationalError as exc:
         logger.error("_store_turn: SQLite error: %s", exc)
         return None
@@ -1074,10 +1146,268 @@ async def _embed_and_index_node(node_id: int, text: str) -> None:
         logger.debug("_embed_and_index_node: non-fatal for node %d: %s", node_id, exc)
 
 
+async def _enrichment_worker_loop() -> None:
+    """
+    PR3: Background worker that retries stuck LLM enrichment.
+
+    Every `_ENRICHMENT_WORKER_INTERVAL` seconds, scans for memory_nodes
+    rows where:
+      - text is non-empty
+      - memory_type IS NULL (MemCell extraction never completed, or
+        failed silently in the initial fire-and-forget call)
+      - the row is at least 60 seconds old (giving the initial
+        extraction task time to finish normally)
+
+    For each stuck row, re-fires `_extract_and_persist` and
+    `_extract_and_persist_ner` as fresh background tasks. The
+    extraction functions themselves are idempotent — they'll
+    overwrite any partial state — so repeated attempts are safe.
+
+    Soft-fail semantics throughout: any error in the worker loop
+    is logged and the loop continues to its next iteration.
+    Cancelling the task (via lifespan shutdown) cleanly exits.
+    """
+    import sqlite3 as _sqlite3
+
+    interval = _ENRICHMENT_WORKER_INTERVAL
+    batch_size = _ENRICHMENT_WORKER_BATCH_SIZE
+
+    while True:
+        try:
+            # Use an executor-thread connection so this loop never
+            # blocks the main event loop on SQLite I/O.
+            #
+            # PR #257 review (coderabbit critical): the previous
+            # `memory_type IS NULL` scan was broken because
+            # `_store_turn` now writes `memory_type` at ingest time
+            # via `infer_memory_type`. That meant the worker's
+            # filter never matched a normal /memorize row and the
+            # retry path was effectively dead code. Key the scan
+            # off real pending-work signals instead:
+            #
+            #   - extraction_status != 'enriched'  — MemCell /
+            #     NER extraction hasn't confirmed success. Covers
+            #     rows where the initial async task silently
+            #     failed (the extraction writes a status update
+            #     on completion, so 'pending' after the cutoff
+            #     window means something went wrong).
+            #   - embedding IS NULL  — `_embed_nodes_sync` soft-
+            #     failed during /memorize (ollama was transiently
+            #     unreachable), so the row is persisted without
+            #     a vector and needs re-embedding before it's
+            #     recallable via the semantic signal.
+            #
+            # A stuck row can need either retry path, both, or
+            # neither — we split the work and dispatch per-row
+            # based on what's actually missing.
+            #
+            # PR #257 review (sourcery): ORDER BY id ASC so
+            # under sustained load we drain the oldest stuck
+            # rows first and don't starve them behind a steady
+            # stream of new incoming work.
+            def _scan_stuck_rows():
+                conn = _create_nima_conn(timeout=3.0)
+                try:
+                    cutoff_ms = int(time.time() * 1000) - 60_000
+                    rows = conn.execute(
+                        "SELECT id, text, extraction_status, "
+                        "       (embedding IS NULL) AS needs_embed "
+                        "FROM memory_nodes "
+                        "WHERE text IS NOT NULL AND text != '' "
+                        "  AND timestamp < ? "
+                        "  AND layer = 'input' "
+                        "  AND ( (extraction_status IS NULL "
+                        "         OR extraction_status != 'enriched') "
+                        "        OR embedding IS NULL ) "
+                        "ORDER BY id ASC LIMIT ?",
+                        (cutoff_ms, batch_size),
+                    ).fetchall()
+                    return rows
+                finally:
+                    conn.close()
+
+            rows = await asyncio.to_thread(_scan_stuck_rows)
+
+            if rows:
+                n_extract = 0
+                n_embed = 0
+                for (mem_id, text, ext_status, needs_embed) in rows:
+                    mid = int(mem_id)
+                    if ext_status is None or ext_status != "enriched":
+                        _track_task(_extract_and_persist(mid, text))
+                        _track_task(_extract_and_persist_ner(mid, text))
+                        n_extract += 1
+                    if needs_embed:
+                        # Re-fire the sync embedding helper on a
+                        # single-element batch so a transient
+                        # ollama outage during /memorize recovers
+                        # on the next worker pass.
+                        _track_task(_embed_nodes_sync([(mid, text)]))
+                        n_embed += 1
+                logger.info(
+                    "[enrichment worker] scanned %d stuck rows → "
+                    "%d extraction retries, %d embedding retries",
+                    len(rows), n_extract, n_embed,
+                )
+            else:
+                logger.debug("[enrichment worker] no stuck rows")
+
+        except asyncio.CancelledError:
+            logger.info("[enrichment worker] cancelled, exiting loop")
+            raise
+        except Exception as exc:
+            logger.warning("[enrichment worker] iteration error: %s", exc)
+
+        try:
+            await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            logger.info("[enrichment worker] cancelled during sleep, exiting")
+            raise
+
+
+def _safe_env_int(name: str, default: int) -> int:
+    """Parse an env var as int, falling back to `default` on
+    missing/invalid values.
+
+    PR #257 review (sourcery): direct `int(os.environ.get(...))`
+    at import time would crash the server with `ValueError` for
+    any non-numeric value (`"fast"`, `"60s"`, etc.). A
+    misconfigured env should produce a warning in the log, not a
+    hard startup failure.
+    """
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "[config] %s=%r is not a valid int — falling back to %d",
+            name, raw, default,
+        )
+        return default
+
+
+# Tunables for the enrichment worker. Overridable via env vars for
+# test environments that want a faster cadence.
+_ENRICHMENT_WORKER_INTERVAL = _safe_env_int("NIMA_ENRICHMENT_INTERVAL_SEC", 60)
+_ENRICHMENT_WORKER_BATCH_SIZE = _safe_env_int("NIMA_ENRICHMENT_BATCH", 10)
+
+
+# PR #257 review (sourcery nitpick): tighten the parameter type.
+# `_embed_nodes_sync` is always called with `(node_id, text)` tuples
+# or None sentinels (skip markers). Spelling the element type out
+# makes the contract explicit and lets the static analyzer catch
+# callers that try to pass `(text, node_id)` or a dict.
+EmbedNodeEntry = Optional[Tuple[int, str]]
+
+
+async def _embed_nodes_sync(nodes: List[EmbedNodeEntry]) -> None:
+    """
+    PR3: Embed a batch of new memory nodes synchronously at write time.
+
+    Takes a list of (node_id, text) tuples (None entries are skipped)
+    and does a single batched embed_batch() call to Ollama for the
+    entire batch, then persists all embeddings in one connection.
+
+    This is the synchronous replacement for the fire-and-forget
+    _track_task(_embed_and_index_node(...)) pattern. The goal is
+    that a newly-written memory is immediately vec-searchable —
+    closing the "write then immediately recall" race on the MCP
+    path (especially Claude Desktop, where the customer might save
+    with `remember:` and query again in the next turn).
+
+    Soft-fail semantics: if Ollama is transiently unreachable or
+    the batched call errors, the memories stay persisted *without*
+    embeddings and the background enrichment worker picks them up
+    on its next pass. An absent embedding does not fail the write.
+    """
+    # Flatten out the None entries and build parallel lists for batch call
+    real_nodes: List[Tuple[int, str]] = [n for n in nodes if n is not None]
+    if not real_nodes:
+        return
+
+    try:
+        from nima_core.embeddings import embed_batch, EMBEDDING_DIM
+        from nima_core.storage.unified_db import get_unified_conn, insert_memory_vec
+    except ImportError as exc:
+        logger.warning("_embed_nodes_sync: embeddings module unavailable: %s", exc)
+        return
+
+    texts = [text for (_id, text) in real_nodes]
+    node_ids = [nid for (nid, _t) in real_nodes]
+
+    try:
+        # Single batched HTTP call → N vectors back. Blocking I/O
+        # offloaded to a thread so we don't stall the event loop.
+        vectors = await asyncio.to_thread(embed_batch, texts)
+    except Exception as exc:
+        # RuntimeError from embeddings.py (Ollama unreachable, etc.)
+        # — log and let the background worker retry later. Do NOT
+        # fail the write.
+        logger.warning(
+            "_embed_nodes_sync: embedding %d nodes failed (will retry async): %s",
+            len(node_ids), exc,
+        )
+        return
+
+    # PR #257 review (coderabbit major): validate cardinality before
+    # persisting. `embed_batch` is expected to return exactly one
+    # vector per input text; a short or malformed response would
+    # otherwise silently drop tail nodes and leave part of the batch
+    # unindexed. Fail the whole batch so the background worker
+    # picks it up on the next pass via the `embedding IS NULL`
+    # check instead of half-persisting.
+    if len(vectors) != len(node_ids):
+        logger.warning(
+            "_embed_nodes_sync: cardinality mismatch — embed_batch returned "
+            "%d vectors for %d texts; dropping batch, background worker will retry",
+            len(vectors), len(node_ids),
+        )
+        return
+
+    # Pack into BLOBs and persist in one transaction.
+    blobs: List[bytes] = []
+    for vec in vectors:
+        if not vec or len(vec) != EMBEDDING_DIM or not any(v != 0.0 for v in vec):
+            blobs.append(b"")
+        else:
+            blobs.append(struct.pack(f"{EMBEDDING_DIM}f", *vec))
+
+    def _persist() -> None:
+        conn = get_unified_conn(str(NIMA_DB_PATH))
+        try:
+            for node_id, blob in zip(node_ids, blobs):
+                if not blob:
+                    continue
+                conn.execute(
+                    "UPDATE memory_nodes SET embedding = ? WHERE id = ?",
+                    (blob, node_id),
+                )
+                insert_memory_vec(conn, node_id, blob)
+            conn.commit()
+        finally:
+            conn.close()
+
+    try:
+        await asyncio.to_thread(_persist)
+    except Exception as exc:
+        logger.warning(
+            "_embed_nodes_sync: persist failed for %d nodes (will retry async): %s",
+            len(node_ids), exc,
+        )
+
+
 async def _extract_and_persist(memory_id: int, text: str) -> None:
     """
     Phase 4: Extract MemCell for a stored memory and persist structured fields back.
     Called as a fire-and-forget background task from _store_turn.
+
+    PR #257 review (coderabbit critical): on success, flip
+    `extraction_status` to 'enriched' so the background enrichment
+    worker's `extraction_status != 'enriched'` scan can skip this
+    row on future passes. Without this transition the worker would
+    keep re-firing extraction on every iteration indefinitely.
     """
     try:
         from nima_core.cognition.memcell_extractor import MemCellExtractor
@@ -1086,6 +1416,24 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
         cell = await extractor.extract(text)
         extractor.persist_to_db(memory_id, cell)
         edges = extractor.create_graph_edges_from_cell(memory_id, cell)
+        # Mark extraction as complete so the worker leaves this
+        # row alone on its next scan.
+        try:
+            conn = _create_nima_conn(timeout=3.0)
+            try:
+                conn.execute(
+                    "UPDATE memory_nodes SET extraction_status = 'enriched' "
+                    "WHERE id = ?",
+                    (memory_id,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as status_exc:
+            logger.debug(
+                "_extract_and_persist: status update failed (non-fatal): %s",
+                status_exc,
+            )
         logger.debug(
             "_extract_and_persist: id=%d type=%s importance=%.2f edges=%d method=%s",
             memory_id, cell.memory_type, cell.importance_hint, edges, cell.extraction_method,
