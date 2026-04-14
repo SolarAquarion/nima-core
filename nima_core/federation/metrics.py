@@ -1,0 +1,168 @@
+"""Lightweight in-process metrics for the NIMA federation hub.
+
+RFC §Phase 4 (PR5) calls for three hub-side signals. The names below
+diverge slightly from the RFC draft because the original
+``federation_sync_rows_pending`` gauge was ineffective as specified —
+the hub's ``/ingest`` endpoint marks incoming rows ``'synced'``
+immediately, so a ``WHERE federation_sync_status='pending'`` gauge
+would always return zero. Renaming gives the operator the signal they
+actually wanted: "how much has each leaf pushed to the hub?".
+
+Signals:
+
+- ``federation_hub_rows_by_origin{origin_node}`` — gauge, derived from
+  ``memory_nodes`` at scrape time. Counts ALL non-ghost rows per
+  ``origin_node`` (the leaf that pushed them). NULL origins roll up
+  under ``"<local>"`` so rows ingested directly on the hub aren't
+  silently dropped. Operators monitor this to confirm each leaf is
+  actually pushing: the count should grow between scrapes on an
+  active leaf, and stay flat on a quiet one. Query is backed by the
+  ``(origin_node, origin_local_id)`` unique index from PR4 so it
+  stays O(log n) as ``memory_nodes`` grows.
+- ``federation_retrieve_latency_ms`` — timing, sampled into a small
+  ring buffer so the scrape endpoint can report count / p50 / p95
+  without pulling a histogram library.
+- ``federation_auth_failures_total{reason}`` — counter, incremented by
+  ``verify_federation_jwt`` on every 401/403 path with a short reason
+  label (``missing_header``, ``revoked``, ``expired``, ``invalid``).
+
+**Multi-process caveat**: counters and the latency ring buffer live
+in in-process globals. The RFC's federation is a small cluster (one
+hub process per deployment) so single-process is the intended
+topology. If you deploy the hub behind Gunicorn / Uvicorn with
+multiple workers, each worker will maintain its own counters and the
+scrape endpoint will only reflect whichever worker served the
+request. In that case either swap this module for a Prometheus
+client with a shared collector, or stick to a single worker.
+
+No Prometheus client dependency — the ``/federation/metrics`` endpoint
+returns plain JSON. This module is the single place to swap if you
+later want Prometheus wire format.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from typing import Any, Deque, Dict, Union
+
+_LOCK = threading.Lock()
+
+# ── Counters ──────────────────────────────────────────────────────────
+
+# federation_auth_failures_total{reason} — rolled up by reason string.
+_auth_failures: Dict[str, int] = {}
+
+# ── Timings ───────────────────────────────────────────────────────────
+
+# Ring buffer of recent /retrieve latencies in *milliseconds* (float).
+# 512 samples is ~5 minutes at a modest query rate and is small enough
+# to keep per-request overhead negligible.
+_RETRIEVE_RING_SIZE = 512
+_retrieve_latencies_ms: Deque[float] = deque(maxlen=_RETRIEVE_RING_SIZE)
+
+
+def record_auth_failure(reason: str) -> None:
+    """Bump the auth-failure counter for a specific reason label.
+
+    ``reason`` should be a short, bounded-cardinality string — the RFC
+    expects the set to stay inside {missing_header, revoked, expired,
+    invalid}. An unexpected reason is still accepted so new failure
+    paths don't silently drop.
+    """
+    with _LOCK:
+        _auth_failures[reason] = _auth_failures.get(reason, 0) + 1
+
+
+def record_retrieve_latency(latency_ms: float) -> None:
+    """Append a /retrieve latency sample to the ring buffer."""
+    with _LOCK:
+        _retrieve_latencies_ms.append(float(latency_ms))
+
+
+class RetrieveTimer:
+    """Context manager that records its elapsed time on exit.
+
+    Usage::
+
+        with RetrieveTimer():
+            ...  # work to measure
+
+    Uses ``time.perf_counter`` so the sample is monotonic and immune
+    to system clock adjustments mid-request.
+    """
+
+    __slots__ = ("_start",)
+
+    def __enter__(self) -> "RetrieveTimer":
+        self._start = time.perf_counter()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        elapsed_ms = (time.perf_counter() - self._start) * 1000.0
+        record_retrieve_latency(elapsed_ms)
+
+
+# ── Gauge helpers ─────────────────────────────────────────────────────
+
+def hub_rows_by_origin(conn: Any) -> Dict[str, int]:
+    """Count all non-ghost rows on the hub grouped by ``origin_node``.
+
+    Called at scrape time by the /federation/metrics endpoint so the
+    reported gauge is always fresh. ``origin_node IS NULL`` is rolled
+    up under the ``"<local>"`` label so rows ingested directly on
+    the hub aren't silently dropped.
+
+    The GROUP BY runs against the ``(origin_node, origin_local_id)``
+    unique index from PR4, so the query stays O(log n) as the hub
+    fills up.
+    """
+    rows = conn.execute(
+        "SELECT COALESCE(origin_node, '<local>') AS leaf, COUNT(*) "
+        "FROM memory_nodes "
+        "WHERE is_ghost = 0 "
+        "GROUP BY leaf"
+    ).fetchall()
+    return {str(row[0]): int(row[1]) for row in rows}
+
+
+# ── Snapshot (for the /metrics endpoint) ──────────────────────────────
+
+def _percentile(values: list, p: float) -> float:
+    """Nearest-rank percentile over a sorted list. Empty -> 0.0."""
+    if not values:
+        return 0.0
+    k = max(0, min(len(values) - 1, int(round((p / 100.0) * (len(values) - 1)))))
+    return values[k]
+
+
+def snapshot(conn: Any) -> Dict[str, Any]:
+    """Build the JSON payload returned by /federation/metrics."""
+    with _LOCK:
+        auth_failures = dict(_auth_failures)
+        retrieve_samples = sorted(_retrieve_latencies_ms)
+
+    rows_by_leaf = hub_rows_by_origin(conn)
+
+    retrieve_summary: Dict[str, Union[int, float]] = {
+        # samples is a count, not a measurement — keep it an integer
+        # so downstream consumers don't have to special-case the type.
+        "samples": len(retrieve_samples),
+        "p50_ms": _percentile(retrieve_samples, 50),
+        "p95_ms": _percentile(retrieve_samples, 95),
+        "max_ms": retrieve_samples[-1] if retrieve_samples else 0.0,
+    }
+
+    return {
+        "federation_hub_rows_by_origin": rows_by_leaf,
+        "federation_retrieve_latency_ms": retrieve_summary,
+        "federation_auth_failures_total": auth_failures,
+    }
+
+
+def _reset_for_tests() -> None:
+    """Clear all counters + samples. Tests only."""
+    with _LOCK:
+        _auth_failures.clear()
+        _retrieve_latencies_ms.clear()

@@ -67,13 +67,32 @@ _load_revocations_from_db()
 # ── JWT dependency ─────────────────────────────────────────────────────────────
 
 def verify_federation_jwt(authorization: str = Header(...)) -> dict:
-    """Verify Bearer JWT and return decoded claims. Raises 401/403 on failure."""
+    """Verify Bearer JWT and return decoded claims. Raises 401/403 on failure.
+
+    Every 401/403 path bumps ``federation_auth_failures_total{reason}``
+    via the metrics module so the operator can see auth pressure in
+    the scrape endpoint (RFC §Phase 4 observability signal).
+    """
+    from nima_core.federation.metrics import record_auth_failure
+
     if not authorization.startswith("Bearer "):
+        record_auth_failure("missing_header")
         raise HTTPException(status_code=401, detail="Missing Bearer token")
     token = authorization[len("Bearer "):]
-    claims = verify_jwt(token, _HUB_PUB_BYTES, grace_seconds=0)
+    try:
+        claims = verify_jwt(token, _HUB_PUB_BYTES, grace_seconds=0)
+    except HTTPException as exc:
+        # verify_jwt raises HTTPException(401, "Token expired") for TTL
+        # violations and HTTPException(401, "Invalid token: ...") for
+        # signature / malformed-JWT failures. Map to a bounded label
+        # set so the counter keys stay small.
+        detail = str(getattr(exc, "detail", ""))
+        reason = "expired" if "expired" in detail.lower() else "invalid"
+        record_auth_failure(reason)
+        raise
     node_id = claims.get("sub", "")
     if _revocation_list.is_revoked(node_id):
+        record_auth_failure("revoked")
         raise HTTPException(status_code=403, detail="Node revoked")
     return claims
 
@@ -354,15 +373,19 @@ def retrieve(
 
     # Run the full multi-signal retriever. Namespaces are enforced
     # in the SQL of every signal inside retriever.retrieve(), so the
-    # returned (id, score) tuples are already tenant-scoped.
+    # returned (id, score) tuples are already tenant-scoped. Latency
+    # is sampled into the metrics ring buffer so the scrape endpoint
+    # can report p50/p95.
+    from nima_core.federation.metrics import RetrieveTimer
     degraded = False
     try:
         retriever = _retriever_factory()
-        ranked = retriever.retrieve(
-            query=req.query,
-            namespaces=namespaces,
-            top_k=top_k,
-        )
+        with RetrieveTimer():
+            ranked = retriever.retrieve(
+                query=req.query,
+                namespaces=namespaces,
+                top_k=top_k,
+            )
     except Exception as exc:
         logger.warning(
             "[federation] retriever failed for user=%r: %s; "
@@ -585,3 +608,43 @@ def groups(claims: dict = Depends(verify_federation_jwt)) -> GroupsResponse:
         conn.close()
 
     return GroupsResponse(groups=[r[0] for r in rows])
+
+
+@router.get("/metrics")
+def metrics(claims: dict = Depends(verify_federation_jwt)) -> dict:
+    """Return hub-side observability snapshot as JSON (RFC §Phase 4).
+
+    Signals:
+
+    - ``federation_hub_rows_by_origin`` — row count grouped by
+      ``origin_node`` (the leaf that pushed them). Fresh at scrape
+      time, derived from ``memory_nodes`` directly. See
+      ``nima_core.federation.metrics`` for why the RFC's
+      ``federation_sync_rows_pending`` name was dropped.
+    - ``federation_retrieve_latency_ms`` — in-memory ring buffer
+      summary: sample count + p50 + p95 + max over the most recent
+      ~512 /retrieve calls.
+    - ``federation_auth_failures_total`` — rolling auth-failure
+      counters, keyed by reason (``missing_header``, ``revoked``,
+      ``expired``, ``invalid``).
+
+    Auth is the same JWT dependency every other endpoint uses —
+    any admitted leaf can scrape, which is fine because the body
+    contains only aggregate counts, not memory text.
+
+    Uses a plain stdlib ``sqlite3`` connection instead of
+    ``get_unified_conn`` so a high-frequency scrape doesn't re-run
+    the schema-migration checks on every call.
+    """
+    import sqlite3 as _sqlite3
+    import nima_core.config as _cfg
+    from nima_core.federation.metrics import snapshot
+
+    # Read NIMA_DB_PATH dynamically from the config module so tests can
+    # monkeypatch cfg.NIMA_DB_PATH without reaching into this module's
+    # bound name.
+    conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
+    try:
+        return snapshot(conn)
+    finally:
+        conn.close()

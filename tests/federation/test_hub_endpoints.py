@@ -328,6 +328,87 @@ def test_pull_returns_namespace_filtered_and_cursored(tmp_path: Path, monkeypatc
     assert body2["next_cursor"] == body["next_cursor"]
 
 
+def test_metrics_endpoint_reports_auth_failures_and_rows_by_origin(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """GET /federation/metrics returns auth-failure counters + hub rows by origin.
+
+    Also verifies:
+    - An expired token increments ``federation_auth_failures_total{expired}``
+      via the verify path.
+    - A row with ``origin_node IS NULL`` rolls up under the ``"<local>"``
+      label as documented.
+    - ``samples`` is serialized as an integer count, not a float.
+    """
+    from nima_core.federation import metrics as metrics_mod
+    metrics_mod._reset_for_tests()
+
+    client, priv, _pub = _build_test_app(tmp_path, monkeypatch)
+
+    # Insert rows from distinct leaves + one with NULL origin so the
+    # gauge covers each branch (by-leaf labels and the "<local>" rollup).
+    db = tmp_path / "hub.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g1', 'a', 1000, 'leaf-a', 1)"
+    )
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g1', 'b', 1000, 'leaf-b', 1)"
+    )
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g1', 'local-row', 1000, NULL, NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    # Trip an expired-token auth failure so the counter has a value.
+    from nima_core.federation.jwt import sign_jwt
+    expired = sign_jwt(
+        {
+            "iss": "nima-hub",
+            "sub": "leaf-expired",
+            "user_id": "leaf-expired",
+            "groups": [],
+            "exp": int(time.time()) - 60,
+            "jti": "test-jti-expired",
+        },
+        priv,
+    )
+    bad_resp = client.get(
+        "/federation/metrics",
+        headers={"Authorization": f"Bearer {expired}"},
+    )
+    assert bad_resp.status_code == 401
+
+    # Now scrape with a valid token.
+    good = _make_jwt("leaf-scraper", priv, groups=["g1"])
+    resp = client.get(
+        "/federation/metrics",
+        headers={"Authorization": f"Bearer {good}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    # Rows-by-origin gauge is fresh from the DB and grouped by origin.
+    rows = body["federation_hub_rows_by_origin"]
+    assert rows.get("leaf-a") == 1
+    assert rows.get("leaf-b") == 1
+    # NULL origin rolled up under the "<local>" label.
+    assert rows.get("<local>") == 1
+
+    # Auth-failure counter picked up the expired-token attempt.
+    assert body["federation_auth_failures_total"].get("expired", 0) >= 1
+
+    # Retrieve-latency summary is always present even with no samples,
+    # and `samples` is an int count (not a float).
+    rl = body["federation_retrieve_latency_ms"]
+    assert "samples" in rl and "p50_ms" in rl and "p95_ms" in rl
+    assert isinstance(rl["samples"], int)
+
+
 def test_pull_paginates_and_clamps_limit(tmp_path: Path, monkeypatch) -> None:
     """/federation/pull returns at most `limit` rows and advances cursor.
 
