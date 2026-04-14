@@ -112,7 +112,21 @@ def test_ner_extractor_extracts_with_mock_llm_response():
 
     result = extractor.extract("Nova works on NIMA.", NIMA_ONTOLOGY)
 
-    assert result == llm.chat_json.return_value
+    # NERExtractor._validate_and_clean lowercases entity names and relation
+    # source/target so downstream dedup/equality checks are case-insensitive.
+    # Ground-truth corpora use lowercase names, so the extractor mirrors that.
+    assert result["entities"] == [
+        {"name": "nova", "type": "Agent", "attributes": {"agent_type": "orchestrator"}},
+        {"name": "nima", "type": "Project", "attributes": {"status": "active"}},
+    ]
+    assert result["relations"] == [
+        {
+            "source": "nova",
+            "target": "nima",
+            "type": "WORKS_ON",
+            "fact": "Nova works on NIMA.",
+        }
+    ]
     llm.chat_json.assert_called_once()
     _, kwargs = llm.chat_json.call_args
     assert kwargs["temperature"] == 0.1

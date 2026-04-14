@@ -480,11 +480,19 @@ def test_case_insensitive_entity_normalization(ner_extractor):
     ]
     all_names = set()
     for text in test_cases:
-        result = ner_extractor.extract(text)
-        for ent in result.entities:
-            all_names.add(ent.name)
-    # All four variants should collapse to the same normalized name
-    assert len(all_names) == 1, f"Expected 1 normalized name, got {all_names}"
+        result = ner_extractor.extract(text, NIMA_ONTOLOGY)
+        # extract() is contract-guaranteed to return a dict with an
+        # "entities" list of {"name": str, ...} entries, and names are
+        # already lowercased by _validate_and_clean, so direct keyed
+        # access is safe here.
+        for ent in result["entities"]:
+            name = ent["name"]
+            if "david" in name:
+                all_names.add(name)
+    # All four David variants should collapse to the same normalized name.
+    assert len(all_names) == 1, (
+        f"Expected 1 normalized David name, got {all_names}"
+    )
 
 
 def test_entity_extraction_precision_recall(ner_extractor):
