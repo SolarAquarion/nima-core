@@ -220,6 +220,12 @@ NIMA_FEDERATION_HUB_URL: str = os.environ.get("NIMA_FEDERATION_HUB_URL", "")
 NIMA_FEDERATION_NODE_ID: str = os.environ.get("NIMA_FEDERATION_NODE_ID", "")
 NIMA_FEDERATION_ADMIN_NODE_ID: str = os.environ.get("NIMA_FEDERATION_ADMIN_NODE_ID", "nima-hub-admin")
 NIMA_FEDERATION_SYNC_INTERVAL_SECS: int = _get_env_int("NIMA_FEDERATION_SYNC_INTERVAL_SECS", 10)
+# How many seconds before JWT expiry the sync daemon refreshes
+# proactively. Default 300 (5 min). Set higher if /token/refresh is
+# slow on your hub; set lower only if you understand the trade-off.
+NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS: int = _get_env_int(
+    "NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS", 300
+)
 NIMA_FEDERATION_KEY_PATH: str = os.path.expanduser(os.environ.get(
     "NIMA_FEDERATION_KEY_PATH", str(NIMA_HOME / "federation" / "hub.key")
 ))

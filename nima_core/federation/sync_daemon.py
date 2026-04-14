@@ -21,13 +21,43 @@ import asyncio
 import base64
 import logging
 import os
+import time
 from typing import Optional
+
+from nima_core.federation.jwt import decode_jwt_unverified
 
 logger = logging.getLogger(__name__)
 
 _SYNC_INTERVAL = int(os.environ.get("NIMA_FEDERATION_SYNC_INTERVAL_SECS", "10"))
 _HUB_URL = os.environ.get("NIMA_FEDERATION_HUB_URL", "")
 _JWT_TOKEN: Optional[str] = None
+
+
+def _token_needs_refresh(token: Optional[str], window_secs: int) -> bool:
+    """Decide whether the current JWT should be rotated preemptively.
+
+    Decodes the payload WITHOUT verifying the signature (the leaf is
+    just reading its own token to check expiry — the hub re-verifies
+    on every request). Returns True only when we can read an
+    integer ``exp`` claim AND it is within ``window_secs`` of now.
+
+    A missing token, malformed token, or exp-less payload returns
+    False — proactive refresh is purely an optimization, and the
+    reactive 401 → refresh path inside the push/pull phases still
+    handles real expiry regardless. Being conservative here avoids
+    burning a refresh round trip on tokens we can't reason about
+    (including the short string stubs used by unit tests).
+    """
+    if not token:
+        return False
+    try:
+        payload = decode_jwt_unverified(token)
+    except Exception:
+        return False
+    exp = payload.get("exp")
+    if not isinstance(exp, (int, float)):
+        return False
+    return time.time() + window_secs >= float(exp)
 
 
 _PULL_BATCH_LIMIT = int(os.environ.get("NIMA_FEDERATION_PULL_LIMIT", "100"))
@@ -108,21 +138,40 @@ def _apply_pulled_memories(
     return inserted
 
 
-async def _refresh_token(hub_url: str, current_token: str) -> Optional[str]:
-    """Call /federation/token/refresh and return the new JWT, or None on failure."""
+async def _refresh_token(
+    hub_url: str,
+    current_token: str,
+    *,
+    client=None,
+) -> Optional[str]:
+    """Call /federation/token/refresh and return the new JWT, or None on failure.
+
+    If ``client`` is provided (typically the per-iteration
+    ``httpx.AsyncClient`` shared between push + pull), reuse it to
+    avoid opening a second connection. Otherwise fall back to a
+    short-lived one — keeps the helper usable from call sites that
+    don't already own a client.
+    """
+    import httpx
+
+    async def _do_refresh(c) -> Optional[str]:
+        resp = await c.post(
+            f"{hub_url}/federation/token/refresh",
+            headers={"Authorization": f"Bearer {current_token}"},
+            json={},
+        )
+        if resp.status_code == 200:
+            return resp.json().get("jwt")
+        return None
+
     try:
-        import httpx
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.post(
-                f"{hub_url}/federation/token/refresh",
-                headers={"Authorization": f"Bearer {current_token}"},
-                json={},
-            )
-            if resp.status_code == 200:
-                return resp.json().get("jwt")
+        if client is not None:
+            return await _do_refresh(client)
+        async with httpx.AsyncClient(timeout=5.0) as fresh_client:
+            return await _do_refresh(fresh_client)
     except Exception as exc:
         logger.debug("[sync_daemon] token refresh failed: %s", exc)
-    return None
+        return None
 
 
 async def _push_row(
@@ -174,7 +223,10 @@ async def _sync_daemon_loop(stop_event: asyncio.Event) -> None:
     global _JWT_TOKEN
 
     from nima_core.storage.unified_db import get_unified_conn
-    from nima_core.config import NIMA_DB_PATH
+    from nima_core.config import (
+        NIMA_DB_PATH,
+        NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS,
+    )
     import httpx  # hoisted out of the per-iteration inner scope
 
     hub_url = _HUB_URL
@@ -190,6 +242,33 @@ async def _sync_daemon_loop(stop_event: asyncio.Event) -> None:
                 conn = get_unified_conn(str(NIMA_DB_PATH))
                 try:
                     async with httpx.AsyncClient(timeout=10.0) as client:
+                        # Proactive JWT refresh. If the current token
+                        # expires within
+                        # NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS (default
+                        # 300), rotate BEFORE push/pull fire — reusing the
+                        # per-iteration client so the refresh and the
+                        # subsequent push/pull all share a single TCP
+                        # connection. The reactive 401 → refresh path is
+                        # still in place as a fallback for clock skew or
+                        # surprise revocations.
+                        if _JWT_TOKEN and _token_needs_refresh(
+                            _JWT_TOKEN, NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS
+                        ):
+                            new_token = await _refresh_token(
+                                hub_url, _JWT_TOKEN, client=client
+                            )
+                            if new_token:
+                                _JWT_TOKEN = new_token
+                                logger.debug(
+                                    "[sync_daemon] proactive JWT refresh ok"
+                                )
+                            else:
+                                logger.debug(
+                                    "[sync_daemon] proactive JWT refresh "
+                                    "failed; push/pull will fall back to "
+                                    "reactive 401 path"
+                                )
+
                         await _run_push_phase(conn, client, hub_url)
                         if _JWT_TOKEN:
                             await _run_pull_phase(
@@ -248,7 +327,9 @@ async def _run_push_phase(conn, client, hub_url: str) -> None:
                 getattr(exc, "response", None), "status_code", None
             )
             if status_code == 401:
-                new_token = await _refresh_token(hub_url, _JWT_TOKEN)
+                new_token = await _refresh_token(
+                    hub_url, _JWT_TOKEN, client=client
+                )
                 if new_token:
                     _JWT_TOKEN = new_token
                     try:
@@ -299,7 +380,9 @@ async def _run_pull_phase(
                 getattr(exc, "response", None), "status_code", None,
             )
             if status_code == 401:
-                new_token = await _refresh_token(hub_url, _JWT_TOKEN)
+                new_token = await _refresh_token(
+                    hub_url, _JWT_TOKEN, client=client
+                )
                 if new_token:
                     _JWT_TOKEN = new_token
                     payload = await _pull_from_hub(

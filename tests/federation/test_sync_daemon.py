@@ -318,6 +318,51 @@ def test_apply_pulled_memories_inserts_and_dedups(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_token_needs_refresh_handles_edge_cases() -> None:
+    """_token_needs_refresh is conservative: True only for decodable near-expiry."""
+    import base64, json, time as _t
+
+    # None / empty / malformed / exp-less tokens all return False —
+    # proactive refresh is an optimization, the reactive 401 path
+    # handles the real cases.
+    assert sdmod._token_needs_refresh(None, 300) is False
+    assert sdmod._token_needs_refresh("", 300) is False
+    assert sdmod._token_needs_refresh("not-a-jwt", 300) is False
+
+    def _b64(d):
+        return base64.urlsafe_b64encode(
+            json.dumps(d, separators=(",", ":")).encode()
+        ).rstrip(b"=").decode()
+
+    def _mint(exp_offset_secs: int) -> str:
+        """Hand-build a JWT-shaped token with the given exp offset.
+
+        _token_needs_refresh only decodes the payload, so we skip the
+        real signing path and just base64-encode header + payload.
+        """
+        header = {"alg": "EdDSA", "typ": "JWT"}
+        payload = {"exp": int(_t.time()) + exp_offset_secs}
+        return f"{_b64(header)}.{_b64(payload)}."
+
+    # Token expiring in 10 seconds, window of 300 -> refresh needed.
+    assert sdmod._token_needs_refresh(_mint(10), 300) is True
+
+    # Boundary: exp exactly at now + window_secs -> refresh needed
+    # (inclusive boundary, locks in the `>=` semantics).
+    assert sdmod._token_needs_refresh(_mint(300), 300) is True
+
+    # Token expiring in 1 hour, window of 300 -> no refresh.
+    assert sdmod._token_needs_refresh(_mint(3600), 300) is False
+
+    # Already expired -> refresh needed.
+    assert sdmod._token_needs_refresh(_mint(-60), 300) is True
+
+    # Payload without exp claim -> leave alone (False).
+    header = {"alg": "EdDSA", "typ": "JWT"}
+    no_exp_tok = f"{_b64(header)}.{_b64({'sub': 'leaf'})}."
+    assert sdmod._token_needs_refresh(no_exp_tok, 300) is False
+
+
 def test_apply_pulled_memories_skips_own_node_id(tmp_path: Path) -> None:
     """A leaf must not re-ingest rows it pushed itself."""
     db = _make_pull_db(tmp_path)
