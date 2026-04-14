@@ -266,37 +266,164 @@ def ingest(
     return IngestResponse(hub_memory_id=hub_memory_id)
 
 
+def _build_retriever():
+    """Construct an RRFRetriever bound to the hub DB.
+
+    Module-level factory so tests can monkeypatch it with a fake that
+    doesn't require bootstrapping the full cognition stack. The import
+    is lazy so `nima_core.federation.hub_endpoints` stays cheap to
+    import from the admin mint CLI and other surfaces that don't want
+    to pay the RRFRetriever startup cost.
+    """
+    from nima_core.cognition.rrf_retriever import RRFRetriever
+    return RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
+
+
+_retriever_factory = _build_retriever
+
+
 @router.post("/retrieve", response_model=RetrieveResponse)
 def retrieve(
     req: RetrieveRequest, claims: dict = Depends(verify_federation_jwt)
 ) -> RetrieveResponse:
-    """Retrieve memories. Namespace filter from JWT claims.groups — body cannot override.
+    """Retrieve memories via full RRF fusion over the hub's aggregate.
 
-    # PR6: wire in full RRFRetriever with federation-aware signals
+    PR6: the prior implementation ignored ``req.query`` and returned an
+    arbitrary ``LIMIT ?`` slice over the caller's namespaces — the
+    provisioning script's sync test flagged this as non-deterministic.
+    This now runs the full multi-signal ``RRFRetriever`` with the JWT
+    namespaces as a fail-closed filter. The query string is honored,
+    results are ranked, and federation retrieval is actually useful.
+
+    Namespace filter is derived from JWT claims (``user_id`` + ``groups``)
+    — the request body cannot override it.
     """
-    allowed_groups: list = claims.get("groups", [])
-    user_id = claims.get("user_id", claims.get("sub", ""))
-    namespaces = list({user_id} | set(allowed_groups))
+    # Validate claim shapes BEFORE deriving the namespace set.
+    # A malformed `groups` claim (e.g., a bare string "sales" instead
+    # of ["sales"]) would be iterated character-by-character by
+    # `set(...)`, producing `{'s','a','l','e'}` — garbage namespaces
+    # that bypass the tenant boundary. A non-string `user_id` would
+    # end up as a non-string namespace which RRFRetriever rejects
+    # with ValueError, which the retriever try/except below would
+    # downgrade to a "hub-degraded" 200. Neither is acceptable for a
+    # claim that defines tenant scope: fail closed with 403 up front.
+    raw_user_id = claims.get("user_id", claims.get("sub", ""))
+    raw_groups = claims.get("groups", [])
+    if not isinstance(raw_user_id, str):
+        raise HTTPException(
+            status_code=403, detail="Invalid JWT: user_id/sub must be a string"
+        )
+    if not isinstance(raw_groups, list) or not all(
+        isinstance(g, str) for g in raw_groups
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid JWT: groups must be a list of strings",
+        )
+
+    namespaces = {ns for ns in ({raw_user_id} | set(raw_groups)) if ns}
+    user_id = raw_user_id  # for the warning log below
 
     if not namespaces:
         return RetrieveResponse(results=[], federation_status="hub")
 
+    # Clamp top_k so a pathological caller can't exhaust the SQLite
+    # variable limit (SQLITE_LIMIT_VARIABLE_NUMBER defaults to 999)
+    # or hammer the retriever with an unreasonable fanout. 100 is
+    # well above any sensible UI page size and leaves headroom for
+    # the per-id + per-namespace placeholders in the hydration query.
+    top_k = min(max(1, req.top_k), 100)
+
+    # Run the full multi-signal retriever. Namespaces are enforced
+    # in the SQL of every signal inside retriever.retrieve(), so the
+    # returned (id, score) tuples are already tenant-scoped.
+    degraded = False
+    try:
+        retriever = _retriever_factory()
+        ranked = retriever.retrieve(
+            query=req.query,
+            namespaces=namespaces,
+            top_k=top_k,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[federation] retriever failed for user=%r: %s; "
+            "falling back to namespace-scoped recent slice",
+            user_id, exc,
+        )
+        ranked = []
+        degraded = True
+
+    if degraded:
+        # The retriever raised (e.g., missing FTS5 extensions in an
+        # unusual hub deploy). Hand back a namespace-scoped recent
+        # slice so the leaf operator still sees *something* during
+        # first-sync diagnostics. Note: an empty `ranked` from a
+        # healthy retriever is NOT treated as a failure — a genuine
+        # no-hit query below returns an empty results list with the
+        # normal "hub" status, preserving the "/retrieve honors the
+        # query" contract.
+        conn = get_unified_conn(str(NIMA_DB_PATH))
+        try:
+            placeholders = ",".join("?" * len(namespaces))
+            rows = conn.execute(
+                f"SELECT id, text, origin_node FROM memory_nodes "  # noqa: S608
+                f"WHERE namespace IN ({placeholders}) AND is_ghost=0 "
+                f"ORDER BY id DESC LIMIT ?",
+                (*namespaces, top_k),
+            ).fetchall()
+        finally:
+            conn.close()
+        results = [
+            RetrieveResult(id=r[0], text=r[1], score=0.0, origin_node=r[2])
+            for r in rows
+        ]
+        return RetrieveResponse(results=results, federation_status="hub-degraded")
+
+    if not ranked:
+        # Healthy retriever, genuine no-hit — empty results with the
+        # normal status, not the degraded slice.
+        return RetrieveResponse(results=[], federation_status="hub")
+
+    # Hydrate (id, score) tuples into RetrieveResult rows. We fetch
+    # text + origin_node in one IN (...) query and preserve the
+    # ranking order from the retriever.
+    ids = [mid for (mid, _score) in ranked]
+    id_to_score = {mid: score for (mid, score) in ranked}
+
+    # Defense-in-depth: reapply namespace and is_ghost filters on
+    # the hydration SELECT. The retriever already enforces these
+    # per-signal, but if a row is ghosted or re-namespaced between
+    # ranking and hydration, this rechck keeps the endpoint fail-
+    # closed instead of trusting the retriever's earlier snapshot.
     conn = get_unified_conn(str(NIMA_DB_PATH))
     try:
-        placeholders = ",".join("?" * len(namespaces))
+        id_placeholders = ",".join("?" * len(ids))
+        ns_placeholders = ",".join("?" * len(namespaces))
         rows = conn.execute(
             f"SELECT id, text, origin_node FROM memory_nodes "  # noqa: S608
-            f"WHERE namespace IN ({placeholders}) AND is_ghost=0 "
-            f"LIMIT ?",
-            (*namespaces, req.top_k),
+            f"WHERE id IN ({id_placeholders}) "
+            f"AND namespace IN ({ns_placeholders}) "
+            f"AND is_ghost=0",
+            (*ids, *namespaces),
         ).fetchall()
     finally:
         conn.close()
 
-    results = [
-        RetrieveResult(id=r[0], text=r[1], score=1.0, origin_node=r[2])
-        for r in rows
-    ]
+    row_by_id = {r[0]: r for r in rows}
+    results: List[RetrieveResult] = []
+    for mid in ids:
+        r = row_by_id.get(mid)
+        if r is None:
+            continue  # row vanished between retrieve and hydrate
+        results.append(
+            RetrieveResult(
+                id=r[0],
+                text=r[1],
+                score=id_to_score.get(mid, 0.0),
+                origin_node=r[2],
+            )
+        )
     return RetrieveResponse(results=results, federation_status="hub")
 
 
