@@ -120,9 +120,21 @@ async def _nima_lifespan(app: FastAPI):
     # Drains extraction_status='pending' rows periodically and retries
     # failed LLM extractions so no row stays stuck. See
     # _enrichment_worker_loop below for the scan query and retry policy.
-    worker_task = asyncio.create_task(_enrichment_worker_loop())
-    _background_tasks.add(worker_task)
-    logger.info("NIMA startup: enrichment worker started")
+    #
+    # The worker now sleeps for one interval BEFORE its first scan so a
+    # large backlog can't spike CPU/LLM traffic during startup. Set
+    # NIMA_ENRICHMENT_WORKER_ENABLED=0 to skip the worker entirely (e.g.
+    # when running short-lived integration tests or a read-only debug
+    # instance).
+    worker_task: Optional[asyncio.Task] = None
+    if _enrichment_worker_enabled():
+        worker_task = _track_task(_enrichment_worker_loop())
+        logger.info("NIMA startup: enrichment worker started")
+    else:
+        logger.info(
+            "NIMA startup: enrichment worker disabled via "
+            "NIMA_ENRICHMENT_WORKER_ENABLED=0"
+        )
 
     # Federation sync daemon (PR4)
     _federation_stop_event: Optional[asyncio.Event] = None
@@ -137,12 +149,18 @@ async def _nima_lifespan(app: FastAPI):
         yield
     finally:
         # ── Shutdown ──────────────────────────────────────────────────────────
-        worker_task.cancel()
-        try:
-            await worker_task
-        except (asyncio.CancelledError, Exception):
-            pass
-        logger.info("NIMA shutdown: enrichment worker stopped")
+        if worker_task:
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                logger.warning(
+                    "NIMA shutdown: enrichment worker ended with error: %s",
+                    exc,
+                )
+            logger.info("NIMA shutdown: enrichment worker stopped")
 
         if _federation_stop_event is not None and _federation_task is not None:
             _federation_stop_event.set()
@@ -1201,6 +1219,14 @@ async def _enrichment_worker_loop() -> None:
     batch_size = _ENRICHMENT_WORKER_BATCH_SIZE
 
     while True:
+        # Sleep BEFORE the first scan so startup isn't impacted by a
+        # backlog spike. Cancellation during this sleep exits cleanly.
+        try:
+            await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            logger.info("[enrichment worker] cancelled during sleep, exiting")
+            raise
+
         try:
             # Use an executor-thread connection so this loop never
             # blocks the main event loop on SQLite I/O.
@@ -1286,12 +1312,6 @@ async def _enrichment_worker_loop() -> None:
         except Exception as exc:
             logger.warning("[enrichment worker] iteration error: %s", exc)
 
-        try:
-            await asyncio.sleep(interval)
-        except asyncio.CancelledError:
-            logger.info("[enrichment worker] cancelled during sleep, exiting")
-            raise
-
 
 def _safe_env_int(name: str, default: int) -> int:
     """Parse an env var as int, falling back to `default` on
@@ -1320,6 +1340,20 @@ def _safe_env_int(name: str, default: int) -> int:
 # test environments that want a faster cadence.
 _ENRICHMENT_WORKER_INTERVAL = _safe_env_int("NIMA_ENRICHMENT_INTERVAL_SEC", 60)
 _ENRICHMENT_WORKER_BATCH_SIZE = _safe_env_int("NIMA_ENRICHMENT_BATCH", 10)
+
+
+def _enrichment_worker_enabled() -> bool:
+    """Whether the enrichment worker should run on startup.
+
+    Defaults to enabled. Set NIMA_ENRICHMENT_WORKER_ENABLED=0 (or "false"
+    / "no" / "off") to skip it — useful for short-lived tests and
+    read-only debug runs where an immediate backlog scan would add
+    unwanted LLM traffic.
+    """
+    raw = os.environ.get("NIMA_ENRICHMENT_WORKER_ENABLED", "1").strip().lower()
+    # Empty string is treated as "not explicitly disabled" and falls through
+    # to the enabled default, matching the behavior when the var is unset.
+    return raw not in ("0", "false", "no", "off")
 
 
 # PR #257 review (sourcery nitpick): tighten the parameter type.
