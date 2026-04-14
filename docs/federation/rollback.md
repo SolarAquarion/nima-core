@@ -58,6 +58,24 @@ under the same name.
 until their `exp` claim — the max window is 1 hour. If you need an
 immediate kill, also rotate the hub's signing keypair (§4 below).
 
+### Disabling dedup or narrative independently
+
+Neither the dedup collapse (PR #272) nor the `/federation/narrative`
+endpoint (PR #273) requires a full rollback to turn off, but the
+mechanisms differ.
+
+- **Dedup has a dedicated kill switch.** Set
+  `NIMA_FEDERATION_DEDUP_ENABLED=0` on the hub process and restart.
+  `/federation/retrieve` still runs; it just returns ranked results
+  without collapsing near-duplicates. Use this if a misconfigured
+  threshold is dropping rows you need.
+- **Narrative has no dedicated kill switch** because the endpoint
+  is pull-only — no caller, no cost. The operational kill switch
+  is "don't call it." If the synthesizer is actively misbehaving
+  you can either gate the caller upstream or force the
+  `hub-degraded` path by stopping ollama on the hub; `/retrieve`
+  stays unaffected either way.
+
 ---
 
 ## Step 2 — Leaf operator stops federation locally

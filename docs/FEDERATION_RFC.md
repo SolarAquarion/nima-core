@@ -574,13 +574,22 @@ canonical, which is a policy question that probably has multiple
 right answers depending on context. Shipping nothing is better than
 shipping the wrong thing here.
 
-**Future v2 option:** semantic near-dedup at the hub via embedding
-similarity threshold (e.g. cosine > 0.95 on the first 200 chars).
-When detected, the hub creates a `memory_cluster` row linking the
-two memories, preserving both originals, and the recall path
-surfaces one representative with provenance from both nodes. This
-gives the user "one fact, two sources" rather than two duplicate
-results.
+**v2 status (2026-04-14, PR #272 — shipped):** read-path semantic
+near-dedup is live in `POST /federation/retrieve`. The hub still
+stores both rows in `memory_nodes` — no clustering table, no
+schema change — and collapse happens after RRF ranking on the way
+out. Each `RetrieveResult` carries `duplicate_count` and
+`duplicate_origins` so the leaf UI can render "one fact, N sources"
+provenance. Knobs live in `nima_core.config`:
+`NIMA_FEDERATION_DEDUP_ENABLED` (default on),
+`NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD` (0.92),
+`NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER` (2 — widens fetch so the
+post-dedup trim still returns `top_k` results). Fail-open on
+missing/malformed embeddings; dedup exceptions never break
+retrieval. Observability bolts onto the existing metrics scrape
+(see §10 Phase 4). A future v3 could still add a persistent
+`memory_cluster` table if users want merged views at the write
+path, but that's not shipped and not currently planned.
 
 ## 9. Offline and Degraded Modes
 
@@ -734,17 +743,29 @@ read paths working end to end.
 Turn on the full cognitive architecture at the hub, now that it has
 volume.
 
-- Dreams run on federation aggregate on schedule
-- Precognition mining runs on federation aggregate
-- Temporal narrative synthesis runs on request against federation
-  aggregate
-- All three produce insights tagged with the group namespace they
-  pertain to, readable via `/federation/retrieve` by authorized
-  leaves
+- Dreams run on federation aggregate on schedule *(deferred — see
+  Phase 6)*
+- Precognition mining runs on federation aggregate *(deferred — see
+  Phase 6)*
+- **Temporal narrative synthesis — shipped 2026-04-14 (PR #273)** as
+  `POST /federation/narrative`. Pulls a JWT-scoped, time-windowed
+  slice of aggregated `memory_nodes` (optionally RRF-ranked by
+  query), feeds the single-node `TemporalNarrativeSynthesizer`, and
+  returns a `NarrativeArc` with per-leaf provenance (`beats_by_origin`).
+  Never 500s: `federation_status` degrades to `hub-degraded` or
+  `insufficient_data` on any failure. Metrics:
+  `federation_narrative_requests_total{status}` and
+  `federation_narrative_latency_ms`.
 
 ### Phase 6 and beyond (deferred)
 
-- Semantic near-dedup at the hub (v2 of §8)
+- **Semantic near-dedup at the hub** — *shipped 2026-04-14 (PR #272)*.
+  Read-path only; see §8 for the v2 description.
+- Dreams on federation aggregate — requires the hub to either
+  replicate leaf uncertainty/volatility signals or accept pre-baked
+  dream artifacts from leaves, neither of which is free.
+- Precognition on federation aggregate — requires a hub-side
+  per-user action history that does not exist today.
 - Multi-hub federation (federation of federations)
 - Hebbian edge sharing policies (out of scope today — see §7.1)
 - Leaf-to-leaf direct queries (full mesh, see §3 non-goals)
@@ -906,7 +927,9 @@ These are settled and don't need further debate:
 6. **Hebbian graph:** node-local only. Never replicated.
 7. **Dreams / precognitions / narratives:** hub-level on aggregate,
    pulled by leaves on demand.
-8. **Dedup:** no cross-node dedup in v1.
+8. **Dedup:** no cross-node dedup at the write path in v1. Read-path
+   semantic near-dedup shipped as v2 in PR #272 (2026-04-14); see §8
+   for the collapse rules and config knobs.
 9. **MCP surface (leaf):** 4 tools per PR1 (`nima_memorize`,
    `nima_recall`, `nima_health`, `nima_forget`), no new tools
    needed for federation.

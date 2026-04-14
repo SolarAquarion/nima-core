@@ -172,6 +172,43 @@ sqlite3 ~/.nima/memory/nima.db \
 
 ---
 
+## Step 7 — Optional: tune dedup and narrative on the hub
+
+Both features are on by default with sensible thresholds. The
+operator only needs to touch these env vars on the hub if dogfood
+feedback asks for different behavior.
+
+### Dedup knobs (PR #272)
+
+| Env var | Default | Effect |
+|---|---|---|
+| `NIMA_FEDERATION_DEDUP_ENABLED` | `1` (on) | Kill switch. Set to `0` to disable read-path collapse entirely; `/retrieve` returns all ranked rows without merging. |
+| `NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD` | `0.92` | Cosine similarity at or above which two rows collapse. Raise to be stricter, lower to be more aggressive. |
+| `NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER` | `2` | How many extra rows to fetch per request (`fetch_k = top_k * multiplier`, clamped to 100) so the post-collapse trim can still return `top_k` results under heavy collision. |
+
+All three are read per-request through `nima_core.config` — a hub
+process picks up env changes on restart only.
+
+### Narrative endpoint (PR #273)
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer $(cat ~/.nima/federation/hub.jwt)" \
+  -H "Content-Type: application/json" \
+  -d '{"window_days": 7, "query": ""}' \
+  https://hub.example.ts.net/federation/narrative
+```
+
+`window_days` is clamped to `[1, 90]`; pathological values clamp
+silently. An empty `query` yields a recency slice (newest 500 rows
+in the window); a non-empty `query` runs the hub RRF retriever and
+filters to rows within the window. The response carries a
+`NarrativeArc` with `beats`, `beats_by_origin` (per-leaf counts),
+and a `federation_status` field that the caller uses to detect
+degraded paths without differentiating HTTP codes.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
