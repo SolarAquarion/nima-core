@@ -229,3 +229,18 @@ NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS: int = _get_env_int(
 NIMA_FEDERATION_KEY_PATH: str = os.path.expanduser(os.environ.get(
     "NIMA_FEDERATION_KEY_PATH", str(NIMA_HOME / "federation" / "hub.key")
 ))
+
+# ── Federation dedup (read-path semantic near-dedup) ─────────────────
+# All three are read by nima_core.federation.hub_endpoints.retrieve().
+# Enabled: master switch. Threshold: cosine similarity above which two
+# rows collapse. Window multiplier: fetch top_k * N so the post-dedup
+# trim still returns top_k results even under heavy collision.
+NIMA_FEDERATION_DEDUP_ENABLED: bool = (
+    os.environ.get("NIMA_FEDERATION_DEDUP_ENABLED", "1").strip() == "1"
+)
+NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD: float = _get_env_float(
+    "NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD", 0.92
+)
+NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER: int = _get_env_int(
+    "NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER", 2
+)

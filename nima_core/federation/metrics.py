@@ -54,6 +54,16 @@ _LOCK = threading.Lock()
 # federation_auth_failures_total{reason} — rolled up by reason string.
 _auth_failures: Dict[str, int] = {}
 
+# federation_dedup_*_total — read-path dedup counters. All three are
+# monotonic counters keyed by a short label so the snapshot stays
+# cheap. Bumped by nima_core.federation.hub_endpoints.retrieve() on
+# every collapse / missing-embedding / soft-failure event.
+_dedup_counters: Dict[str, int] = {
+    "collapsed": 0,
+    "missing_embedding": 0,
+    "exceptions": 0,
+}
+
 # ── Timings ───────────────────────────────────────────────────────────
 
 # Ring buffer of recent /retrieve latencies in *milliseconds* (float).
@@ -79,6 +89,19 @@ def record_retrieve_latency(latency_ms: float) -> None:
     """Append a /retrieve latency sample to the ring buffer."""
     with _LOCK:
         _retrieve_latencies_ms.append(float(latency_ms))
+
+
+def record_dedup_event(kind: str, amount: int = 1) -> None:
+    """Bump a federation_dedup_*_total counter.
+
+    ``kind`` must be one of: "collapsed", "missing_embedding",
+    "exceptions". Unknown kinds are ignored rather than crashing the
+    request path.
+    """
+    if kind not in _dedup_counters:
+        return
+    with _LOCK:
+        _dedup_counters[kind] += amount
 
 
 class RetrieveTimer:
@@ -142,6 +165,7 @@ def snapshot(conn: Any) -> Dict[str, Any]:
     with _LOCK:
         auth_failures = dict(_auth_failures)
         retrieve_samples = sorted(_retrieve_latencies_ms)
+        dedup_counters = dict(_dedup_counters)
 
     rows_by_leaf = hub_rows_by_origin(conn)
 
@@ -158,6 +182,11 @@ def snapshot(conn: Any) -> Dict[str, Any]:
         "federation_hub_rows_by_origin": rows_by_leaf,
         "federation_retrieve_latency_ms": retrieve_summary,
         "federation_auth_failures_total": auth_failures,
+        "federation_dedup_collapsed_total": dedup_counters["collapsed"],
+        "federation_dedup_missing_embedding_total": dedup_counters[
+            "missing_embedding"
+        ],
+        "federation_dedup_exceptions_total": dedup_counters["exceptions"],
     }
 
 
@@ -166,3 +195,5 @@ def _reset_for_tests() -> None:
     with _LOCK:
         _auth_failures.clear()
         _retrieve_latencies_ms.clear()
+        for key in _dedup_counters:
+            _dedup_counters[key] = 0

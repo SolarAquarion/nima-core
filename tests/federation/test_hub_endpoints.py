@@ -256,8 +256,10 @@ def test_retrieve_respects_jwt_groups_not_body(tmp_path: Path, monkeypatch) -> N
     # again, this assertion fires.
     assert forwarded["query"] == "memory"
     # top_k is clamped to [1, 100] at the endpoint. The caller asked
-    # for 10, so we should see 10 here.
-    assert forwarded["top_k"] == 10
+    # for 10; with dedup window_multiplier=2 the retriever sees fetch_k=20.
+    import nima_core.config as _cfg
+    expected_fetch_k = min(10 * max(1, int(_cfg.NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER)), 100)
+    assert forwarded["top_k"] == expected_fetch_k
     # Namespaces must include the JWT-derived user_id + groups and
     # nothing else. The user_id comes from claims.sub / claims.user_id
     # which _make_jwt sets to the node_id.
@@ -606,3 +608,225 @@ def test_revoke_rejects_non_admin(tmp_path: Path, monkeypatch) -> None:
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 403
+
+
+# ── Federation dedup integration tests ────────────────────────────────
+
+def _emb_blob(*values: float) -> bytes:
+    """Build a float32 embedding blob from literal values."""
+    import numpy as np
+    return np.asarray(values, dtype=np.float32).tobytes()
+
+
+def _seed_memory(
+    db_path,
+    text: str,
+    namespace: str,
+    origin_node: str,
+    embedding: bytes,
+) -> int:
+    """Insert a single seed row and return its id.
+
+    Uses a plain sqlite3 connection so we don't reach into
+    get_unified_conn from test code.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        cur = conn.execute(
+            "INSERT INTO memory_nodes "
+            "(namespace, text, embedding, created_at, origin_node, "
+            "origin_local_id, federation_sync_status, is_ghost) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'synced', 0)",
+            (namespace, text, embedding, int(time.time()),
+             origin_node, None),
+        )
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def _fake_retriever_factory(ranked_ids):
+    """Return a factory producing a retriever that ignores `query` and
+    returns the given (id, score) list as-is. Keeps the test DB rows
+    deterministic and independent of the real RRF signals.
+    """
+    class _Fake:
+        def retrieve(self, query, namespaces, top_k):
+            return list(ranked_ids)[:top_k]
+    return lambda: _Fake()
+
+
+def _pin_dedup_config(
+    monkeypatch,
+    enabled: bool = True,
+    threshold: float = 0.92,
+    multiplier: int = 2,
+) -> None:
+    """Pin NIMA_FEDERATION_DEDUP_* to known values for the duration of
+    a test. ``hub_endpoints.retrieve()`` reads these through the config
+    module on every request, so a process inheriting a non-default env
+    (e.g., ``NIMA_FEDERATION_DEDUP_ENABLED=0`` on a CI runner) would
+    otherwise change test semantics out from under us.
+    """
+    import nima_core.config as cfg_mod
+    monkeypatch.setattr(cfg_mod, "NIMA_FEDERATION_DEDUP_ENABLED", enabled)
+    monkeypatch.setattr(
+        cfg_mod, "NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD", threshold
+    )
+    monkeypatch.setattr(
+        cfg_mod, "NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER", multiplier
+    )
+
+
+def test_retrieve_dedup_collapses_identical_embeddings(tmp_path, monkeypatch):
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+    _pin_dedup_config(monkeypatch)
+    import nima_core.config as cfg_mod
+    import nima_core.federation.hub_endpoints as hub_mod
+
+    db = cfg_mod.NIMA_DB_PATH
+    same = _emb_blob(1.0, 0.0, 0.0, 0.0)
+    id_a = _seed_memory(db, "meeting with Sarah", "alice", "leaf-a", same)
+    id_b = _seed_memory(db, "Sarah meeting notes", "alice", "leaf-b", same)
+
+    monkeypatch.setattr(
+        hub_mod, "_retriever_factory",
+        _fake_retriever_factory([(id_a, 1.0), (id_b, 0.9)]),
+    )
+
+    token = sign_jwt(
+        {"iss": "nima-hub", "sub": "alice", "user_id": "alice",
+         "groups": [], "exp": int(time.time()) + 60, "jti": "t1"},
+        priv,
+    )
+    resp = client.post(
+        "/federation/retrieve",
+        json={"query": "sarah", "top_k": 5},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["results"]) == 1
+    winner = body["results"][0]
+    assert winner["id"] == id_a
+    assert winner["duplicate_count"] == 2
+    assert winner["duplicate_origins"] == ["leaf-b"]
+
+
+def test_retrieve_dedup_window_expansion_preserves_top_k(tmp_path, monkeypatch):
+    """Seed 5 unique embeddings each as a near-dup pair, top_k=5."""
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+    _pin_dedup_config(monkeypatch)
+    import nima_core.config as cfg_mod
+    import nima_core.federation.hub_endpoints as hub_mod
+
+    db = cfg_mod.NIMA_DB_PATH
+    # Use 5 distinct orthogonal-ish embeddings so cosine between
+    # different winners is well below 0.92, but identical within each
+    # pair.
+    vectors = [
+        (1.0, 0.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0, 0.0),
+        (0.0, 0.0, 1.0, 0.0),
+        (0.0, 0.0, 0.0, 1.0),
+        (1.0, 1.0, 0.0, 0.0),
+    ]
+    ranked = []
+    score = 1.0
+    for i, v in enumerate(vectors):
+        e = _emb_blob(*v)
+        a = _seed_memory(db, f"row-{i}-a", "alice", f"leaf-a-{i}", e)
+        b = _seed_memory(db, f"row-{i}-b", "alice", f"leaf-b-{i}", e)
+        ranked.append((a, score))
+        score -= 0.01
+        ranked.append((b, score))
+        score -= 0.01
+
+    monkeypatch.setattr(
+        hub_mod, "_retriever_factory", _fake_retriever_factory(ranked),
+    )
+    token = sign_jwt(
+        {"iss": "nima-hub", "sub": "alice", "user_id": "alice",
+         "groups": [], "exp": int(time.time()) + 60, "jti": "t2"},
+        priv,
+    )
+    resp = client.post(
+        "/federation/retrieve",
+        json={"query": "rows", "top_k": 5},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    # Window multiplier = 2 means fetch_k = 10 (all 5 pairs). After
+    # collapse we expect 5 winners (one per unique embedding), each
+    # with duplicate_count=2. Trim to top_k=5 is then a no-op.
+    assert len(body["results"]) == 5
+    assert all(r["duplicate_count"] == 2 for r in body["results"])
+
+
+def test_retrieve_dedup_disabled_preserves_defaults(tmp_path, monkeypatch):
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+    _pin_dedup_config(monkeypatch, enabled=False)
+    import nima_core.config as cfg_mod
+    import nima_core.federation.hub_endpoints as hub_mod
+
+    db = cfg_mod.NIMA_DB_PATH
+    same = _emb_blob(1.0, 0.0, 0.0, 0.0)
+    id_a = _seed_memory(db, "first", "alice", "leaf-a", same)
+    id_b = _seed_memory(db, "second", "alice", "leaf-b", same)
+    monkeypatch.setattr(
+        hub_mod, "_retriever_factory",
+        _fake_retriever_factory([(id_a, 1.0), (id_b, 0.9)]),
+    )
+    token = sign_jwt(
+        {"iss": "nima-hub", "sub": "alice", "user_id": "alice",
+         "groups": [], "exp": int(time.time()) + 60, "jti": "t3"},
+        priv,
+    )
+    resp = client.post(
+        "/federation/retrieve",
+        json={"query": "x", "top_k": 5},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["results"]) == 2
+    assert all(r["duplicate_count"] == 1 for r in body["results"])
+    assert all(r["duplicate_origins"] == [] for r in body["results"])
+
+
+def test_retrieve_dedup_failure_falls_back_to_uncollapsed(tmp_path, monkeypatch):
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+    _pin_dedup_config(monkeypatch)
+    import nima_core.config as cfg_mod
+    import nima_core.federation.hub_endpoints as hub_mod
+    import nima_core.federation.dedup as dedup_mod
+
+    db = cfg_mod.NIMA_DB_PATH
+    same = _emb_blob(1.0, 0.0, 0.0, 0.0)
+    id_a = _seed_memory(db, "first", "alice", "leaf-a", same)
+    id_b = _seed_memory(db, "second", "alice", "leaf-b", same)
+
+    def _boom(*a, **kw):
+        raise RuntimeError("synthetic dedup failure")
+
+    monkeypatch.setattr(dedup_mod, "collapse_near_duplicates", _boom)
+    monkeypatch.setattr(
+        hub_mod, "_retriever_factory",
+        _fake_retriever_factory([(id_a, 1.0), (id_b, 0.9)]),
+    )
+    token = sign_jwt(
+        {"iss": "nima-hub", "sub": "alice", "user_id": "alice",
+         "groups": [], "exp": int(time.time()) + 60, "jti": "t4"},
+        priv,
+    )
+    resp = client.post(
+        "/federation/retrieve",
+        json={"query": "x", "top_k": 5},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    # Fail-open: both rows returned un-collapsed.
+    assert len(body["results"]) == 2

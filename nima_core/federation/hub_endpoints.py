@@ -13,7 +13,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
@@ -139,6 +139,12 @@ class RetrieveResult(BaseModel):
     text: str
     score: float
     origin_node: Optional[str] = None
+    # Populated by nima_core.federation.dedup.collapse_near_duplicates:
+    # duplicate_count = 1 + number of merged near-dup rows; when > 1,
+    # duplicate_origins lists origin_node values of the merged rows
+    # (the winner's own origin is NOT included).
+    duplicate_count: int = 1
+    duplicate_origins: List[str] = []
 
 
 class RetrieveResponse(BaseModel):
@@ -371,101 +377,153 @@ def retrieve(
     # the per-id + per-namespace placeholders in the hydration query.
     top_k = min(max(1, req.top_k), 100)
 
+    # Dedup widens the fetch window so that after collapse we can
+    # still return `top_k` rows. Knobs are read through the config
+    # module so env overrides at test time take effect.
+    import nima_core.config as _cfg
+    dedup_enabled = bool(_cfg.NIMA_FEDERATION_DEDUP_ENABLED)
+    if dedup_enabled:
+        multiplier = max(1, int(_cfg.NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER))
+        fetch_k = min(top_k * multiplier, 100)
+    else:
+        fetch_k = top_k
+
     # Run the full multi-signal retriever. Namespaces are enforced
     # in the SQL of every signal inside retriever.retrieve(), so the
-    # returned (id, score) tuples are already tenant-scoped. Latency
-    # is sampled into the metrics ring buffer so the scrape endpoint
-    # can report p50/p95.
+    # returned (id, score) tuples are already tenant-scoped.
+    #
+    # The RetrieveTimer wraps both the retriever call AND the post-
+    # retrieve dedup block so federation_retrieve_latency_ms captures
+    # total /retrieve latency, not just the raw retriever. This matters
+    # for rollout: a regression in the dedup hot path needs to be
+    # visible in the same metric operators already watch.
     from nima_core.federation.metrics import RetrieveTimer
-    degraded = False
-    try:
-        retriever = _retriever_factory()
-        with RetrieveTimer():
+    with RetrieveTimer():
+        degraded = False
+        try:
+            retriever = _retriever_factory()
             ranked = retriever.retrieve(
                 query=req.query,
                 namespaces=namespaces,
-                top_k=top_k,
+                top_k=fetch_k,
             )
-    except Exception as exc:
-        logger.warning(
-            "[federation] retriever failed for user=%r: %s; "
-            "falling back to namespace-scoped recent slice",
-            user_id, exc,
-        )
-        ranked = []
-        degraded = True
+        except Exception as exc:
+            logger.warning(
+                "[federation] retriever failed for user=%r: %s; "
+                "falling back to namespace-scoped recent slice",
+                user_id, exc,
+            )
+            ranked = []
+            degraded = True
 
-    if degraded:
-        # The retriever raised (e.g., missing FTS5 extensions in an
-        # unusual hub deploy). Hand back a namespace-scoped recent
-        # slice so the leaf operator still sees *something* during
-        # first-sync diagnostics. Note: an empty `ranked` from a
-        # healthy retriever is NOT treated as a failure — a genuine
-        # no-hit query below returns an empty results list with the
-        # normal "hub" status, preserving the "/retrieve honors the
-        # query" contract.
+        if degraded:
+            # The retriever raised (e.g., missing FTS5 extensions in
+            # an unusual hub deploy). Hand back a namespace-scoped
+            # recent slice so the leaf operator still sees *something*
+            # during first-sync diagnostics. An empty `ranked` from a
+            # healthy retriever is NOT treated as a failure — a
+            # genuine no-hit query below returns an empty results
+            # list with the normal "hub" status, preserving the
+            # "/retrieve honors the query" contract.
+            conn = get_unified_conn(str(NIMA_DB_PATH))
+            try:
+                placeholders = ",".join("?" * len(namespaces))
+                rows = conn.execute(
+                    f"SELECT id, text, origin_node FROM memory_nodes "  # noqa: S608
+                    f"WHERE namespace IN ({placeholders}) AND is_ghost=0 "
+                    f"ORDER BY id DESC LIMIT ?",
+                    (*namespaces, top_k),
+                ).fetchall()
+            finally:
+                conn.close()
+            results = [
+                RetrieveResult(id=r[0], text=r[1], score=0.0, origin_node=r[2])
+                for r in rows
+            ]
+            return RetrieveResponse(results=results, federation_status="hub-degraded")
+
+        if not ranked:
+            # Healthy retriever, genuine no-hit — empty results with
+            # the normal status, not the degraded slice.
+            return RetrieveResponse(results=[], federation_status="hub")
+
+        # Hydrate (id, score) tuples into RetrieveResult rows. We
+        # fetch text + origin_node + embedding in one IN (...) query
+        # and preserve the ranking order from the retriever.
+        ids = [mid for (mid, _score) in ranked]
+        id_to_score = {mid: score for (mid, score) in ranked}
+
+        # Defense-in-depth: reapply namespace and is_ghost filters on
+        # the hydration SELECT. The retriever already enforces these
+        # per-signal, but if a row is ghosted or re-namespaced
+        # between ranking and hydration, this recheck keeps the
+        # endpoint fail-closed.
         conn = get_unified_conn(str(NIMA_DB_PATH))
         try:
-            placeholders = ",".join("?" * len(namespaces))
+            id_placeholders = ",".join("?" * len(ids))
+            ns_placeholders = ",".join("?" * len(namespaces))
             rows = conn.execute(
-                f"SELECT id, text, origin_node FROM memory_nodes "  # noqa: S608
-                f"WHERE namespace IN ({placeholders}) AND is_ghost=0 "
-                f"ORDER BY id DESC LIMIT ?",
-                (*namespaces, top_k),
+                f"SELECT id, text, origin_node, embedding "  # noqa: S608
+                f"FROM memory_nodes "
+                f"WHERE id IN ({id_placeholders}) "
+                f"AND namespace IN ({ns_placeholders}) "
+                f"AND is_ghost=0",
+                (*ids, *namespaces),
             ).fetchall()
         finally:
             conn.close()
-        results = [
-            RetrieveResult(id=r[0], text=r[1], score=0.0, origin_node=r[2])
-            for r in rows
-        ]
-        return RetrieveResponse(results=results, federation_status="hub-degraded")
 
-    if not ranked:
-        # Healthy retriever, genuine no-hit — empty results with the
-        # normal status, not the degraded slice.
-        return RetrieveResponse(results=[], federation_status="hub")
-
-    # Hydrate (id, score) tuples into RetrieveResult rows. We fetch
-    # text + origin_node in one IN (...) query and preserve the
-    # ranking order from the retriever.
-    ids = [mid for (mid, _score) in ranked]
-    id_to_score = {mid: score for (mid, score) in ranked}
-
-    # Defense-in-depth: reapply namespace and is_ghost filters on
-    # the hydration SELECT. The retriever already enforces these
-    # per-signal, but if a row is ghosted or re-namespaced between
-    # ranking and hydration, this rechck keeps the endpoint fail-
-    # closed instead of trusting the retriever's earlier snapshot.
-    conn = get_unified_conn(str(NIMA_DB_PATH))
-    try:
-        id_placeholders = ",".join("?" * len(ids))
-        ns_placeholders = ",".join("?" * len(namespaces))
-        rows = conn.execute(
-            f"SELECT id, text, origin_node FROM memory_nodes "  # noqa: S608
-            f"WHERE id IN ({id_placeholders}) "
-            f"AND namespace IN ({ns_placeholders}) "
-            f"AND is_ghost=0",
-            (*ids, *namespaces),
-        ).fetchall()
-    finally:
-        conn.close()
-
-    row_by_id = {r[0]: r for r in rows}
-    results: List[RetrieveResult] = []
-    for mid in ids:
-        r = row_by_id.get(mid)
-        if r is None:
-            continue  # row vanished between retrieve and hydrate
-        results.append(
-            RetrieveResult(
-                id=r[0],
-                text=r[1],
-                score=id_to_score.get(mid, 0.0),
-                origin_node=r[2],
+        row_by_id = {r[0]: r for r in rows}
+        results: List[RetrieveResult] = []
+        embeddings_by_id: Dict[int, Optional[bytes]] = {}
+        for mid in ids:
+            r = row_by_id.get(mid)
+            if r is None:
+                continue  # row vanished between retrieve and hydrate
+            results.append(
+                RetrieveResult(
+                    id=r[0],
+                    text=r[1],
+                    score=id_to_score.get(mid, 0.0),
+                    origin_node=r[2],
+                )
             )
-        )
-    return RetrieveResponse(results=results, federation_status="hub")
+            embeddings_by_id[r[0]] = r[3]
+
+        if dedup_enabled and results:
+            from nima_core.federation.dedup import collapse_near_duplicates
+            from nima_core.federation.metrics import record_dedup_event
+            # Count rows that couldn't be compared — only meaningful
+            # when dedup is enabled. If dedup is off, a missing
+            # embedding has no consequence so the counter stays quiet.
+            missing_count = sum(
+                1 for emb in embeddings_by_id.values() if not emb
+            )
+            if missing_count:
+                record_dedup_event("missing_embedding", missing_count)
+            try:
+                before = len(results)
+                results = collapse_near_duplicates(
+                    results,
+                    embeddings_by_id,
+                    threshold=float(
+                        _cfg.NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD
+                    ),
+                )
+                record_dedup_event("collapsed", before - len(results))
+            except Exception as exc:
+                logger.warning(
+                    "[federation] dedup collapse failed for user=%r: %s; "
+                    "returning un-collapsed results",
+                    user_id, exc,
+                )
+                record_dedup_event("exceptions")
+
+        # Trim back to the clamped top_k — not req.top_k — so a
+        # pathological caller that asked for top_k=0 or top_k=10000
+        # can't bypass the earlier [1, 100] clamp.
+        results = results[:top_k]
+        return RetrieveResponse(results=results, federation_status="hub")
 
 
 @router.post("/pull", response_model=PullResponse)
