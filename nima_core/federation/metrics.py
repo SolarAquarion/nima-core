@@ -127,6 +127,58 @@ class RetrieveTimer:
         record_retrieve_latency(elapsed_ms)
 
 
+# federation_narrative_requests_total{status} — counter keyed by the
+# final response status of /federation/narrative. Bounded label set:
+# "hub", "hub-degraded", "insufficient_data". Unknown statuses are
+# still accepted so a new path doesn't silently drop.
+_narrative_counters: Dict[str, int] = {
+    "hub": 0,
+    "hub-degraded": 0,
+    "insufficient_data": 0,
+}
+
+# Ring buffer of recent /narrative latencies in milliseconds. Smaller
+# than the retrieve ring buffer because narrative is a low-frequency,
+# LLM-bound endpoint — 256 samples is plenty for p50/p95.
+_NARRATIVE_RING_SIZE = 256
+_narrative_latencies_ms: Deque[float] = deque(maxlen=_NARRATIVE_RING_SIZE)
+
+
+def record_narrative_event(status: str) -> None:
+    """Bump the federation_narrative_requests_total counter for a status.
+
+    ``status`` should be one of the bounded set {"hub", "hub-degraded",
+    "insufficient_data"}. Unknown statuses are still accepted (counter
+    grows new keys) so a new response path doesn't silently drop.
+    """
+    with _LOCK:
+        _narrative_counters[status] = _narrative_counters.get(status, 0) + 1
+
+
+def record_narrative_latency(latency_ms: float) -> None:
+    """Append a /narrative latency sample to the ring buffer."""
+    with _LOCK:
+        _narrative_latencies_ms.append(float(latency_ms))
+
+
+class NarrativeTimer:
+    """Context manager that records its elapsed time on exit.
+
+    Mirrors ``RetrieveTimer`` so the narrative endpoint can sample
+    latency the same way retrieve does.
+    """
+
+    __slots__ = ("_start",)
+
+    def __enter__(self) -> "NarrativeTimer":
+        self._start = time.perf_counter()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        elapsed_ms = (time.perf_counter() - self._start) * 1000.0
+        record_narrative_latency(elapsed_ms)
+
+
 # ── Gauge helpers ─────────────────────────────────────────────────────
 
 def hub_rows_by_origin(conn: Any) -> Dict[str, int]:
@@ -166,6 +218,8 @@ def snapshot(conn: Any) -> Dict[str, Any]:
         auth_failures = dict(_auth_failures)
         retrieve_samples = sorted(_retrieve_latencies_ms)
         dedup_counters = dict(_dedup_counters)
+        narrative_counters = dict(_narrative_counters)
+        narrative_samples = sorted(_narrative_latencies_ms)
 
     rows_by_leaf = hub_rows_by_origin(conn)
 
@@ -187,13 +241,33 @@ def snapshot(conn: Any) -> Dict[str, Any]:
             "missing_embedding"
         ],
         "federation_dedup_exceptions_total": dedup_counters["exceptions"],
+        "federation_narrative_requests_total": narrative_counters,
+        "federation_narrative_latency_ms": {
+            "samples": len(narrative_samples),
+            "p50_ms": _percentile(narrative_samples, 50),
+            "p95_ms": _percentile(narrative_samples, 95),
+            "max_ms": narrative_samples[-1] if narrative_samples else 0.0,
+        },
     }
 
 
 def _reset_for_tests() -> None:
-    """Clear all counters + samples. Tests only."""
+    """Clear all counters + samples. Tests only.
+
+    Narrative counters are fully cleared and re-seeded with the three
+    known status keys so any dynamically-added labels from prior tests
+    (e.g., an unknown status passed to ``record_narrative_event``) do
+    not leak into the next test.
+    """
     with _LOCK:
         _auth_failures.clear()
         _retrieve_latencies_ms.clear()
         for key in _dedup_counters:
             _dedup_counters[key] = 0
+        _narrative_counters.clear()
+        _narrative_counters.update({
+            "hub": 0,
+            "hub-degraded": 0,
+            "insufficient_data": 0,
+        })
+        _narrative_latencies_ms.clear()

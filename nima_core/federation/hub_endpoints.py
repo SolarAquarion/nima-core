@@ -190,6 +190,30 @@ class GroupsResponse(BaseModel):
     groups: List[str]
 
 
+class NarrativeRequest(BaseModel):
+    window_days: int = 7
+    query: str = ""
+
+
+class NarrativeBeatResponse(BaseModel):
+    memory_id: int
+    timestamp: str
+    summary: str
+    origin_node: Optional[str] = None
+    emotion: Optional[str] = None
+
+
+class NarrativeResponse(BaseModel):
+    arc_type: str
+    duration_days: int
+    dominant_emotion: str
+    key_insight: str
+    lobe_signature: str
+    beats: List[NarrativeBeatResponse]
+    beats_by_origin: Dict[str, int]
+    federation_status: str
+
+
 # ── Endpoints ──────────────────────────────────────────────────────────────────
 
 @router.post("/admit", response_model=AdmitResponse)
@@ -706,3 +730,190 @@ def metrics(claims: dict = Depends(verify_federation_jwt)) -> dict:
         return snapshot(conn)
     finally:
         conn.close()
+
+
+@router.post("/narrative", response_model=NarrativeResponse)
+def narrative(
+    req: NarrativeRequest, claims: dict = Depends(verify_federation_jwt)
+) -> NarrativeResponse:
+    """Synthesize a cross-device narrative arc from the hub aggregate.
+
+    Runs the single-node TemporalNarrativeSynthesizer over a
+    JWT-scoped, time-windowed slice of memory_nodes. Two memory
+    selection paths:
+
+    - ``req.query == ""`` → recency SQL (newest 500 in window).
+    - ``req.query != ""`` → RRF retriever top_k=100 filtered by
+      ``since_ts`` (added in a follow-up task).
+
+    Namespace filter is derived from JWT claims — the request body
+    never overrides it. Never 500s: every failure path returns 200
+    with a shaped ``federation_status`` field.
+    """
+    from nima_core.federation.metrics import NarrativeTimer
+    with NarrativeTimer():
+        return _narrative_impl(req, claims)
+
+
+def _narrative_empty(status: str, insight: Optional[str] = None) -> NarrativeResponse:
+    """Build a well-formed empty narrative response for early-return paths."""
+    return NarrativeResponse(
+        arc_type="insufficient_data",
+        duration_days=0,
+        dominant_emotion="neutral",
+        key_insight=insight or "Not enough memories to synthesize a narrative arc.",
+        lobe_signature="none",
+        beats=[],
+        beats_by_origin={},
+        federation_status=status,
+    )
+
+
+def _narrative_impl(req: NarrativeRequest, claims: dict) -> NarrativeResponse:
+    import sqlite3 as _sqlite3
+    import nima_core.config as _cfg
+    from nima_core.federation.metrics import record_narrative_event
+
+    # Validate claim shapes — same pattern as /retrieve and /pull.
+    raw_user_id = claims.get("user_id", claims.get("sub", ""))
+    raw_groups = claims.get("groups", [])
+    if not isinstance(raw_user_id, str):
+        raise HTTPException(
+            status_code=403, detail="Invalid JWT: user_id/sub must be a string"
+        )
+    if not isinstance(raw_groups, list) or not all(
+        isinstance(g, str) for g in raw_groups
+    ):
+        raise HTTPException(
+            status_code=403, detail="Invalid JWT: groups must be a list of strings"
+        )
+
+    namespaces = {ns for ns in ({raw_user_id} | set(raw_groups)) if ns}
+    if not namespaces:
+        record_narrative_event("insufficient_data")
+        return _narrative_empty("insufficient_data")
+
+    # Clamp window. No error on pathological inputs — silently bound.
+    window_days = max(1, min(int(req.window_days), 90))
+    since_ts = int(time.time()) - window_days * 86400
+
+    # Memory selection — uses a single sqlite3 connection that covers
+    # both the query-path hydration and the recency fallback. Plain
+    # sqlite3.connect (not get_unified_conn) so we don't re-run schema
+    # migration on every read request — matches the /metrics pattern.
+    rows: List[tuple] = []
+    conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
+    try:
+        if req.query:
+            # Query path: run the hub's RRFRetriever, then hydrate + time-filter.
+            ranked = None
+            try:
+                retriever = _retriever_factory()
+                ranked = retriever.retrieve(
+                    query=req.query, namespaces=namespaces, top_k=100
+                )
+            except Exception as exc:
+                # Broad except is intentional ("never 500s"). The
+                # exception type is included in the log so an operator
+                # can tell a retriever-config failure (missing FTS5,
+                # bad namespace schema) apart from a transient error.
+                logger.warning(
+                    "[federation] narrative retriever failed for user=%r: "
+                    "%s: %s; falling back to recency slice",
+                    raw_user_id, type(exc).__name__, exc,
+                )
+                ranked = None
+
+            if ranked:
+                ids = [mid for (mid, _score) in ranked]
+                id_placeholders = ",".join("?" * len(ids))
+                ns_placeholders = ",".join("?" * len(namespaces))
+                hydrated = conn.execute(
+                    f"SELECT id, text, created_at, origin_node "  # noqa: S608
+                    f"FROM memory_nodes "
+                    f"WHERE id IN ({id_placeholders}) "
+                    f"  AND namespace IN ({ns_placeholders}) "
+                    f"  AND is_ghost = 0 "
+                    f"  AND created_at >= ?",
+                    (*ids, *namespaces, since_ts),
+                ).fetchall()
+                row_by_id = {r[0]: r for r in hydrated}
+                rows = [row_by_id[mid] for mid in ids if mid in row_by_id]
+
+        if not rows:
+            # Either: no query, retriever failed (ranked is None), or
+            # query returned zero rows after filtering. Fall through to
+            # the recency slice so the caller still gets an arc.
+            placeholders = ",".join("?" * len(namespaces))
+            rows = conn.execute(
+                f"SELECT id, text, created_at, origin_node "  # noqa: S608
+                f"FROM memory_nodes "
+                f"WHERE namespace IN ({placeholders}) "
+                f"  AND is_ghost = 0 "
+                f"  AND created_at >= ? "
+                f"ORDER BY created_at DESC LIMIT 500",
+                (*namespaces, since_ts),
+            ).fetchall()
+    finally:
+        conn.close()
+
+    if not rows:
+        record_narrative_event("insufficient_data")
+        return _narrative_empty("insufficient_data")
+
+    beats_by_origin: Dict[str, int] = {}
+    origin_by_id: Dict[int, Optional[str]] = {}
+    memories: List[dict] = []
+    for mid, text, created_at, origin_node in rows:
+        key = origin_node or "<local>"
+        beats_by_origin[key] = beats_by_origin.get(key, 0) + 1
+        origin_by_id[mid] = origin_node
+        memories.append({
+            "id": mid,
+            "text": text,
+            "created_at": created_at,
+            "domains": [],
+            "dominant_emotion": None,
+        })
+
+    try:
+        from nima_core.dream.temporal_narrative import TemporalNarrativeSynthesizer
+        synth = TemporalNarrativeSynthesizer()
+        arc = synth.synthesize(memories)
+    except Exception as exc:
+        logger.warning(
+            "[federation] narrative synthesis failed for user=%r: %s",
+            raw_user_id, exc,
+        )
+        record_narrative_event("hub-degraded")
+        return _narrative_empty(
+            "hub-degraded",
+            insight="Narrative synthesis temporarily unavailable.",
+        )
+
+    if arc.arc_type == "insufficient_data":
+        record_narrative_event("insufficient_data")
+        return _narrative_empty("insufficient_data", insight=arc.key_insight)
+
+    beat_responses = [
+        NarrativeBeatResponse(
+            memory_id=b.memory_id,
+            timestamp=b.timestamp.isoformat(),
+            summary=b.summary,
+            origin_node=origin_by_id.get(b.memory_id),
+            emotion=b.emotion,
+        )
+        for b in arc.beats
+    ]
+
+    record_narrative_event("hub")
+    return NarrativeResponse(
+        arc_type=arc.arc_type,
+        duration_days=arc.duration_days,
+        dominant_emotion=arc.dominant_emotion,
+        key_insight=arc.key_insight,
+        lobe_signature=arc.lobe_signature,
+        beats=beat_responses,
+        beats_by_origin=beats_by_origin,
+        federation_status="hub",
+    )
