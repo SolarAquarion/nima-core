@@ -421,6 +421,19 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_admission_tokens_expires
             ON admission_tokens(expires_at);
 
+        -- Federation pull cursor (PR6): a leaf tracks the highest
+        -- hub_memory_id it has already pulled from each hub. The sync
+        -- daemon's pull phase reads this cursor, asks the hub for
+        -- memories with id > cursor, writes the returned rows into the
+        -- local memory_nodes table (origin_node set, INSERT OR IGNORE
+        -- via the unique index from PR4), then advances the cursor to
+        -- the max id it actually wrote.
+        CREATE TABLE IF NOT EXISTS federation_pull_cursor (
+            hub_url TEXT PRIMARY KEY,
+            last_hub_id INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER  -- Unix epoch seconds
+        );
+
         -- Embedding cache
         CREATE TABLE IF NOT EXISTS embedding_cache (
             text_hash TEXT PRIMARY KEY,

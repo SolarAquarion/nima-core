@@ -264,6 +264,193 @@ def test_retrieve_respects_jwt_groups_not_body(tmp_path: Path, monkeypatch) -> N
     assert forwarded["namespaces"] == {"leaf-node-3", "g1"}
 
 
+def test_pull_returns_namespace_filtered_and_cursored(tmp_path: Path, monkeypatch) -> None:
+    """/federation/pull returns only rows id > cursor in allowed namespaces.
+
+    Also verifies that a row whose origin_node matches the caller's
+    sub is excluded (prevents a leaf from pulling its own pushed rows
+    back), and that next_cursor advances to the max id returned.
+    """
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+
+    db = tmp_path / "hub.db"
+    conn = sqlite3.connect(str(db))
+    # Row 1: in caller's group g1, origin = some other leaf -> should be pulled
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g1', 'pull-me-1', 1000, 'other-leaf', 1)"
+    )
+    # Row 2: in g2 (not in caller's groups) -> should NOT be pulled
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g2', 'denied-g2', 1000, 'other-leaf', 2)"
+    )
+    # Row 3: in g1 but origin_node matches caller's sub -> should NOT be pulled
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g1', 'own-push', 1000, 'leaf-puller', 3)"
+    )
+    # Row 4: in g1, origin = other leaf -> should be pulled
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g1', 'pull-me-2', 1000, 'other-leaf', 4)"
+    )
+    conn.commit()
+    conn.close()
+
+    token = _make_jwt("leaf-puller", priv, groups=["g1"])
+
+    # First pull from cursor=0 — should get row 1 and row 4.
+    resp = client.post(
+        "/federation/pull",
+        json={"cursor": 0, "limit": 10},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    texts = [m["text"] for m in body["memories"]]
+    assert texts == ["pull-me-1", "pull-me-2"], texts
+    # g2 and own-push must not leak in.
+    assert "denied-g2" not in texts
+    assert "own-push" not in texts
+    # next_cursor should be the hub_memory_id of the last returned row.
+    assert body["next_cursor"] == body["memories"][-1]["hub_memory_id"]
+
+    # Second pull from next_cursor — no new rows, cursor unchanged.
+    resp2 = client.post(
+        "/federation/pull",
+        json={"cursor": body["next_cursor"], "limit": 10},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp2.status_code == 200
+    body2 = resp2.json()
+    assert body2["memories"] == []
+    assert body2["next_cursor"] == body["next_cursor"]
+
+
+def test_pull_paginates_and_clamps_limit(tmp_path: Path, monkeypatch) -> None:
+    """/federation/pull returns at most `limit` rows and advances cursor.
+
+    Also verifies that limit=0 clamps up to 1 and limit>500 clamps down to 500.
+    """
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+
+    db = tmp_path / "hub.db"
+    conn = sqlite3.connect(str(db))
+    ids = []
+    for i in range(5):
+        cur = conn.execute(
+            "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+            "origin_local_id) VALUES ('g1', ?, 1000, 'other-leaf', ?)",
+            (f"row-{i}", i + 1),
+        )
+        ids.append(cur.lastrowid)
+    conn.commit()
+    conn.close()
+
+    token = _make_jwt("leaf-page", priv, groups=["g1"])
+
+    # Page 1: limit=2, should get the two lowest-id rows.
+    resp = client.post(
+        "/federation/pull",
+        json={"cursor": 0, "limit": 2},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert len(body["memories"]) == 2
+    assert [m["text"] for m in body["memories"]] == ["row-0", "row-1"]
+    assert body["next_cursor"] == ids[1]
+
+    # Page 2: resume from next_cursor.
+    resp2 = client.post(
+        "/federation/pull",
+        json={"cursor": body["next_cursor"], "limit": 2},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp2.status_code == 200
+    body2 = resp2.json()
+    assert [m["text"] for m in body2["memories"]] == ["row-2", "row-3"]
+
+    # limit=0 clamps up to 1 (one row returned).
+    resp_low = client.post(
+        "/federation/pull",
+        json={"cursor": 0, "limit": 0},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp_low.status_code == 200
+    assert len(resp_low.json()["memories"]) == 1
+
+    # limit=10_000 clamps down to 500 (we only have 5 rows so the
+    # cap isn't exercised, but the call must not fail).
+    resp_hi = client.post(
+        "/federation/pull",
+        json={"cursor": 0, "limit": 10000},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp_hi.status_code == 200
+    assert len(resp_hi.json()["memories"]) == 5
+
+
+def test_pull_skips_ghost_rows_and_includes_null_origin(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Pull excludes is_ghost=1 rows; rows with origin_node IS NULL are returned.
+
+    The NULL-origin check guards the `(origin_node IS NULL OR origin_node != sub)`
+    predicate so local-ingest rows (no federation origin) are still pullable.
+    """
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+
+    db = tmp_path / "hub.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, is_ghost, "
+        "origin_node, origin_local_id) "
+        "VALUES ('g1', 'ghost-row', 1000, 1, 'other-leaf', 1)"
+    )
+    conn.execute(
+        "INSERT INTO memory_nodes (namespace, text, created_at, origin_node, "
+        "origin_local_id) VALUES ('g1', 'null-origin-row', 1000, NULL, NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    token = _make_jwt("leaf-ghost", priv, groups=["g1"])
+    resp = client.post(
+        "/federation/pull",
+        json={"cursor": 0, "limit": 10},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    texts = [m["text"] for m in resp.json()["memories"]]
+    assert "ghost-row" not in texts
+    assert "null-origin-row" in texts
+
+
+def test_pull_rejects_malformed_groups_claim(tmp_path: Path, monkeypatch) -> None:
+    """Same fail-closed claim-shape validation as /retrieve."""
+    client, priv, pub = _build_test_app(tmp_path, monkeypatch)
+    from nima_core.federation.jwt import sign_jwt
+    bad_token = sign_jwt(
+        {
+            "iss": "nima-hub",
+            "sub": "leaf-pull-bad",
+            "user_id": "leaf-pull-bad",
+            "groups": "sales",  # bare string
+            "exp": int(time.time()) + 300,
+            "jti": "test-jti-pull-bad",
+        },
+        priv,
+    )
+    resp = client.post(
+        "/federation/pull",
+        json={"cursor": 0, "limit": 10},
+        headers={"Authorization": f"Bearer {bad_token}"},
+    )
+    assert resp.status_code == 403, resp.text
+
+
 def test_retrieve_rejects_malformed_groups_claim(tmp_path: Path, monkeypatch) -> None:
     """A JWT with a bare-string `groups` claim must fail closed.
 

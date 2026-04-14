@@ -127,6 +127,24 @@ class RetrieveResponse(BaseModel):
     federation_status: str = "hub"
 
 
+class PullRequest(BaseModel):
+    cursor: int = 0
+    limit: int = 100
+
+
+class PullMemory(BaseModel):
+    hub_memory_id: int
+    namespace: str
+    text: str
+    origin_node: Optional[str] = None
+    created_at: Optional[int] = None
+
+
+class PullResponse(BaseModel):
+    memories: List[PullMemory]
+    next_cursor: int
+
+
 class ForgetRequest(BaseModel):
     hub_memory_id: int
 
@@ -425,6 +443,83 @@ def retrieve(
             )
         )
     return RetrieveResponse(results=results, federation_status="hub")
+
+
+@router.post("/pull", response_model=PullResponse)
+def pull(
+    req: PullRequest, claims: dict = Depends(verify_federation_jwt)
+) -> PullResponse:
+    """Hand a leaf the memories it hasn't seen yet.
+
+    Returns rows where ``id > cursor`` AND ``namespace`` is in the
+    caller's JWT-derived namespace set, ordered by ``id ASC``. The
+    leaf uses the returned ``next_cursor`` as the ``cursor`` on its
+    next pull. Rows whose ``origin_node`` matches the caller's
+    ``sub`` claim are excluded so a leaf never pulls its own pushed
+    rows back (the unique ``(origin_node, origin_local_id)`` index
+    from PR4 would also make that a no-op, but filtering server-side
+    saves a round trip of useless rows).
+
+    Namespace shape is validated the same way ``/retrieve`` does:
+    malformed claims fail closed with 403 instead of being coerced
+    into garbage namespace sets.
+    """
+    raw_user_id = claims.get("user_id", claims.get("sub", ""))
+    raw_groups = claims.get("groups", [])
+    if not isinstance(raw_user_id, str):
+        raise HTTPException(
+            status_code=403, detail="Invalid JWT: user_id/sub must be a string"
+        )
+    if not isinstance(raw_groups, list) or not all(
+        isinstance(g, str) for g in raw_groups
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid JWT: groups must be a list of strings",
+        )
+
+    # Derive origin_node from the already-validated raw_user_id instead
+    # of pulling claims["sub"] unchecked — a non-string sub would otherwise
+    # land in the SQL parameter tuple and corrupt leaf-side uniqueness.
+    origin_node = raw_user_id
+    namespaces = {ns for ns in ({raw_user_id} | set(raw_groups)) if ns}
+
+    if not namespaces:
+        return PullResponse(memories=[], next_cursor=req.cursor)
+
+    # Clamp limit the same way /retrieve clamps top_k so a caller
+    # can't exhaust SQLITE_LIMIT_VARIABLE_NUMBER or pull a
+    # pathological payload in a single round trip.
+    limit = min(max(1, req.limit), 500)
+
+    conn = get_unified_conn(str(NIMA_DB_PATH))
+    try:
+        placeholders = ",".join("?" * len(namespaces))
+        rows = conn.execute(
+            f"SELECT id, namespace, text, origin_node, created_at "  # noqa: S608
+            f"FROM memory_nodes "
+            f"WHERE id > ? "
+            f"  AND namespace IN ({placeholders}) "
+            f"  AND is_ghost = 0 "
+            f"  AND (origin_node IS NULL OR origin_node != ?) "
+            f"ORDER BY id ASC LIMIT ?",
+            (req.cursor, *namespaces, origin_node, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    memories = [
+        PullMemory(
+            hub_memory_id=r[0],
+            namespace=r[1],
+            text=r[2],
+            origin_node=r[3],
+            created_at=r[4],
+        )
+        for r in rows
+    ]
+    next_cursor = memories[-1].hub_memory_id if memories else req.cursor
+    return PullResponse(memories=memories, next_cursor=next_cursor)
 
 
 @router.post("/forget", response_model=ForgetResponse)

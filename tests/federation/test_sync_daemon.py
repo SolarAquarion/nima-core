@@ -220,3 +220,133 @@ async def test_loop_stops_on_event(tmp_path: Path, monkeypatch) -> None:
     stop.set()  # set immediately before loop starts
 
     await asyncio.wait_for(sdmod._sync_daemon_loop(stop), timeout=2.0)
+
+
+# ── PR6 pull-path helpers ────────────────────────────────────────────────
+
+def _make_pull_db(tmp_path: Path) -> Path:
+    """Build a leaf-side DB with the columns the pull path writes to."""
+    db = tmp_path / "pull.db"
+    conn = sqlite3.connect(str(db))
+    conn.executescript("""
+        CREATE TABLE memory_nodes (
+            id INTEGER PRIMARY KEY,
+            namespace TEXT DEFAULT 'user-a',
+            text TEXT,
+            created_at INTEGER,
+            embedding BLOB,
+            origin_node TEXT,
+            origin_local_id INTEGER,
+            federation_sync_status TEXT DEFAULT 'local',
+            hub_memory_id INTEGER,
+            UNIQUE (origin_node, origin_local_id)
+        );
+        CREATE TABLE federation_pull_cursor (
+            hub_url TEXT PRIMARY KEY,
+            last_hub_id INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER
+        );
+    """)
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_pull_cursor_read_write_roundtrip(tmp_path: Path) -> None:
+    db = _make_pull_db(tmp_path)
+    conn = sqlite3.connect(str(db))
+    try:
+        # No prior cursor -> returns 0
+        assert sdmod._read_pull_cursor(conn, "http://hub") == 0
+        # First write
+        sdmod._write_pull_cursor(conn, "http://hub", 42)
+        conn.commit()
+        assert sdmod._read_pull_cursor(conn, "http://hub") == 42
+        # Update in place (ON CONFLICT path)
+        sdmod._write_pull_cursor(conn, "http://hub", 100)
+        conn.commit()
+        assert sdmod._read_pull_cursor(conn, "http://hub") == 100
+        # Different hub has its own cursor
+        assert sdmod._read_pull_cursor(conn, "http://other-hub") == 0
+    finally:
+        conn.close()
+
+
+def test_apply_pulled_memories_inserts_and_dedups(tmp_path: Path) -> None:
+    db = _make_pull_db(tmp_path)
+    conn = sqlite3.connect(str(db))
+    try:
+        memories = [
+            {
+                "hub_memory_id": 1,
+                "namespace": "g1",
+                "text": "pulled-row-1",
+                "origin_node": "other-leaf",
+                "created_at": 1000,
+            },
+            {
+                "hub_memory_id": 2,
+                "namespace": "g1",
+                "text": "pulled-row-2",
+                "origin_node": "other-leaf",
+                "created_at": 1001,
+            },
+        ]
+        inserted = sdmod._apply_pulled_memories(
+            conn, "http://hub", memories, local_node_id="me-leaf"
+        )
+        conn.commit()
+        assert inserted == 2
+
+        # Re-apply the same batch — INSERT OR IGNORE + unique index
+        # means zero new inserts.
+        inserted2 = sdmod._apply_pulled_memories(
+            conn, "http://hub", memories, local_node_id="me-leaf"
+        )
+        conn.commit()
+        assert inserted2 == 0
+
+        rows = conn.execute(
+            "SELECT text, origin_node, origin_local_id FROM memory_nodes "
+            "ORDER BY origin_local_id"
+        ).fetchall()
+        assert rows == [
+            ("pulled-row-1", "other-leaf", 1),
+            ("pulled-row-2", "other-leaf", 2),
+        ]
+    finally:
+        conn.close()
+
+
+def test_apply_pulled_memories_skips_own_node_id(tmp_path: Path) -> None:
+    """A leaf must not re-ingest rows it pushed itself."""
+    db = _make_pull_db(tmp_path)
+    conn = sqlite3.connect(str(db))
+    try:
+        memories = [
+            {
+                "hub_memory_id": 10,
+                "namespace": "g1",
+                "text": "own-push-should-skip",
+                "origin_node": "me-leaf",
+                "created_at": 1000,
+            },
+            {
+                "hub_memory_id": 11,
+                "namespace": "g1",
+                "text": "other-leaf-keep",
+                "origin_node": "other-leaf",
+                "created_at": 1001,
+            },
+        ]
+        inserted = sdmod._apply_pulled_memories(
+            conn, "http://hub", memories, local_node_id="me-leaf"
+        )
+        conn.commit()
+        assert inserted == 1
+        rows = conn.execute(
+            "SELECT text FROM memory_nodes"
+        ).fetchall()
+        assert rows == [("other-leaf-keep",)]
+    finally:
+        conn.close()
