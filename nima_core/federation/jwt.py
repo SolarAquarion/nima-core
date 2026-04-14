@@ -34,9 +34,53 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# In-memory store for single-use admission tokens: token -> (expires_at, node_id_hint)
-_ADMISSION_TOKENS: Dict[str, Tuple[float, str]] = {}
+# Admission tokens are persisted in the hub SQLite DB so that a separate
+# admin process (e.g., the PR5 mint CLI running on the hub machine) can
+# insert rows that the running hub server sees when consuming the token
+# during /federation/admit. The module-level lock guards only the
+# in-process serialization of DB transactions so two concurrent consume
+# calls inside the same hub process can't both win a single-use token.
 _ADMISSION_LOCK = threading.Lock()
+
+
+def _admission_db_path(db_path: Optional[Path] = None) -> str:
+    """Resolve the DB path for admission-token storage.
+
+    Defaults to NIMA_DB_PATH from the config module. Allowing an override
+    makes the functions testable against a temp DB without monkeypatching.
+    """
+    if db_path is not None:
+        return str(db_path)
+    # Import lazily so the cryptography helpers above don't force a
+    # config import at module-load time.
+    from nima_core.config import NIMA_DB_PATH
+    return str(NIMA_DB_PATH)
+
+
+def _open_admission_conn(db_path: Optional[Path] = None):
+    """Open a plain sqlite3 connection and ensure the admission_tokens table.
+
+    Deliberately does NOT use ``get_unified_conn`` — the unified path runs
+    the full NIMA schema bootstrap, which collides with stripped-down test
+    fixtures that only stand up the subset of tables they need. Admission
+    tokens are self-contained, so a plain stdlib connection plus a local
+    ``CREATE TABLE IF NOT EXISTS`` is sufficient and keeps this helper
+    usable from any process (the mint CLI, the hub server, tests).
+    """
+    import sqlite3 as _sqlite3
+
+    resolved = Path(_admission_db_path(db_path))
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    conn = _sqlite3.connect(str(resolved))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS admission_tokens ("
+        "token TEXT PRIMARY KEY, "
+        "node_id_hint TEXT NOT NULL, "
+        "expires_at INTEGER NOT NULL, "
+        "consumed_at INTEGER"
+        ")"
+    )
+    return conn
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -165,25 +209,91 @@ class RevocationList:
             self._entries.pop(node_id, None)
 
 
-def generate_admission_token(node_id_hint: str) -> str:
-    """Generate a single-use admission token with 1-hour TTL.
+def generate_admission_token(
+    node_id_hint: str,
+    *,
+    db_path: Optional[Path] = None,
+    ttl_seconds: int = 3600,
+) -> str:
+    """Generate a single-use admission token and persist it in the hub DB.
 
-    Called by the provisioning script (PR5) or directly in tests.
+    Called by the PR5 mint CLI on the hub machine, by the live hub
+    server, or directly in tests. The token is stored in the
+    ``admission_tokens`` table with ``expires_at = now + ttl_seconds``
+    and ``consumed_at = NULL`` so a separate process (e.g., the running
+    hub server handling /federation/admit) can read and consume it.
     """
+    if ttl_seconds <= 0:
+        raise ValueError(
+            f"ttl_seconds must be > 0 (got {ttl_seconds}); "
+            "a zero or negative TTL would persist an already-expired row."
+        )
+
     token = str(uuid.uuid4())
-    expires_at = time.time() + 3600
+    expires_at = int(time.time()) + ttl_seconds
+
     with _ADMISSION_LOCK:
-        _ADMISSION_TOKENS[token] = (expires_at, node_id_hint)
+        conn = _open_admission_conn(db_path)
+        try:
+            conn.execute(
+                "INSERT INTO admission_tokens "
+                "(token, node_id_hint, expires_at, consumed_at) "
+                "VALUES (?, ?, ?, NULL)",
+                (token, node_id_hint, expires_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     return token
 
 
-def consume_admission_token(token: str) -> Optional[str]:
-    """Consume and validate an admission token. Returns node_id_hint or None if invalid."""
+def consume_admission_token(
+    token: str,
+    *,
+    db_path: Optional[Path] = None,
+) -> Optional[str]:
+    """Consume and validate a single-use admission token.
+
+    Returns the stored ``node_id_hint`` on successful single-use consume,
+    or ``None`` if the token is unknown, already consumed, or expired.
+    The read-check-update sequence runs under an in-process lock AND a
+    SQL guard on ``consumed_at IS NULL``, so concurrent consumers inside
+    the same hub process can't both win.
+    """
     with _ADMISSION_LOCK:
-        entry = _ADMISSION_TOKENS.pop(token, None)
-    if entry is None:
-        return None
-    expires_at, node_id_hint = entry
-    if time.time() > expires_at:
-        return None
-    return node_id_hint
+        conn = _open_admission_conn(db_path)
+        try:
+            now = int(time.time())
+            row = conn.execute(
+                "SELECT node_id_hint, expires_at, consumed_at "
+                "FROM admission_tokens WHERE token = ?",
+                (token,),
+            ).fetchone()
+            if row is None:
+                return None
+            node_id_hint, expires_at, consumed_at = row
+            if consumed_at is not None:
+                return None
+            if now > int(expires_at):
+                return None
+
+            # Re-assert expiry AND single-use inside the UPDATE so a token
+            # that expires between the SELECT and the UPDATE (across
+            # multiple consumers blocked on the lock / DB) cannot still
+            # be consumed. `consumed_at IS NULL` enforces single-use;
+            # `expires_at >= ?` enforces liveness.
+            cur = conn.execute(
+                "UPDATE admission_tokens SET consumed_at = ? "
+                "WHERE token = ? "
+                "  AND consumed_at IS NULL "
+                "  AND expires_at >= ?",
+                (now, token, now),
+            )
+            conn.commit()
+            if cur.rowcount != 1:
+                # Lost the race with another consumer OR expired under us.
+                return None
+            return node_id_hint
+        finally:
+            conn.close()

@@ -405,6 +405,22 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_admission_keys_status
             ON admission_keys(status);
 
+        -- Federation admission tokens (PR5): single-use tokens minted by
+        -- the hub admin for a leaf operator. Persisted in the hub DB so a
+        -- separate admin process (e.g., the mint CLI) can insert rows that
+        -- the running hub server reads when consuming the token during
+        -- /federation/admit. TTL is enforced by comparing expires_at at
+        -- consume time; consumed_at goes non-null on first use.
+        CREATE TABLE IF NOT EXISTS admission_tokens (
+            token TEXT PRIMARY KEY,
+            node_id_hint TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,  -- Unix epoch seconds
+            consumed_at INTEGER            -- Unix epoch seconds; NULL until used
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_admission_tokens_expires
+            ON admission_tokens(expires_at);
+
         -- Embedding cache
         CREATE TABLE IF NOT EXISTS embedding_cache (
             text_hash TEXT PRIMARY KEY,
