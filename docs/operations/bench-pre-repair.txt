@@ -1,0 +1,10 @@
+[rrf_retriever] DB health=CORRUPT, dropping signals: ['keyword']
+[rrf_retriever] DB health=CORRUPT, dropping signals: ['keyword']
+[rrf_retriever] DB health=CORRUPT, dropping signals: ['keyword']
+[rrf_retriever] DB health=CORRUPT, dropping signals: ['keyword']
+n=30
+  p50 =  1210.6 ms
+  p95 =  2021.9 ms
+  p99 =  2025.5 ms
+  max =  2025.5 ms
+  min =   501.8 ms

@@ -33,10 +33,48 @@ _TIMEOUT = 30  # seconds
 # ── Core functions ────────────────────────────────────────────────────────────
 
 
+import threading
+
+# LRU memo for the Ollama HTTP call. Each call is ~25 ms over a
+# local socket; duplicate queries within a session (bench runs,
+# the same /retrieve hit twice, RRF signals re-running across
+# parallel workers) skip the round-trip entirely. 512 entries is
+# ~1.5 MB at 768 float32 per vector.
+_EMBED_CACHE_MAX = 512
+_embed_cache: "dict[str, list[float]]" = {}
+_embed_cache_order: list[str] = []
+_embed_cache_lock = threading.Lock()
+
+
+def _embed_cache_get(text: str) -> "list[float] | None":
+    with _embed_cache_lock:
+        return _embed_cache.get(text)
+
+
+def _embed_cache_put(text: str, value: list[float]) -> None:
+    with _embed_cache_lock:
+        if text in _embed_cache:
+            return
+        _embed_cache[text] = value
+        _embed_cache_order.append(text)
+        while len(_embed_cache_order) > _EMBED_CACHE_MAX:
+            evict = _embed_cache_order.pop(0)
+            _embed_cache.pop(evict, None)
+
+
+def _embed_cache_clear() -> None:
+    """TESTS ONLY."""
+    with _embed_cache_lock:
+        _embed_cache.clear()
+        _embed_cache_order.clear()
+
+
 def embed(text: str) -> list[float]:
     """Generate embedding via Ollama nomic-embed-text.
 
-    Returns a 768-dimensional float list.
+    Returns a 768-dimensional float list. Results are memoized in a
+    process-wide LRU (512 entries) so repeated queries skip the
+    HTTP round-trip.
 
     Raises:
         RuntimeError: If Ollama is unreachable or returns an error.
@@ -44,8 +82,14 @@ def embed(text: str) -> list[float]:
     if not text or not text.strip():
         return [0.0] * EMBEDDING_DIM
 
+    cached = _embed_cache_get(text)
+    if cached is not None:
+        return cached
+
     results = embed_batch([text])
-    return results[0]
+    vec = results[0]
+    _embed_cache_put(text, vec)
+    return vec
 
 
 def embed_batch(texts: list[str]) -> list[list[float]]:

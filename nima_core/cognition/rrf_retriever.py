@@ -32,13 +32,67 @@ Date: 2026-03-27
 
 import concurrent.futures
 import logging
+import os
 import re
+import sqlite3
 import struct
+import threading
+import time as _perf_time
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Union
 
 from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
+from nima_core.cognition.embedding_cache import get_embedding_cache
+from nima_core.storage.db_health import (
+    DBHealthStatus,
+    get_db_health,
+    guard_db_errors,
+)
+from nima_core.federation.metrics import (
+    record_nima_retrieve_latency,
+    record_nima_signal_latency,
+    record_nima_signal_orphaned,
+)
+
+
+# Signals that survive DB corruption. Keyword (FTS5) has no viable
+# fallback when the shadow tables are damaged, so it is dropped on
+# CORRUPT. Vector has a numpy fallback inside _retrieve_vector. Graph,
+# hebbian, response_patterns, and emotional are plain SQL against
+# memory_nodes / hebbian_edges and can be retried (the guard_db_errors
+# wrapper absorbs any residual failures without crashing retrieve()).
+_CORRUPT_SAFE_SIGNALS: frozenset[str] = frozenset(
+    {"vector", "response_patterns", "emotional", "graph", "hebbian"}
+)
+
+# Sentinel used by the thalamic LRU to distinguish "cached None"
+# (spatial filter ran and returned no usable ids) from "not cached".
+_MISSING = object()
+
+# Thalamic LRU entries older than this are treated as cache misses.
+# 5 s is short enough that a memory written by ``_store_turn`` is
+# almost immediately visible to repeat queries on the same key, and
+# long enough to amortize the spatial query cost across burst-pattern
+# usage (chat back-and-forth, retry loops).
+_THALAMIC_CACHE_TTL_SEC: float = 5.0
+
+
+def _fts5_quote(term: str) -> str:
+    """Wrap *term* as a literal FTS5 phrase, immune to FTS5 syntax.
+
+    FTS5 ``MATCH`` interprets bareword input as its query DSL: ``OR``,
+    ``NOT``, ``NEAR``, ``+``, ``-``, ``*``, parens, and column filters
+    all have meaning. Names like ``C++``, ``AT&T``, or any string
+    containing ``OR`` would either raise a syntax error or silently
+    change the search semantics.
+
+    Wrapping the value in double quotes turns it into an FTS5 phrase
+    literal — the contents are tokenized but not parsed as operators.
+    Any internal ``"`` is escaped by doubling. Returns a string that
+    is safe to bind into a ``MATCH ?`` placeholder.
+    """
+    return '"' + term.replace('"', '""') + '"'
 
 import numpy as np
 
@@ -213,37 +267,54 @@ def _get_cross_persona_memories(
         raise ValueError(
             "_get_cross_persona_memories: namespaces is required"
         )
-    # The shared builder raises ValueError on empty sets, short-
-    # circuits the admin sentinel, and emits sorted params for
-    # deterministic logging.
+    # Shared builder raises on empty sets / normalizes admin sentinel.
     ns_sql, ns_params = _build_namespace_filter(namespaces)
     try:
-        like_pattern = f"%{subject_name}%"
+        # Two-step: FTS5 MATCH on the subject name (~1 ms) then
+        # post-filter for lobe / is_ghost / namespace / order on the
+        # narrow result set. Replaces a LIKE '%name%' full table scan
+        # that was ~200 ms on 30k rows and dominated p99 for
+        # relationship queries ("Who is X to you?").
+        over_k = max(limit * 20, 200)
+        # Wrap subject_name as an FTS5 literal phrase. Names with
+        # punctuation (``C++``, ``AT&T``) or words coinciding with FTS5
+        # operators (``OR``, ``NOT``) would otherwise raise a syntax
+        # error or silently change semantics.
+        fts_rows = conn.execute(
+            "SELECT rowid FROM memory_fts "
+            "WHERE memory_fts MATCH ? "
+            "ORDER BY rank "
+            "LIMIT ?",
+            (_fts5_quote(subject_name), over_k),
+        ).fetchall()
+        if not fts_rows:
+            return set()
+        candidate_ids = [int(r[0]) for r in fts_rows]
+        id_placeholders = ",".join("?" * len(candidate_ids))
         if exclude_lobe:
-            sql = (
-                "SELECT id FROM memory_nodes mn "
-                "WHERE text LIKE ? "
-                "  AND is_ghost = 0 "
-                "  AND lobe IS NOT NULL "
-                "  AND lobe != ? "
+            post_sql = (
+                f"SELECT id FROM memory_nodes mn "
+                f"WHERE mn.id IN ({id_placeholders}) "
+                f"  AND mn.is_ghost = 0 "
+                f"  AND mn.lobe IS NOT NULL "
+                f"  AND mn.lobe != ? "
                 f"  AND {ns_sql} "
-                "ORDER BY timestamp DESC "
-                "LIMIT ?"
+                f"ORDER BY mn.timestamp DESC "
+                f"LIMIT ?"
             )
-            params = [like_pattern, exclude_lobe] + ns_params + [limit]
+            params = candidate_ids + [exclude_lobe] + ns_params + [limit]
         else:
-            sql = (
-                "SELECT id FROM memory_nodes mn "
-                "WHERE text LIKE ? "
-                "  AND is_ghost = 0 "
-                "  AND lobe IS NOT NULL "
+            post_sql = (
+                f"SELECT id FROM memory_nodes mn "
+                f"WHERE mn.id IN ({id_placeholders}) "
+                f"  AND mn.is_ghost = 0 "
+                f"  AND mn.lobe IS NOT NULL "
                 f"  AND {ns_sql} "
-                "ORDER BY timestamp DESC "
-                "LIMIT ?"
+                f"ORDER BY mn.timestamp DESC "
+                f"LIMIT ?"
             )
-            params = [like_pattern] + ns_params + [limit]
-        rows = conn.execute(sql, params).fetchall()
-
+            params = candidate_ids + ns_params + [limit]
+        rows = conn.execute(post_sql, params).fetchall()
         return {row[0] for row in rows}
     except Exception as exc:
         logger.debug("[ThalamicRoute] Cross-persona memory lookup failed: %s", exc)
@@ -338,30 +409,308 @@ class RRFRetriever:
         self._cortical_filter = CorticalFilterEngine()
         self._hippocampal_builder = HippocampalQueryBuilder()
 
+        # Persistent executor for parallel signal fan-out.
+        #
+        # Lazily constructed. Kept for the lifetime of the retriever
+        # because ``ThreadPoolExecutor.__exit__`` calls
+        # ``shutdown(wait=True)`` which blocks on any thread still
+        # running — and Python can't cancel a worker thread. Re-
+        # creating the pool inside every ``_run_parallel`` call was the
+        # mechanism that turned a single slow signal into a pipeline-
+        # wide hang, even after per-future timeouts expired.
+        #
+        # max_workers=8 gives headroom for orphaned signals that
+        # exceeded the wall-clock budget and are still draining.
+        self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._slow_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._pool_lock = threading.Lock()
+
+        # Thalamic-route LRU. The spatial SQL + cross-persona
+        # lookup together cost 30-100 ms for relationship queries
+        # and common lobes — duplicate queries within a session
+        # burn it repeatedly. 128 entries is cheap.
+        #
+        # Each entry is (timestamp, value). Entries older than
+        # ``_THALAMIC_CACHE_TTL_SEC`` are treated as stale, so a
+        # newly stored memory becomes visible to repeat queries
+        # within at most that window. The TTL is also bumped to
+        # zero by ``invalidate_thalamic_cache`` (called from the
+        # write path) for immediate eviction on local writes.
+        self._thalamic_cache: "dict[tuple, tuple[float, Optional[set]]]" = {}
+        self._thalamic_cache_order: list[tuple] = []
+        self._thalamic_cache_lock = threading.Lock()
+        self._thalamic_cache_invalidated_at: float = 0.0
+
+        # Edge-table density gating. The two signals share
+        # ``hebbian_edges`` but have very different cost/benefit
+        # profiles:
+        #
+        #  * **Hebbian boost** (1-hop): cheap (~3 ms) and produces
+        #    top_k hits per call when the seed nodes have any
+        #    neighbours. Net positive on any non-trivial graph.
+        #
+        #  * **Graph traversal** (2-hop): more expensive (~7 ms)
+        #    and only the second hop adds anything beyond hebbian.
+        #    On a sparse graph the 2-hop expansion typically
+        #    surfaces 0-2 extra memories — not worth the latency.
+        #
+        # Threshold: hebbian needs >1500 edges (covers the early
+        # boot phase). Graph needs >50000 to be net positive given
+        # the marginal 2-hop yield.
+        self._hebbian_signal_enabled: bool = True
+        self._graph_signal_enabled: bool = True
+        try:
+            _c = get_unified_conn(self._db_path)
+            try:
+                _cnt = _c.execute(
+                    "SELECT COUNT(*) FROM hebbian_edges"
+                ).fetchone()[0]
+                self._hebbian_signal_enabled = int(_cnt) > 1500
+                self._graph_signal_enabled = int(_cnt) > 50000
+            finally:
+                _c.close()
+        except Exception:
+            pass
+        # Backwards-compat alias used elsewhere in the code path.
+        self._graph_worth_running = self._hebbian_signal_enabled
+
+    def invalidate_thalamic_cache(self) -> None:
+        """Mark every cached thalamic-route entry as stale.
+
+        Called from the write path (``_store_turn`` and friends) so a
+        memory written *during* an active session is visible to the
+        next retrieve() instead of being filtered out by an older
+        spatial_ids snapshot. O(1) — flips a timestamp; the read path
+        compares each entry's age against it.
+        """
+        self._thalamic_cache_invalidated_at = _perf_time.monotonic()
+
+    def prewarm(self) -> None:
+        """Warm up the retriever so the first user query is fast.
+
+        Loads the embedding cache (~200 ms on 30k rows), starts the
+        fast-signal pool workers, and pre-warms the Ollama HTTP
+        connection. Safe to call multiple times. Callers should
+        invoke this during API startup so no user request pays the
+        cold-path cost.
+        """
+        try:
+            cache = get_embedding_cache(self._db_path)
+            cache.load_or_refresh()
+        except Exception as exc:
+            logger.debug("[rrf_retriever] prewarm cache failed: %s", exc)
+        # Kick the pool so worker threads exist before the first real submit.
+        try:
+            pool = self._get_pool()
+            pool.submit(lambda: None).result(timeout=1.0)
+        except Exception:
+            pass
+        # Pre-embed a primer so the HTTP connection to Ollama is warm.
+        try:
+            embed("prewarm primer")
+        except Exception:
+            pass
+
+    def _get_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Lazily build and return the persistent fast-signal executor.
+
+        Used by vector, response_patterns, emotional, graph, and
+        hebbian — every signal that typically finishes in under 30ms.
+        """
+        if self._pool is None:
+            with self._pool_lock:
+                if self._pool is None:
+                    self._pool = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=12,
+                        thread_name_prefix="rrf-fast",
+                    )
+        return self._pool
+
+    def _get_slow_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Lazily build and return the slow-signal executor.
+
+        Keyword FTS5 is ~900ms on a 30k-row DB even with a healthy
+        index. Its thread always orphans past the tail budget, so if
+        it shares the main pool with the fast signals it starves
+        them on high-QPS runs. A dedicated pool with generous
+        headroom keeps the fast-signal critical path clean.
+
+        256 slots gives 256 * 900ms = 230s of keyword orphan
+        headroom. At 10 QPS with a 900ms keyword per call, we'd
+        accumulate 10 new orphans per second minus however many
+        drained in the last second = net zero at steady state, with
+        plenty of burst headroom.
+        """
+        if self._slow_pool is None:
+            with self._pool_lock:
+                if self._slow_pool is None:
+                    self._slow_pool = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=256,
+                        thread_name_prefix="rrf-slow",
+                    )
+        return self._slow_pool
+
+    def _filter_enabled_signals(self, enabled: set) -> set:
+        """Drop signals that can't survive the current DB health state.
+
+        When the DB is CORRUPT, FTS5 keyword search burns its entire
+        internal timeout and returns nothing — it's pure dead weight.
+        Skip it so the tail budget isn't wasted waiting for it to
+        orphan. UNKNOWN and OK keep every signal the caller asked for.
+        """
+        health = get_db_health(self._db_path)
+        if health is DBHealthStatus.CORRUPT:
+            dropped = enabled - _CORRUPT_SAFE_SIGNALS
+            if dropped:
+                logger.warning(
+                    "[rrf_retriever] DB health=CORRUPT, dropping signals: %s",
+                    sorted(dropped),
+                )
+            return enabled & _CORRUPT_SAFE_SIGNALS
+        return enabled
+
+    def _guarded(self, fn):
+        """Return a callable that runs *fn* under guard_db_errors.
+
+        Centralises health-flag bookkeeping for every signal method so
+        a DatabaseError at any query site flips the health flag to
+        CORRUPT and returns an empty signal list instead of crashing
+        the pipeline. The path is bound at call time (late binding)
+        so subclasses overriding ``_db_path`` still see the right
+        target.
+        """
+        guarded = guard_db_errors(path=self._db_path, default=[])(fn)
+        return guarded
+
+    def _timed_signal(self, signal_name: str, fn):
+        """Wrap *fn* so its wall-clock duration is recorded as a metric.
+
+        Combined with :meth:`_guarded` at the submit site for full
+        coverage: health bookkeeping + per-signal timing histogram.
+        """
+        def wrapper(*args, **kwargs):
+            t0 = _perf_time.perf_counter()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                record_nima_signal_latency(
+                    signal_name,
+                    (_perf_time.perf_counter() - t0) * 1000.0,
+                )
+        wrapper.__name__ = getattr(fn, "__name__", "wrapper")
+        return wrapper
+
+    def _submit_signal(self, pool, signal_name, fn, *args):
+        """Submit *fn* to *pool* under guard + timing.
+
+        One-line helper so every ``pool.submit`` in ``_run_parallel``
+        goes through the same guard-then-time pipeline. Guard runs
+        INSIDE timing so we also record the latency of any corruption-
+        triggered soft failure.
+        """
+        return pool.submit(
+            self._timed_signal(signal_name, self._guarded(fn)),
+            *args,
+        )
+
+    def close(self, wait: bool = True) -> None:
+        """Shut down both signal executors. Safe to call multiple times.
+
+        When *wait* is True (the default), blocks until every in-flight
+        task on both pools has drained. This matters for tests whose
+        DB file lives in a ``tmp_path`` that pytest will unlink after
+        the test returns: if the keyword slow-pool orphan is still
+        mid-query when the file vanishes, sqlite segfaults. Tests
+        MUST call ``close()`` (with wait=True) before teardown.
+        Production callers usually hit this on process shutdown and
+        can afford the short wait.
+        """
+        with self._pool_lock:
+            fast = self._pool
+            slow = self._slow_pool
+            self._pool = None
+            self._slow_pool = None
+        if fast is not None:
+            fast.shutdown(wait=wait)
+        if slow is not None:
+            slow.shutdown(wait=wait)
+
+    def __enter__(self) -> "RRFRetriever":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
     # ------------------------------------------------------------------
     # Vector retrieval (SQLite cosine similarity)
     # ------------------------------------------------------------------
 
-    def _retrieve_vector(self, query: str, top_k: int, namespaces: Set[str]) -> List[int]:
-        """Return ranked memory IDs via vec0 virtual table (O(log n)) with numpy fallback.
+    def _retrieve_vector(
+        self,
+        query: str,
+        top_k: int,
+        namespaces: Set[str],
+        spatial_ids: Optional[set] = None,
+        query_vec: Optional[list] = None,
+    ) -> List[int]:
+        """Return ranked memory IDs for *query*.
+
+        Three-tier fast path:
+          1. In-memory ``EmbeddingCache`` (NumPy matmul) — single-digit
+             ms on 30k rows. Supports the cortical pre-filter via
+             ``spatial_ids``.
+          2. ``sqlite-vec`` vec0 virtual table — ~40 ms brute-force.
+          3. Full-table numpy cosine fallback — slow, only if both
+             above paths fail.
 
         Fail-closed namespace enforcement (PR2a):
-        Both the vec0 path and the numpy fallback JOIN memory_nodes
-        and constrain `mn.namespace IN (?, ?, ...)`. Admin sentinel
-        short-circuits the filter via ``1=1``. The caller MUST
-        provide a non-empty namespace set; an empty set raises
-        ValueError before any SQL is issued.
+        Every path filters by the caller's authorized namespace set
+        before returning. Admin sentinel short-circuits the filter via
+        ``1=1``. An empty or ``None`` namespace set raises
+        ``ValueError`` before any SQL is issued.
         """
         ns_sql, ns_params = _build_namespace_filter(namespaces)
 
+        # Skip re-embedding if the caller already computed the query
+        # vector (retrieve() runs embed in parallel with the thalamic
+        # route to collapse two main-thread costs).
+        if query_vec is None:
+            try:
+                query_vec = embed(query)
+            except Exception as exc:
+                logger.debug("[rrf_retriever] Embedding failed: %s", exc)
+                return []
         try:
-            query_vec = embed(query)
             query_arr = np.array(query_vec, dtype=np.float32)
         except Exception as exc:
-            logger.debug("[rrf_retriever] Embedding failed: %s", exc)
+            logger.debug("[rrf_retriever] query_vec coercion failed: %s", exc)
             return []
 
-        # Fast path: use sqlite-vec vec0 virtual table index.
+        # Fast path 1: in-memory embedding cache (NumPy matmul).
+        # The cache holds L2-normalized embeddings in a (N, 768)
+        # float32 matrix; the query becomes a single dot product
+        # against the masked subset. On a 30k-row healthy DB this is
+        # <10 ms including the namespace mask and optional spatial
+        # pre-filter — an order of magnitude faster than vec0.
+        # Set NIMA_EMBEDDING_CACHE=0 to skip for debugging.
+        if os.environ.get("NIMA_EMBEDDING_CACHE", "1") != "0":
+            try:
+                cache = get_embedding_cache(self._db_path)
+                hits = cache.top_k(
+                    query_arr,
+                    namespaces_set=set(namespaces),
+                    spatial_ids=spatial_ids,
+                    top_k=top_k,
+                )
+                if hits:
+                    return hits
+            except Exception as exc:
+                logger.debug(
+                    "[rrf_retriever] embedding cache miss, falling back: %s",
+                    exc,
+                )
+
+        # Fast path 2: sqlite-vec vec0 virtual table.
         # vec0's MATCH operator can't be combined with arbitrary WHERE
         # clauses on joined tables in a single statement, so we
         # over-retrieve from vec0 (top_k * 4) then post-filter against
@@ -402,6 +751,9 @@ class RRFRetriever:
                     return ordered[:top_k]
                 finally:
                     conn.close()
+            except sqlite3.DatabaseError:
+                # Let corruption bubble to the guard_db_errors wrapper
+                raise
             except Exception as exc:
                 logger.debug("[rrf_retriever] vec0 query failed, falling back to numpy: %s", exc)
 
@@ -418,6 +770,8 @@ class RRFRetriever:
                 rows = conn.execute(sql, ns_params).fetchall()
             finally:
                 conn.close()
+        except sqlite3.DatabaseError:
+            raise  # propagate corruption to guard_db_errors
         except Exception as exc:
             logger.debug("[rrf_retriever] DB query failed: %s", exc)
             return []
@@ -481,6 +835,8 @@ class RRFRetriever:
                 return ordered[:top_k]
             finally:
                 conn.close()
+        except sqlite3.DatabaseError:
+            raise  # propagate corruption to guard_db_errors
         except Exception as exc:
             logger.debug("[rrf_retriever] response-pattern lookup failed: %s", exc)
             return []
@@ -568,6 +924,8 @@ class RRFRetriever:
                 return ordered[:top_k]
             finally:
                 conn.close()
+        except sqlite3.DatabaseError:
+            raise  # propagate corruption to guard_db_errors
         except Exception as exc:
             logger.debug("[rrf_retriever] emotional retrieval failed: %s", exc)
             return []
@@ -667,6 +1025,34 @@ class RRFRetriever:
         strict_spatial: Optional[bool] = None,
         signal_counts: Optional[Dict[str, int]] = None,
     ) -> List[Tuple[int, float]]:
+        _t_retrieve_start = _perf_time.perf_counter()
+        try:
+            return self._retrieve_impl(
+                query,
+                namespaces=namespaces,
+                top_k=top_k,
+                methods=methods,
+                spatial_ids=spatial_ids,
+                use_cortical_filter=use_cortical_filter,
+                strict_spatial=strict_spatial,
+                signal_counts=signal_counts,
+            )
+        finally:
+            record_nima_retrieve_latency(
+                (_perf_time.perf_counter() - _t_retrieve_start) * 1000.0
+            )
+
+    def _retrieve_impl(
+        self,
+        query: str,
+        namespaces: Optional[Set[str]] = None,
+        top_k: int = 7,
+        methods: Optional[List[str]] = None,
+        spatial_ids: Optional[set] = None,
+        use_cortical_filter: bool = True,
+        strict_spatial: Optional[bool] = None,
+        signal_counts: Optional[Dict[str, int]] = None,
+    ) -> List[Tuple[int, float]]:
         """
         Run multi-signal RRF retrieval and return fused results.
 
@@ -727,7 +1113,43 @@ class RRFRetriever:
         # signal.
         prefiltered_spatial_ids = spatial_ids
         if use_cortical_filter and spatial_ids is None:
-            prefiltered_spatial_ids = self._thalamic_route(query, namespaces)
+            cache_key = (query, tuple(sorted(namespaces)))
+            now = _perf_time.monotonic()
+            hit = _MISSING
+            with self._thalamic_cache_lock:
+                entry = self._thalamic_cache.get(cache_key)
+                if entry is not None:
+                    ts, value = entry
+                    # Stale if older than the TTL OR predates the
+                    # most recent invalidate call from the write path.
+                    if (
+                        now - ts <= _THALAMIC_CACHE_TTL_SEC
+                        and ts >= self._thalamic_cache_invalidated_at
+                    ):
+                        hit = value
+            if hit is not _MISSING:
+                prefiltered_spatial_ids = hit
+            else:
+                _guarded_thalamic = guard_db_errors(
+                    path=self._db_path, default=None
+                )(self._thalamic_route)
+                prefiltered_spatial_ids = _guarded_thalamic(query, namespaces)
+                with self._thalamic_cache_lock:
+                    self._thalamic_cache[cache_key] = (
+                        _perf_time.monotonic(),
+                        prefiltered_spatial_ids,
+                    )
+                    # Refresh LRU position so a re-cached key is
+                    # promoted to the back of the eviction queue.
+                    try:
+                        self._thalamic_cache_order.remove(cache_key)
+                    except ValueError:
+                        pass
+                    self._thalamic_cache_order.append(cache_key)
+                    while len(self._thalamic_cache_order) > 128:
+                        evict = self._thalamic_cache_order.pop(0)
+                        self._thalamic_cache.pop(evict, None)
+        query_vec = None  # vector signal will embed on its own worker thread
 
         enabled = (
             set(methods)
@@ -741,6 +1163,8 @@ class RRFRetriever:
                 "emotional",
             }
         )
+        # Drop signals that can't survive the current DB health state.
+        enabled = self._filter_enabled_signals(enabled)
 
         # Relationship-question override:
         # For "Who is X to you?" queries, the relationship keyword search
@@ -796,7 +1220,7 @@ class RRFRetriever:
         else:
             # Normal retrieval: all signals + spatial filtering
             if self._parallel:
-                ranked_lists = self._run_parallel(query, enabled, namespaces)
+                ranked_lists = self._run_parallel(query, enabled, namespaces, prefiltered_spatial_ids, query_vec)
             else:
                 ranked_lists = self._run_sequential(query, enabled, namespaces)
 
@@ -903,67 +1327,173 @@ class RRFRetriever:
     # Internal orchestration
     # ------------------------------------------------------------------
 
-    def _run_parallel(
-        self, query: str, enabled: set, namespaces: Set[str]
-    ) -> List[List[int]]:
-        """Run all enabled retrieval methods concurrently."""
-        ranked_lists: List[List[int]] = []
+    # Wall-clock budgets (seconds). The vector future gates graph +
+    # hebbian seeding so it gets its own slot; the rest share a single
+    # global budget so no combination of slow signals can exceed the
+    # total. Both are intentionally well under the API layer's 3.0 s
+    # outer timeout so we fail fast inside the signal stack instead of
+    # bubbling a timeout up to the FastAPI handler.
+    #
+    # These are deliberately tight. Vector is normally <50 ms against
+    # the vec0 index on a healthy DB. The tail budget must be short
+    # enough that a consistently-slow signal (FTS5 keyword search is
+    # ~900ms on 30k rows even on a healthy DB) orphans quickly and
+    # retrieve() stays lightning-fast; the non-keyword tail signals
+    # (response_patterns, emotional, graph, hebbian) almost always
+    # finish under 5 ms, so the budget only needs to cover them.
+    _VECTOR_BUDGET_SECONDS = 0.10
+    _TAIL_BUDGET_SECONDS = 0.025
 
+    def _run_parallel(
+        self,
+        query: str,
+        enabled: set,
+        namespaces: Set[str],
+        spatial_ids: Optional[set] = None,
+        query_vec: Optional[list] = None,
+    ) -> List[List[int]]:
+        """Run all enabled retrieval methods concurrently.
+
+        Uses a persistent ``ThreadPoolExecutor`` (see ``_get_pool``) so
+        this function never blocks on ``shutdown(wait=True)``. Stragglers
+        that exceed the wall-clock budget are orphaned — their threads
+        keep running but the caller returns immediately with whatever
+        signals finished in time.
+        """
+        pool = self._get_pool()
+        ranked_lists: List[List[int]] = []
         futures: Dict[str, concurrent.futures.Future] = {}
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            if "vector" in enabled:
-                futures["vector"] = pool.submit(
-                    self._retrieve_vector, query, self._vector_top_k, namespaces
-                )
-            if "keyword" in enabled and self._keyword.available:
-                futures["keyword"] = pool.submit(
-                    self._keyword.retrieve, query, self._keyword_top_k, namespaces
-                )
-            if "response_patterns" in enabled:
-                futures["response_patterns"] = pool.submit(
-                    self._retrieve_response_patterns,
-                    query,
-                    self._response_pattern_top_k,
-                    namespaces,
-                )
-            if "emotional" in enabled:
-                futures["emotional"] = pool.submit(
-                    self._retrieve_emotional,
-                    query,
-                    self._emotional_top_k,
-                    namespaces,
-                )
+        if "vector" in enabled:
+            futures["vector"] = self._submit_signal(
+                pool, "vector", self._retrieve_vector,
+                query, self._vector_top_k, namespaces, spatial_ids, query_vec,
+            )
+        if "keyword" in enabled and self._keyword.available:
+            # Keyword FTS5 is on the same fast pool for now. The
+            # earlier pool split (slow_pool for keyword orphans)
+            # introduced a sqlite-vec / FTS5 concurrency race that
+            # segfaulted tests — to be revisited as follow-up.
+            futures["keyword"] = pool.submit(
+                self._timed_signal("keyword", self._keyword.retrieve),
+                query, self._keyword_top_k, namespaces,
+            )
+        # response_patterns and emotional both short-circuit to [] when
+        # the query has no detected affect. Detecting is ~0.01 ms,
+        # submitting to the pool is ~1 ms per future. Check once and
+        # only submit when there's something to do.
+        _has_affect = False
+        if "response_patterns" in enabled or "emotional" in enabled:
+            try:
+                _has_affect = bool(detect_affect_from_text(query))
+            except Exception:
+                _has_affect = True  # be conservative on detector failure
+        if _has_affect and "response_patterns" in enabled:
+            futures["response_patterns"] = self._submit_signal(
+                pool, "response_patterns", self._retrieve_response_patterns,
+                query,
+                self._response_pattern_top_k,
+                namespaces,
+            )
+        if _has_affect and "emotional" in enabled:
+            futures["emotional"] = self._submit_signal(
+                pool, "emotional", self._retrieve_emotional,
+                query,
+                self._emotional_top_k,
+                namespaces,
+            )
 
-            # Resolve vector results first so graph can use them as seeds.
-            vector_ids: List[int] = []
-            if "vector" in futures:
+        # Resolve vector results first so graph can use them as seeds.
+        # Bounded by its own budget so a slow vector scan can't starve
+        # the tail budget of the other signals.
+        vector_ids: List[int] = []
+        if "vector" in futures:
+            try:
+                vector_ids = futures["vector"].result(
+                    timeout=self._VECTOR_BUDGET_SECONDS
+                )
+                if vector_ids:
+                    ranked_lists.append(vector_ids)
+            except concurrent.futures.TimeoutError:
+                logger.debug(
+                    "[rrf_retriever] vector signal exceeded %.1fs budget — orphaning",
+                    self._VECTOR_BUDGET_SECONDS,
+                )
+            except Exception as exc:
+                logger.debug("[rrf_retriever] vector future failed: %s", exc)
+
+        if (
+            "graph" in enabled
+            and self._graph.available
+            and vector_ids
+            and self._graph_signal_enabled
+        ):
+            # GraphRetriever.retrieve self-wraps with guard_db_errors;
+            # we only add timing here. Skipped when hebbian_edges is
+            # too sparse for 2-hop traversal to add value beyond the
+            # 1-hop hebbian boost (see threshold in __init__).
+            futures["graph"] = pool.submit(
+                self._timed_signal("graph", self._graph.retrieve),
+                vector_ids[:20], self._graph_top_k, namespaces,
+            )
+
+        if (
+            "hebbian" in enabled
+            and vector_ids
+            and self._hebbian_signal_enabled
+        ):
+            # Hebbian 1-hop boost. Cheaper than the 2-hop graph
+            # signal and net positive on any non-trivial graph
+            # (~3 ms / top_k hits per call). Threshold is lower
+            # than graph's: see RRFRetriever.__init__.
+            futures["hebbian"] = self._submit_signal(
+                pool, "hebbian", self._get_hebbian_ranked,
+                vector_ids, namespaces,
+            )
+
+        # Tail wait is split into two groups:
+        #   * fast_tail: response_patterns, emotional, graph, hebbian
+        #     — typically <5 ms each. Waited on with the main tail
+        #     budget (~25 ms) so the caller returns promptly.
+        #   * slow_tail: keyword. Checked with timeout=0 only — we
+        #     never block on FTS5 because it is inherently ~900 ms on
+        #     30k rows. If it happens to have finished by the time
+        #     the fast tail completes (rare), we take the result for
+        #     free; otherwise we orphan its thread on the slow pool.
+        fast_names = ("response_patterns", "emotional", "graph", "hebbian")
+        fast_remaining = [(name, futures[name]) for name in fast_names if name in futures]
+        if fast_remaining:
+            concurrent.futures.wait(
+                [f for _, f in fast_remaining],
+                timeout=self._TAIL_BUDGET_SECONDS,
+                return_when=concurrent.futures.ALL_COMPLETED,
+            )
+            for name, fut in fast_remaining:
+                if not fut.done():
+                    record_nima_signal_orphaned(name)
+                    logger.debug(
+                        "[rrf_retriever] %s signal exceeded %.1fs tail budget — orphaning",
+                        name, self._TAIL_BUDGET_SECONDS,
+                    )
+                    continue
                 try:
-                    vector_ids = futures["vector"].result(timeout=10.0)
-                    if vector_ids:
-                        ranked_lists.append(vector_ids)
+                    result = fut.result()
+                    if result:
+                        ranked_lists.append(result)
                 except Exception as exc:
-                    logger.debug("[rrf_retriever] vector future failed: %s", exc)
+                    logger.debug("[rrf_retriever] %s future failed: %s", name, exc)
 
-            if "graph" in enabled and self._graph.available and vector_ids:
-                futures["graph"] = pool.submit(
-                    self._graph.retrieve, vector_ids[:20], self._graph_top_k, namespaces
-                )
-
-            if "hebbian" in enabled and vector_ids:
-                futures["hebbian"] = pool.submit(
-                    self._get_hebbian_ranked, vector_ids, namespaces
-                )
-
-            # Collect remaining futures
-            for name in ("keyword", "response_patterns", "emotional", "graph", "hebbian"):
-                if name in futures:
-                    try:
-                        result = futures[name].result(timeout=10.0)
-                        if result:
-                            ranked_lists.append(result)
-                    except Exception as exc:
-                        logger.debug("[rrf_retriever] %s future failed: %s", name, exc)
+        if "keyword" in futures:
+            kfut = futures["keyword"]
+            if kfut.done():
+                try:
+                    kresult = kfut.result()
+                    if kresult:
+                        ranked_lists.append(kresult)
+                except Exception as exc:
+                    logger.debug("[rrf_retriever] keyword future failed: %s", exc)
+            else:
+                record_nima_signal_orphaned("keyword")
 
         return ranked_lists
 
@@ -1084,16 +1614,34 @@ class RRFRetriever:
         # The namespace predicate wraps the hippocampal SQL fragment
         # so both the spatial and tenant constraints apply in one
         # statement — no separate post-filter pass, no bleed window.
+        # Cap the spatial fetch: the brain-spatial filter is only a
+        # speed-up if it actually NARROWS the candidate set. When the
+        # detected lobe/region is broad (e.g. the user's own
+        # ``person_<user>`` lobe, which owns most memories), the
+        # SELECT returns thousands of rows, costs ~75 ms, AND yields
+        # a spatial_ids set so large that downstream signals gain
+        # nothing from the mask. Cap at ``_SPATIAL_EFFECTIVE_LIMIT``;
+        # if we hit the cap, treat the filter as ineffective and
+        # return None (global search).
+        _SPATIAL_EFFECTIVE_LIMIT = 2000
         try:
             conn = get_unified_conn(self._db_path)
             try:
                 full_sql = (
-                    f"SELECT id FROM memory_nodes mn WHERE ({spatial_sql}) AND {ns_sql}"
+                    f"SELECT id FROM memory_nodes mn "
+                    f"WHERE ({spatial_sql}) AND {ns_sql} "
+                    f"LIMIT {_SPATIAL_EFFECTIVE_LIMIT + 1}"
                 )
                 rows = conn.execute(
                     full_sql, list(spatial_params) + ns_params,
                 ).fetchall()
-                # Use dict.fromkeys to preserve SQL result order while deduplicating.
+                if len(rows) > _SPATIAL_EFFECTIVE_LIMIT:
+                    logger.debug(
+                        "[ThalamicRoute] spatial filter matched >%d rows — "
+                        "treating as ineffective, falling back to global search",
+                        _SPATIAL_EFFECTIVE_LIMIT,
+                    )
+                    return None
                 spatial_ids = list(dict.fromkeys(row[0] for row in rows))
 
                 # Cross-persona expansion for relationship questions.
@@ -1128,6 +1676,8 @@ class RRFRetriever:
                 return spatial_ids if spatial_ids else None
             finally:
                 conn.close()
+        except sqlite3.DatabaseError:
+            raise  # propagate corruption to guard_db_errors
         except Exception as exc:
             logger.debug("[ThalamicRoute] Spatial query failed: %s", exc)
             return None
@@ -1173,6 +1723,8 @@ class RRFRetriever:
                 conn.close()
             allowed = {row[0] for row in allowed_rows}
             return [mid for mid in ranked if mid in allowed]
+        except sqlite3.DatabaseError:
+            raise  # propagate corruption to guard_db_errors
         except Exception as exc:
             logger.debug("[rrf_retriever] Hebbian boost failed: %s", exc)
             return []
@@ -1379,11 +1931,36 @@ class RRFRetriever:
         if not fused:
             return fused
 
-        # Get memory texts for all candidates
+        # Fast path: ask the embedding cache. It pre-computes the
+        # generic flag for every memory at load time so the hot path
+        # does O(1) set lookups instead of a fresh connection, SQL
+        # round-trip, and regex loop per retrieve (the old path was
+        # ~4 ms per call - 37% of total retrieve time).
+        try:
+            cache = get_embedding_cache(self._db_path)
+        except Exception:
+            cache = None
+
+        GENERIC_PENALTY_FACTOR = 0.1
+        result: List[Tuple[int, float]] = []
+        any_generic = False
+
+        if cache is not None and cache.row_count > 0:
+            for mid, score in fused:
+                if cache.is_generic_prompt(mid):
+                    result.append((mid, score * GENERIC_PENALTY_FACTOR))
+                    any_generic = True
+                else:
+                    result.append((mid, score))
+            if any_generic:
+                result.sort(key=lambda x: x[1], reverse=True)
+            return result
+
+        # Fallback: no cache available (very early startup or test).
+        # Defer to the old SQL-based path.
         memory_ids = [mid for mid, _ in fused]
         if not memory_ids:
             return fused
-
         placeholders = ",".join("?" * len(memory_ids))
         try:
             conn = get_unified_conn(self._db_path)
@@ -1396,22 +1973,13 @@ class RRFRetriever:
         except Exception as exc:
             logger.debug("[rrf_retriever] Failed to fetch texts for downweighting: %s", exc)
             return fused
-
-        # Downweight generic prompts
-        GENERIC_PENALTY_FACTOR = 0.1  # Reduce score to 10% of original
-        result = []
         for mid, score in fused:
             text = text_map.get(mid, "")
             if self._is_generic_prompt(text or ""):
-                downweighted_score = score * GENERIC_PENALTY_FACTOR
-                logger.debug(
-                    "[rrf_retriever] Downweighted generic prompt (id=%d): %.4f → %.4f",
-                    mid, score, downweighted_score
-                )
-                result.append((mid, downweighted_score))
+                result.append((mid, score * GENERIC_PENALTY_FACTOR))
+                any_generic = True
             else:
                 result.append((mid, score))
-
-        # Re-sort by score (descending)
-        result.sort(key=lambda x: x[1], reverse=True)
+        if any_generic:
+            result.sort(key=lambda x: x[1], reverse=True)
         return result

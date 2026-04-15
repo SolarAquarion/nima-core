@@ -18,12 +18,15 @@ Date: 2026-03-27
 """
 
 import sqlite3
+import threading
+import queue
 import logging
 from pathlib import Path
 from typing import List, Optional, Set
 
 from nima_core.config import NIMA_DB_PATH
 from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
+from nima_core.storage.db_health import guard_db_errors
 
 logger = logging.getLogger(__name__)
 
@@ -118,44 +121,140 @@ class KeywordRetriever:
 
         ns_sql, ns_params = _build_keyword_namespace_filter(namespaces)
 
+        @guard_db_errors(path=str(self._db_path), default=[])
+        def _run() -> List[int]:
+            return self._run_bm25(query, top_k, ns_sql, ns_params)
+
+        return _run()
+
+    def _run_bm25(
+        self,
+        query: str,
+        top_k: int,
+        ns_sql: str,
+        ns_params: List[str],
+    ) -> List[int]:
+        """Execute the BM25 SQL behind :func:`retrieve`.
+
+        Pulled into its own method so :func:`retrieve` can wrap this
+        body with ``guard_db_errors`` without dragging the preflight
+        validation into the decorator.
+        """
         conn: Optional[sqlite3.Connection] = None
         try:
             conn = sqlite3.connect(str(self._db_path), timeout=10.0)
             cursor = conn.cursor()
 
-            # JOIN memory_nodes via rowid → mn.id so we can apply
-            # the namespace filter in the same statement that does
-            # the BM25 ranking. FTS5 supports this join pattern via
-            # `memory_fts MATCH ?` because memory_fts is an external-
-            # content table whose content_rowid points at
-            # memory_nodes.id.
+            # Two-step query: FTS5 MATCH first (~1 ms on 30k rows),
+            # then namespace post-filter on the narrow result set.
+            # The single-statement JOIN against memory_nodes was
+            # ~1000× slower because SQLite's planner drove the JOIN
+            # from the namespace index (30k rows) and did an FTS5
+            # MATCH for each row. Fetching FTS5 over_k = top_k * 4
+            # first keeps us under top_k results after namespace
+            # survival pruning.
             sql = (
-                "SELECT mf.rowid, bm25(memory_fts) AS rank "
-                "FROM   memory_fts mf "
-                "JOIN   memory_nodes mn ON mn.id = mf.rowid "
+                "SELECT rowid, bm25(memory_fts) AS rank "
+                "FROM   memory_fts "
                 "WHERE  memory_fts MATCH ? "
-                f"  AND {ns_sql} "
                 "ORDER  BY rank "
                 "LIMIT  ?"
             )
-            cursor.execute(sql, [query] + ns_params + [top_k])
-            rows = cursor.fetchall()
-            return [int(row[0]) for row in rows]
+            # Execute with a per-query timeout so a slow FTS5 scan
+            # does not block the entire RRF retrieval pipeline. On
+            # join timeout we call ``_conn.interrupt()`` from the
+            # outer thread — sqlite3's interrupt() is documented as
+            # safe to call concurrently and aborts the in-flight
+            # query cleanly, so the worker thread exits before the
+            # caller's test teardown can unlink the DB file.
+            # (Without interrupt, the worker kept running after the
+            # join timed out, held a cursor into the DB, and
+            # segfaulted when pytest cleaned up tmp_path.)
+            _result_holder: list = []
+            _exc_holder: list = []
+            _conn_holder: list = []
 
+            # Over-fetch aggressively from FTS5 so post-filter
+            # survival stays above top_k even when the matching rows
+            # are heavily skewed to other namespaces. FTS5 MATCH is
+            # ~1 ms for hundreds of hits on a 30k-row DB, so
+            # oversizing costs nothing. Floor of 200 keeps small
+            # test fixtures happy.
+            over_k = max(top_k * 50, 200)
+
+            def _execute() -> None:
+                try:
+                    _conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+                    _conn_holder.append(_conn)
+                    try:
+                        _cursor = _conn.cursor()
+                        _cursor.execute(sql, [query, over_k])
+                        _result_holder.append(_cursor.fetchall())
+                    finally:
+                        _conn.close()
+                except Exception as e:
+                    _exc_holder.append(e)
+
+            t = threading.Thread(target=_execute, daemon=True)
+            t.start()
+            t.join(timeout=3.0)
+            if t.is_alive():
+                if _conn_holder:
+                    try:
+                        _conn_holder[0].interrupt()
+                    except Exception:
+                        pass
+                t.join(timeout=1.0)
+                logger.debug(
+                    "[keyword_retriever] FTS5 query timed out after 3s, interrupted"
+                )
+                return []
+            if _exc_holder:
+                if isinstance(_exc_holder[0], sqlite3.OperationalError) and "interrupted" in str(_exc_holder[0]).lower():
+                    return []
+                raise _exc_holder[0]
+            rows = _result_holder[0] if _result_holder else []
+            if not rows:
+                return []
+
+            candidate_ids = [int(r[0]) for r in rows]
+
+            # Post-filter by namespace on the narrow FTS5 result set.
+            # This second query hits memory_nodes via primary key +
+            # namespace and is ~1 ms for a few hundred candidates.
+            id_placeholders = ",".join("?" * len(candidate_ids))
+            post_sql = (
+                f"SELECT id FROM memory_nodes mn "
+                f"WHERE mn.id IN ({id_placeholders}) AND {ns_sql}"
+            )
+            post_conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+            try:
+                allowed_rows = post_conn.execute(
+                    post_sql,
+                    list(candidate_ids) + ns_params,
+                ).fetchall()
+            finally:
+                post_conn.close()
+            allowed = {row[0] for row in allowed_rows}
+            ordered = [mid for mid in candidate_ids if mid in allowed]
+            return ordered[:top_k]
         except sqlite3.OperationalError as exc:
             # Table may not exist yet (fresh install) — degrade gracefully.
             logger.debug(
                 "[keyword_retriever] FTS5 query failed (table may not exist): %s", exc
             )
             return []
+        except sqlite3.DatabaseError:
+            # Corruption-class errors (malformed, not-a-database, etc.)
+            # propagate to the guard_db_errors wrapper in retrieve() so
+            # the health flag is updated. Only logged at ERROR by the
+            # guard; no duplicate log here.
+            raise
         except Exception as exc:
             logger.warning(
                 "[keyword_retriever] Unexpected error during keyword search: %s", exc
             )
             return []
-        finally:
-            if conn:
-                conn.close()
 
     def retrieve_with_scores(
         self, query: str, top_k: int = 20, namespaces: Optional[Set[str]] = None

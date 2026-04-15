@@ -43,6 +43,110 @@ NIMA Core has evolved from a split database architecture to a unified SQLite dat
 - `bayes_scores` — Confidence tracking
 - ...and more
 
+### Phase 3: Health, Repair & Enrichment (3.3.0+)
+
+**File:** `~/.nima/memory/nima.db` (same location)
+
+**Managed by:**
+- `nima_core/storage/db_health.py` — safety pragmas, integrity gate, `guard_db_errors`, `with_writer_lock`, `detect_concurrent_writers`
+- `nima_core/storage/db_health_monitor.py` — background `quick_check` daemon
+- `nima_core/cognition/embedding_cache.py` — in-memory L2-normalized matrix + generic-prompt set
+- `scripts/ops/` — backup, repair, bench, enrich_and_clean, disaster-recovery row copy
+
+**What changed:**
+
+1. **Safety pragmas on every connection** — WAL, synchronous=NORMAL,
+   busy_timeout=5 s, mmap=256 MB, cache=64 MB, wal_autocheckpoint=1000,
+   journal_size_limit=6 MB. Set by `apply_safety_pragmas(conn)` inside
+   `get_unified_conn` on every open.
+2. **Integrity gate on first open** — runs `PRAGMA quick_check` once per
+   DB path per process and populates the runtime health flag
+   (`DBHealthStatus` ∈ {UNKNOWN, OK, CORRUPT}). A background monitor
+   re-checks every 5 minutes (tunable via `NIMA_DB_HEALTH_INTERVAL_SEC`).
+3. **`guard_db_errors` at every query site** — translates
+   `DatabaseError: database disk image is malformed` into a logged
+   ERROR + health-flag flip + empty result, instead of a pipeline crash.
+4. **Signal degradation** — when health is CORRUPT, `RRFRetriever`
+   auto-drops the FTS5 keyword signal via `_filter_enabled_signals`.
+5. **Writer serialization** — `with_writer_lock()` is a process-wide
+   mutex wrapped around the `_store_turn` write path.
+   `detect_concurrent_writers` probes for cross-process writers at API
+   startup (the most common corruption source).
+6. **Clean-shutdown WAL checkpoint** — the FastAPI lifespan shutdown
+   hook runs `PRAGMA wal_checkpoint(TRUNCATE)`. **Never use `kill -9`
+   on the NIMA API**; SIGTERM only.
+7. **Composite indexes added** — `idx_mn_region_ns` and
+   `idx_mn_cortex_ns` on `memory_nodes(region, namespace)` and
+   `memory_nodes(cortex, namespace)`, partial where the column is not
+   NULL. Without these the thalamic spatial prefilter did a 30 k-row
+   table scan per relationship query.
+8. **Embedding cache** — hot read path for vector retrieval now goes
+   through an in-memory L2-normalized NumPy matrix. vec0 is still the
+   on-disk format; the cache is a read-through optimization.
+9. **Entity type canonicalization** — `entities.type` is constrained
+   to an uppercase canonical set (PERSON, CONCEPT, TECHNOLOGY, TOOL,
+   PRODUCT, PROJECT, ORG, EVENT, LOCATION, DATE, URL, EMAIL,
+   IP_ADDRESS, AGENT). Older installs that wrote mixed case
+   (`PERSON` + `Person`) get normalized by
+   `enrich_and_clean.py --phases 3,4`.
+10. **Orphan edges cleaned** — legacy installs accumulated dangling
+    `memory_edges` / `hebbian_edges` rows pointing at memories that
+    had been suppressed or ghosted. `enrich_and_clean.py --phases 1,2`
+    removes them.
+11. **Enrichment backfill** — `memory_nodes.core_fact`, `topic`,
+    `memory_type`, `cortex`, `entities`, `relationships`,
+    `affect_signal`, `importance_hint` are all guaranteed populated
+    after `enrich_and_clean.py --execute` runs (syncs from
+    `memory_kernels`, derives from existing metadata, and runs
+    deterministic affect detection).
+
+**Migration from 3.2.x → 3.3.0+:**
+
+```bash
+# 1. Back up first (read-only on the source, fsync + sha256 verify)
+python3 scripts/ops/backup_nima_db.py
+
+# 2. Stop the API (SIGTERM, NOT kill -9)
+#    e.g.  launchctl stop nima-api   or   pkill -TERM -f nima_core.api.server
+
+# 3. Integrity check
+sqlite3 ~/.nima/memory/nima.db "PRAGMA integrity_check" | head -5
+
+# 4a. If integrity is ok, just enrich + clean:
+python3 scripts/ops/enrich_and_clean.py --dry-run   # preview
+python3 scripts/ops/enrich_and_clean.py --execute
+
+# 4b. If integrity is NOT ok, repair first:
+python3 scripts/ops/repair_nima_db.py --dry-run
+python3 scripts/ops/repair_nima_db.py --execute
+#  If the above fails with 'database disk image is malformed',
+#  fall back to the row-level disaster recovery:
+python3 scripts/ops/_repair_row_copy.py
+#  Then swap atomically:
+STAMP=$(date +%Y%m%d%H%M%S)
+mv ~/.nima/memory/nima.db ~/.nima/memory/nima.db.bad.$STAMP
+mv ~/.nima/memory/nima.db.repaired ~/.nima/memory/nima.db
+#  Finally run the enrichment step:
+python3 scripts/ops/enrich_and_clean.py --execute
+
+# 5. Verify
+bash scripts/doctor.sh                # "Database Health" section
+python3 scripts/ops/bench_retrieve.py  # expect p50 ~2-10 ms
+
+# 6. Restart the API
+```
+
+**Expected end state:**
+- `bash scripts/doctor.sh` shows `integrity: ok`, WAL mode, no orphan
+  edges, and 99%+ coverage on `core_fact` / `entities` /
+  `memory_type` / `cortex` / `affect_signal`.
+- `bench_retrieve.py` shows p50 under 10 ms on a 30 k-row DB.
+- `/federation/metrics` → `nima_db_integrity_status = 1`.
+
+**Operations runbook:** [`operations/db-health-runbook.md`](operations/db-health-runbook.md)
+
+**Writers audit:** [`operations/db-writers-audit.md`](operations/db-writers-audit.md)
+
 ---
 
 ## Code Status

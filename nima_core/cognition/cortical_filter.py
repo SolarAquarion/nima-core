@@ -474,17 +474,37 @@ class CorticalFilterEngine:
         """
         Detect all brain regions from a single query in one pass.
 
+        Results are memoized in a per-instance LRU so repeated
+        queries skip the three sub-detections (which each walk
+        regex/trie structures).
+
         Args:
             query: Natural language query string.
 
         Returns:
             Dictionary with keys: "lobe", "region", "cortex"
         """
-        return {
+        cache = getattr(self, "_detect_cache", None)
+        order = getattr(self, "_detect_cache_order", None)
+        if cache is None:
+            cache = {}
+            order = []
+            self._detect_cache = cache
+            self._detect_cache_order = order
+        hit = cache.get(query)
+        if hit is not None:
+            return hit
+        result = {
             "lobe": self.detect_frontal_lobe(query),
             "region": self.detect_temporal_region(query),
             "cortex": self.detect_parietal_cortex(query),
         }
+        cache[query] = result
+        order.append(query)
+        if len(order) > 128:
+            evict = order.pop(0)
+            cache.pop(evict, None)
+        return result
 
 
 class HippocampalQueryBuilder:

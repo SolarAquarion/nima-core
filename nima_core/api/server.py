@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import sqlite3
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -54,6 +55,27 @@ from nima_core.config import (  # noqa: E402
     NIMA_HOME,
     NIMA_LOG_LEVEL,
 )
+
+# ── RRFRetriever instance cache (avoids per-request reinitalization) ──────
+_retriever: "RRFRetriever | None" = None
+_retriever_lock = asyncio.Lock()
+
+
+async def _get_retriever() -> "RRFRetriever":
+    """Lazily initialize and cache the shared RRFRetriever instance."""
+    global _retriever
+    if _retriever is not None:
+        return _retriever
+    async with _retriever_lock:
+        # Double-check after acquiring lock
+        if _retriever is not None:
+            return _retriever
+        logger.info("Warming up RRFRetriever (first /retrieve call)...")
+        from nima_core.cognition.rrf_retriever import RRFRetriever
+        _retriever = RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
+        logger.info("RRFRetriever ready")
+        return _retriever
+
 
 # ── Background task registry (prevents GC of fire-and-forget Task objects) ─────
 _background_tasks: set = set()
@@ -96,6 +118,35 @@ from contextlib import asynccontextmanager
 @asynccontextmanager
 async def _nima_lifespan(app: FastAPI):
     # ── Startup ───────────────────────────────────────────────────────────────
+
+    # DB health monitor: runs PRAGMA quick_check on the unified DB every
+    # 5 minutes on a daemon thread so corruption at runtime is visible
+    # even if no request touches the health flag. Starts before any
+    # other subsystem so a corrupt DB is flagged before the retriever
+    # warmup tries to use it.
+    from nima_core.config import NIMA_DB_PATH
+    from nima_core.storage.db_health import detect_concurrent_writers
+    from nima_core.storage.db_health_monitor import DBHealthMonitor
+
+    # Double-writer detector (Task C3). A competing write lock from
+    # another process (CLI backfill, stray dev server, etc.) is the
+    # most common cause of corruption — surface it loudly at startup
+    # so the operator can investigate before damage accumulates.
+    if detect_concurrent_writers(NIMA_DB_PATH):
+        logger.error(
+            "STARTUP: another process holds a write lock on %s — "
+            "this is the most common cause of DB corruption. Check for "
+            "stray API / CLI / worker processes: lsof %s",
+            NIMA_DB_PATH, NIMA_DB_PATH,
+        )
+
+    _db_health_monitor = DBHealthMonitor(
+        db_path=NIMA_DB_PATH,
+        interval_seconds=float(os.environ.get("NIMA_DB_HEALTH_INTERVAL_SEC", "300")),
+    )
+    _db_health_monitor.start()
+    logger.info("NIMA startup: db health monitor started")
+
     require_ollama = os.environ.get("NIMA_REQUIRE_OLLAMA", "1") not in ("0", "false", "False", "")
     if require_ollama:
         try:
@@ -110,6 +161,22 @@ async def _nima_lifespan(app: FastAPI):
                 f"To bypass (not recommended), set NIMA_REQUIRE_OLLAMA=0."
             )
         logger.info("NIMA startup: ollama + %s available", EMBEDDING_MODEL)
+        # Warm up the cached RRFRetriever eagerly (not lazy) so first /retrieve
+        # doesn't pay the initialization tax on a user-facing request.
+        logger.info("NIMA startup: warming up RRFRetriever...")
+        try:
+            _r = await _get_retriever()
+            # Load embedding cache, pre-start fast-pool workers, and
+            # pre-embed a primer so the Ollama HTTP connection is warm
+            # before the first real query lands.
+            try:
+                _r.prewarm()
+                logger.info("NIMA startup: RRFRetriever prewarmed")
+            except Exception as exc:
+                logger.warning("NIMA startup: prewarm failed: %s", exc)
+            logger.info("NIMA startup: RRFRetriever ready")
+        except Exception as exc:
+            logger.warning("NIMA startup: RRFRetriever warmup failed (will init lazily): %s", exc)
     else:
         logger.warning(
             "NIMA startup: NIMA_REQUIRE_OLLAMA=0 set — skipping ollama availability check. "
@@ -149,6 +216,27 @@ async def _nima_lifespan(app: FastAPI):
         yield
     finally:
         # ── Shutdown ──────────────────────────────────────────────────────────
+        try:
+            _db_health_monitor.stop()
+            logger.info("NIMA shutdown: db health monitor stopped")
+        except Exception as exc:
+            logger.warning("NIMA shutdown: db health monitor stop failed: %s", exc)
+
+        # Clean-shutdown WAL checkpoint (Task C4). On SIGTERM / SIGINT
+        # we force a TRUNCATE checkpoint so the WAL file is flushed
+        # into the main DB and the next open starts from a clean
+        # state. kill -9 bypasses this and can leave WAL inconsistent.
+        try:
+            from nima_core.storage.unified_db import get_unified_conn
+            _c = get_unified_conn()
+            try:
+                _c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                _c.close()
+            logger.info("NIMA shutdown: WAL checkpoint truncated")
+        except Exception as exc:
+            logger.error("NIMA shutdown: WAL checkpoint failed: %s", exc)
+
         if worker_task:
             worker_task.cancel()
             try:
@@ -365,10 +453,8 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
     t0 = time.monotonic()
 
     try:
-        from nima_core.cognition.rrf_retriever import RRFRetriever
+        retriever = await _get_retriever()
         from nima_core.mcp_server.namespace_resolver import resolve_read_namespaces
-
-        retriever = RRFRetriever(graph_db=NIMA_DB_PATH, fts_db=NIMA_DB_PATH)
         # Over-retrieve 3x for reranker candidate pool
         retrieve_k = max(req.topK * 3, 30) if not req.skipRerank else req.topK
 
@@ -418,13 +504,29 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
                 spatial_conn.close()
 
         signal_counts: Dict[str, int] = {}
-        raw_tuples = retriever.retrieve(
-            req.query,
-            namespaces=namespaces,
-            top_k=retrieve_k,
-            spatial_ids=spatial_ids,
-            signal_counts=signal_counts,
-        )
+        # Run the synchronous RRF retrieve in a thread pool with an overall
+        # 3-second timeout so a single slow signal (e.g. FTS5 BM25 on a large
+        # corpus) never blocks the FastAPI event loop indefinitely.
+        # Returning 503 triggers the nima-api.js circuit breaker so the
+        # client fails fast instead of hammering a degraded server.
+        loop = asyncio.get_running_loop()
+        try:
+            raw_tuples = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,  # default executor
+                    lambda: retriever.retrieve(
+                        req.query,
+                        namespaces=namespaces,
+                        top_k=retrieve_k,
+                        spatial_ids=spatial_ids,
+                        signal_counts=signal_counts,
+                    ),
+                ),
+                timeout=3.0,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("[retrieve] retriever.retrieve timed out after 3 s")
+            return JSONResponse(status_code=503, content={"error": "NIMA retrieve timed out after 3 s", "ok": False})
 
         # Resolve (memory_id, score) tuples → full memory dicts.
         # No post-filter here — the namespace constraint was applied
@@ -900,71 +1002,77 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     dedup_hash_current = _compute_dedup_hash(namespace, current_hour, input_text)
     dedup_hash_previous = _compute_dedup_hash(namespace, previous_hour, input_text)
 
+    # Task C2: serialize this hot-path writer through the process-wide
+    # writer lock so concurrent /memorize requests cannot race for
+    # SQLite's file lock under heavy load. Combined with A1 safety
+    # pragmas this is the primary corruption-prevention boundary.
+    from nima_core.storage.db_health import with_writer_lock
     try:
         conn = _create_nima_conn(timeout=5.0)
         try:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("BEGIN TRANSACTION")
+            with with_writer_lock(db_path=NIMA_DB_PATH):
+                conn.execute("BEGIN TRANSACTION")
 
-            existing = conn.execute(
-                "SELECT id FROM memory_nodes "
-                "WHERE namespace = ? "
-                "  AND layer = 'input' "
-                "  AND is_ghost = 0 "
-                "  AND dedup_hash IN (?, ?) "
-                "ORDER BY id DESC LIMIT 1",
-                (namespace, dedup_hash_current, dedup_hash_previous),
-            ).fetchone()
-            if existing:
-                logger.info(
-                    "_store_turn: dedup hit namespace=%r existing_id=%d (rolling 2h window)",
-                    namespace, existing[0],
+                existing = conn.execute(
+                    "SELECT id FROM memory_nodes "
+                    "WHERE namespace = ? "
+                    "  AND layer = 'input' "
+                    "  AND is_ghost = 0 "
+                    "  AND dedup_hash IN (?, ?) "
+                    "ORDER BY id DESC LIMIT 1",
+                    (namespace, dedup_hash_current, dedup_hash_previous),
+                ).fetchone()
+                if existing:
+                    logger.info(
+                        "_store_turn: dedup hit namespace=%r existing_id=%d (rolling 2h window)",
+                        namespace, existing[0],
+                    )
+                    conn.commit()
+                    return int(existing[0])
+
+                cur = conn.execute(
+                    """INSERT INTO memory_nodes
+                       (timestamp, layer, text, summary, who, affect_json, session_key,
+                        conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace,
+                        dedup_hash)
+                       VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
+                    (timestamp, input_text, summary_input, input_who,
+                     session_key, conversation_id, turn_id, workspace_path, lobe, input_memory_type, input_cortex,
+                     namespace, dedup_hash_current),
                 )
+                input_id = cur.lastrowid
+
+                cur = conn.execute(
+                    """INSERT INTO memory_nodes
+                       (timestamp, layer, text, summary, who, affect_json, session_key,
+                        conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace)
+                       VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?)""",
+                    (timestamp, output_text, summary_output,
+                     session_key, conversation_id, turn_id, workspace_path, lobe, output_memory_type, output_cortex,
+                     namespace),
+                )
+                output_id = cur.lastrowid
+
+                conn.execute(
+                    "INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'responded_to', 1.0)",
+                    (output_id, input_id),
+                )
+
+                conn.execute(
+                    """INSERT INTO memory_turns
+                       (turn_id, input_node_id, output_node_id, timestamp, affect_json)
+                       VALUES (?, ?, ?, ?, '{}')""",
+                    (turn_id, input_id, output_id, timestamp),
+                )
+
+                # Store tool calls if present
+                if req.toolCalls:
+                    _maybe_store_tool_calls(conn, input_id, req.toolCalls)
+
                 conn.commit()
-                return int(existing[0])
-
-            cur = conn.execute(
-                """INSERT INTO memory_nodes
-                   (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace,
-                    dedup_hash)
-                   VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
-                (timestamp, input_text, summary_input, input_who,
-                 session_key, conversation_id, turn_id, workspace_path, lobe, input_memory_type, input_cortex,
-                 namespace, dedup_hash_current),
-            )
-            input_id = cur.lastrowid
-
-            cur = conn.execute(
-                """INSERT INTO memory_nodes
-                   (timestamp, layer, text, summary, who, affect_json, session_key,
-                    conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace)
-                   VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?)""",
-                (timestamp, output_text, summary_output,
-                 session_key, conversation_id, turn_id, workspace_path, lobe, output_memory_type, output_cortex,
-                 namespace),
-            )
-            output_id = cur.lastrowid
-
-            conn.execute(
-                "INSERT INTO memory_edges (source_id, target_id, relation, weight) VALUES (?, ?, 'responded_to', 1.0)",
-                (output_id, input_id),
-            )
-
-            conn.execute(
-                """INSERT INTO memory_turns
-                   (turn_id, input_node_id, output_node_id, timestamp, affect_json)
-                   VALUES (?, ?, ?, ?, '{}')""",
-                (turn_id, input_id, output_id, timestamp),
-            )
-
-            # Store tool calls if present
-            if req.toolCalls:
-                _maybe_store_tool_calls(conn, input_id, req.toolCalls)
-
-            conn.commit()
-            logger.debug("_store_turn: committed turn_id=%s input_id=%d output_id=%d",
-                         turn_id, input_id, output_id)
+                logger.debug("_store_turn: committed turn_id=%s input_id=%d output_id=%d",
+                             turn_id, input_id, output_id)
 
             # Phase 4: async MemCell extraction — fire-and-forget.
             # Enrichment tasks stay async because they call LLMs and can
@@ -993,6 +1101,15 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
             (int(input_id), input_text) if input_text and input_text.strip() else None,
             (int(output_id), output_text) if output_text and output_text.strip() else None,
         ])
+
+        # Newly stored memory invalidates the thalamic-route LRU so the
+        # next retrieve() can see it. Cheap (timestamp flip); the read
+        # path compares each cached entry's age against this stamp.
+        try:
+            if _retriever is not None:
+                _retriever.invalidate_thalamic_cache()
+        except Exception:
+            pass
 
         return int(input_id) if input_id is not None else None
     except sqlite3.OperationalError as exc:

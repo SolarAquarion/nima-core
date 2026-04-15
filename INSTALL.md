@@ -30,7 +30,8 @@ Done. Your bot now has persistent memory.
 ```text
 ~/.nima/
 ├── memory/
-│   └── graph.sqlite      # SQLite database (10+ tables)
+│   └── nima.db           # Unified SQLite database (25+ tables)
+├── backups/              # Timestamped snapshots from backup_nima_db.py
 ├── affect/
 │   └── affect_state.json # Emotional state
 └── logs/                 # Debug logs (optional)
@@ -38,6 +39,10 @@ Done. Your bot now has persistent memory.
 ~/.openclaw/extensions/
 └── nima-openclaw-plugin/ # Unified plugin: capture + recall + affect
 ```
+
+> **Note:** the database file is `nima.db`, not `graph.sqlite`. Older installs
+> had a split `graph.sqlite` + vector store — see
+> [docs/MIGRATION_PATH.md](docs/MIGRATION_PATH.md) for the migration.
 
 ---
 
@@ -74,7 +79,7 @@ Done. Your bot now has persistent memory.
   └─────────────────────┘                  Store in SQLite
        │
        ▼
-  DATABASE (~/.nima/memory/graph.sqlite)
+  DATABASE (~/.nima/memory/nima.db)
 ```
 
 ### Plugin Event Order
@@ -95,26 +100,78 @@ All three systems run through the unified `nima-openclaw-plugin`.
 
 **Why SQLite?**
 - Zero configuration
-- Single file (`~/.nima/memory/graph.sqlite`)
-- Fast enough for most use cases
+- Single file (`~/.nima/memory/nima.db`)
+- Fast enough for most use cases — retrieve() p50 ~2 ms on 30 k rows
 - No external dependencies
 
-**Tables Created:**
+**Tables Created (25+):**
 
 | Table | Purpose |
 |-------|---------|
-| `memory_nodes` | Core memory entries (text, summary, embeddings, metadata) |
-| `memory_edges` | Relationships between memories |
-| `memory_turns` | Conversation turn structure |
-| `memory_fts` | Full-text search (FTS5 virtual table) |
-| `nima_insights` | Dream consolidation insights |
-| `nima_patterns` | Detected patterns |
-| `nima_dream_runs` | Dream cycle history |
-| `nima_suppressed_memories` | Pruned memories |
-| `nima_pruner_runs` | Pruner history |
-| `nima_lucid_moments` | Spontaneous memory surfacing |
+| `memory_nodes` | Core memory storage — text, summary, embedding BLOB, lobe/region/cortex spatial labels, namespace, core_fact, topic, affect_signal JSON, entities JSON cache, relationships JSON cache, memory_type, importance_hint |
+| `memory_edges` | Memory-to-memory semantic relationships |
+| `memory_turns` | Conversation-turn structure |
+| `memory_fts` | Full-text search (FTS5 virtual) |
+| `memories_vec` | Vector embeddings (sqlite-vec virtual, float[768]) |
+| `hebbian_edges` | Co-activation weights for graph retrieval |
+| `entities` | NER-extracted entities (name, type uppercase canonical: PERSON/CONCEPT/TECHNOLOGY/TOOL/PRODUCT/PROJECT/ORG/EVENT/LOCATION/DATE/URL/EMAIL/IP_ADDRESS/AGENT) |
+| `memory_entities` | Memory↔entity junction |
+| `knowledge_relations` | Entity↔entity relationships (source, relation, target) |
+| `memory_kernels` | Structured enrichment output (core_fact, topic, memory_type, entities_json, relations_json, affect_signal, importance_hint) |
+| `memory_affective_tags` | Panksepp 7-affect tags per memory |
+| `entity_affective_profiles` | Rolling affect profile per entity |
+| `response_patterns` | Learned affective response shapes for retrieval |
+| `admission_keys` | Federation admission tokens |
+| `nima_insights`, `nima_patterns`, `nima_dream_runs`, `nima_suppressed_memories`, `nima_pruner_runs`, `nima_lucid_moments`, `dream_vectors`, `somni_consolidation_runs`, `dream_memories` | Dream / SOMNI consolidation |
 
-**Location:** `~/.nima/memory/graph.sqlite`
+**Location:** `~/.nima/memory/nima.db`
+
+**Unix epoch** integer timestamps throughout (`timestamp`, `created_at`, `last_accessed`, `last_consolidated`, `extracted_at`).
+
+---
+
+## Database Health & Protections
+
+Every connection opened by NIMA applies a safety pragma set and passes
+through an integrity gate. These are automatic — you don't configure them.
+
+### Automatic protections
+
+| Feature | What it does |
+|---|---|
+| **Safety pragmas** (`nima_core.storage.db_health.apply_safety_pragmas`) | `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`, `foreign_keys=ON`, `temp_store=MEMORY`, `mmap_size=256MB`, `cache_size=64MB`, `wal_autocheckpoint=1000`, `journal_size_limit=6MB`. Applied before any query. |
+| **Integrity gate** | `PRAGMA quick_check` runs on first open per DB path. Failure flips the runtime `DBHealthStatus` to `CORRUPT` and is logged at ERROR. |
+| **`guard_db_errors` decorator** | Every hot query site (vector, keyword, response_patterns, emotional, graph, hebbian, cross-persona lookup) traps `DatabaseError` with a corruption pattern, flips health, and returns a safe empty result instead of crashing the pipeline. |
+| **Signal degradation** | When health is `CORRUPT`, the retrieval pipeline auto-drops the FTS5 keyword signal. |
+| **`DBHealthMonitor`** | Background daemon thread runs `quick_check` every 5 min (tunable via `NIMA_DB_HEALTH_INTERVAL_SEC`). |
+| **`with_writer_lock()`** | Process-wide mutex serializes all writers through a single choke point; logs WARNING if a write holds the lock > 1 s. |
+| **`detect_concurrent_writers`** | API startup probe tries `BEGIN IMMEDIATE` with a 500 ms timeout; logs at ERROR if another process is writing (the most common corruption source). |
+| **Clean-shutdown WAL checkpoint** | API shutdown hook runs `PRAGMA wal_checkpoint(TRUNCATE)` so SIGTERM leaves the WAL flushed. `kill -9` bypasses this — **never use `kill -9` on the NIMA API.** |
+
+### Metrics (exposed via `/federation/metrics`)
+
+| Gauge / histogram | Meaning |
+|---|---|
+| `nima_db_integrity_status` | `1` = ok, `0` = unknown, `-1` = corrupt |
+| `nima_db_integrity_label` | human-readable status |
+| `nima_retrieve_latency_ms` | samples / p50 / p95 / p99 / max |
+| `nima_signal_latency_ms` | per-signal (vector, keyword, …) breakdown |
+| `nima_signal_orphaned_total` | per-signal orphan counter |
+
+### Operations tooling
+
+| Script | Purpose |
+|---|---|
+| `scripts/doctor.sh` | Full install + DB health check (integrity, pragmas, orphans, enrichment coverage). **Run this first when anything feels wrong.** |
+| `scripts/ops/backup_nima_db.py` | Timestamped snapshot to `~/.nima/backups/nima.db.backup.<ts>` with fsync + sha256. Takes a read lock on the source via `BEGIN IMMEDIATE` first so in-flight writers drain cleanly. |
+| `scripts/ops/repair_nima_db.py` | `VACUUM INTO` + FTS5 rebuild to a sidecar `.repaired` file. Dry-run default; `--execute` required for writes. Leaves live DB untouched. |
+| `scripts/ops/_repair_row_copy.py` | Disaster-recovery fallback: row-level copy through the project's own schema using `get_unified_conn`, per-row try/except. Use when `repair_nima_db.py --execute` fails with `database disk image is malformed`. |
+| `scripts/ops/enrich_and_clean.py` | 12-phase cleanup + enrichment: orphan edge removal, entity type canonicalization, case-duplicate merging, JSON cache rebuild, affect_signal / importance_hint / memory_type / cortex / relationships backfill, kernel → memory_nodes sync. Dry-run default; `--execute` required. |
+| `scripts/ops/bench_retrieve.py` | 30-query warm-up + measured bench of `RRFRetriever.retrieve()`. Reports n / p50 / p95 / p99 / max / min. |
+
+### Operations runbook
+
+Full recovery procedure: [`docs/operations/db-health-runbook.md`](docs/operations/db-health-runbook.md).
 
 ---
 
@@ -254,7 +311,7 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 3. Check logs: `tail -f ~/.nima/logs/nima-*.log`
 4. Is the database writable?
    ```bash
-   python3 -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.nima/memory/graph.sqlite')); c.execute('SELECT 1'); print('OK')"
+   python3 -c "import sqlite3, os; c=sqlite3.connect(os.path.expanduser('~/.nima/memory/nima.db')); c.execute('SELECT 1'); print('OK')"
    ```
 
 ### "Recall not injecting context"
@@ -265,7 +322,7 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 1. Is `nima-openclaw-plugin` enabled?
 2. Are there memories in the database?
    ```bash
-   sqlite3 ~/.nima/memory/graph.sqlite "SELECT COUNT(*) FROM memory_nodes"
+   sqlite3 ~/.nima/memory/nima.db "SELECT COUNT(*) FROM memory_nodes"
    ```
 3. Is the plugin firing? Check for `[NIMA RECALL]` in logs
 
@@ -273,17 +330,80 @@ export NIMA_OLLAMA_MODEL=nomic-embed-text
 
 **Symptoms:** `database is locked` errors
 
-**Cause:** Multiple processes accessing SQLite without WAL mode
+**Cause:** Multiple processes writing concurrently. NIMA opens every
+connection in WAL mode automatically, so this is almost always a
+rogue second writer (stray CLI script, old API process, a
+`backfill_*.py` run against the live DB).
 
 **Fix:**
 ```bash
-# Check WAL mode is enabled
-sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode"
-# Should return: wal
+# Who is holding the DB open?
+lsof ~/.nima/memory/nima.db
 
-# If not, enable it
-sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode=WAL"
+# Verify pragmas
+bash scripts/doctor.sh   # "Database Health" section
+
+# If the API startup logs "STARTUP: another process holds a write
+# lock on ~/.nima/memory/nima.db", kill the stray process.
 ```
+
+### "database disk image is malformed"
+
+**Symptoms:** `DatabaseError: database disk image is malformed` in
+logs, `/federation/metrics` shows `nima_db_integrity_status = -1`.
+
+**Cause:** corruption — almost always traced back to concurrent
+writers, a process killed with `kill -9` mid-transaction, or the DB
+living on a network/sync filesystem (iCloud, Dropbox, NFS).
+
+**Fix (safe, multi-step):**
+```bash
+# 1. Back up the current (possibly corrupt) DB
+python3 scripts/ops/backup_nima_db.py
+
+# 2. Dry-run the repair
+python3 scripts/ops/repair_nima_db.py --dry-run
+
+# 3. Stop the API (SIGTERM, not kill -9)
+#    launchctl stop nima-api / systemctl stop / pkill -TERM -f nima_core.api.server
+
+# 4. Execute the repair to a sidecar file (live DB untouched)
+python3 scripts/ops/repair_nima_db.py --execute
+
+# 5. If step 4 reports 'database disk image is malformed', fall back
+#    to the disaster-recovery row copy (preserves everything the
+#    engine can still read):
+python3 scripts/ops/_repair_row_copy.py
+
+# 6. Atomic swap (only after verifying the sidecar is ok)
+STAMP=$(date +%Y%m%d%H%M%S)
+mv ~/.nima/memory/nima.db ~/.nima/memory/nima.db.bad.$STAMP
+mv ~/.nima/memory/nima.db.repaired ~/.nima/memory/nima.db
+
+# 7. Restart the API and verify
+bash scripts/doctor.sh
+python3 scripts/ops/bench_retrieve.py
+```
+
+Full runbook: [`docs/operations/db-health-runbook.md`](docs/operations/db-health-runbook.md).
+
+### "Retrieval is slow"
+
+**Symptoms:** `/retrieve` takes hundreds of milliseconds per call.
+
+**Cause:** almost always DB corruption, a missing composite index
+(`idx_mn_region_ns`, `idx_mn_cortex_ns`), a stuck enrichment worker,
+or a stray process holding the DB lock.
+
+**Fix:**
+```bash
+bash scripts/doctor.sh
+python3 scripts/ops/bench_retrieve.py
+```
+
+If `doctor.sh` flags the integrity gate or orphan edges, run the
+repair + enrich_and_clean pipeline above. Expected p50 on a healthy
+30 k-row DB: ~2–5 ms.
 
 ### "Plugin not loading"
 
@@ -316,35 +436,57 @@ sqlite3 ~/.nima/memory/graph.sqlite "PRAGMA journal_mode=WAL"
 | `NIMA_SOMNI_ENABLED` | `1` | Enable SOMNI dream consolidation |
 | `NIMA_SOMNI_HEBBIAN_DECAY` | `0.95` | Hebbian edge decay rate per cycle |
 | `NIMA_SOMNI_VECTOR_DIM` | `512` | Dream vector dimensionality |
+| `NIMA_REQUIRE_OLLAMA` | `1` | Set to `0` in CI / offline tests to skip the Ollama availability check at API startup |
+| `NIMA_ENRICHMENT_WORKER_ENABLED` | `1` | Set to `0` to skip the background enrichment worker (useful for bench / read-only debug instances) |
+| `NIMA_DB_HEALTH_INTERVAL_SEC` | `300` | How often the background `DBHealthMonitor` runs `PRAGMA quick_check` (seconds) |
+| `NIMA_EMBEDDING_CACHE` | `1` | Set to `0` to disable the in-memory embedding cache (fall back to vec0) |
+| `NIMA_BACKUP_DIR` | `~/.nima/backups` | Destination dir for `scripts/ops/backup_nima_db.py` snapshots |
 
 ---
 
 ## Advanced: Full Schema Reference
 
+The canonical schema lives in `nima_core/storage/unified_db.py::_create_schema`
+— when in doubt, read that. The columns below are the ones the
+retrieval pipeline consults directly.
+
 ### SQLite Tables
 
-#### `memory_nodes`
-Core memory storage.
+#### `memory_nodes` — core memory storage
 
 | Column | Type | Description |
 |--------|------|-------------|
 | `id` | INTEGER PK | Auto-increment ID |
-| `timestamp` | INTEGER | Unix timestamp |
-| `layer` | TEXT | Layer: `input`, `contemplation`, `output` |
+| `timestamp` | INTEGER | Unix epoch ms |
+| `layer` | TEXT | `input`, `contemplation`, `output` |
 | `text` | TEXT | Original text |
 | `summary` | TEXT | Summarized version |
 | `who` | TEXT | Speaker identifier |
-| `affect_json` | TEXT | JSON of emotional state |
+| `affect_json` | TEXT | Legacy JSON of emotional state |
 | `session_key` | TEXT | Session identifier |
 | `conversation_id` | TEXT | Conversation identifier |
 | `turn_id` | TEXT | Turn identifier |
-| `embedding` | BLOB | Vector embedding |
-| `fe_score` | REAL | Free Energy score (0.0-1.0) |
+| `embedding` | BLOB | vec0-compatible float32 × 768 |
+| `fe_score` | REAL | Free Energy score |
 | `strength` | REAL | Memory strength |
 | `decay_rate` | REAL | Decay rate |
 | `last_accessed` | INTEGER | Last access timestamp |
 | `is_ghost` | INTEGER | Ghosted (duplicate) flag |
 | `dismissal_count` | INTEGER | Times dismissed |
+| **`lobe`** | TEXT | Brain-spatial top-level domain (project/person/workspace) |
+| **`region`** | TEXT | Brain-spatial topic within lobe |
+| **`cortex`** | TEXT | Brain-spatial memory type class (facts / events / discoveries / preferences / advice) |
+| **`namespace`** | TEXT | Per-user isolation boundary (required for fail-closed retrieval) |
+| **`core_fact`** | TEXT | Distilled one-sentence fact (populated by enrichment worker or by `enrich_and_clean.py --phases 10`) |
+| **`topic`** | TEXT | Enrichment topic label |
+| **`affect_signal`** | TEXT | JSON `{dominant, intensity, all}` from Panksepp 7-affect detector |
+| **`importance_hint`** | REAL | 0..1 importance score |
+| **`memory_type`** | TEXT | Singular class (fact / event / discovery / preference / advice / episodic / conversation / contemplation / ...) |
+| **`entities`** | TEXT | JSON cache `[{name, type}, ...]` derived from `memory_entities` + `entities` |
+| **`relationships`** | TEXT | JSON cache `[{source, relation, target}, ...]` from `knowledge_relations` |
+| `extraction_status` | TEXT | `pending` / `done` — enrichment worker state |
+| `dedup_hash` | TEXT | `namespace:hour_bucket:text` 2-hour dedup window |
+| `origin_node`, `origin_local_id`, `federation_sync_status`, `federation_forget_pending`, `hub_memory_id` | Federation columns (PR4) |
 
 #### `memory_edges`
 Relationships between memories.

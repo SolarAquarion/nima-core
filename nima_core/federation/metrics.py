@@ -144,6 +144,56 @@ _NARRATIVE_RING_SIZE = 256
 _narrative_latencies_ms: Deque[float] = deque(maxlen=_NARRATIVE_RING_SIZE)
 
 
+# ── NIMA retrieval pipeline metrics (PR: db-health-repair) ────────────
+#
+# Separate ring buffers for the retrieve() pipeline so operators can
+# watch end-to-end latency AND per-signal breakdowns without pulling
+# in a histogram library. Per-signal ring buffers are keyed by signal
+# name and lazily created on first sample so we never allocate for
+# signals that are disabled.
+
+_NIMA_RETRIEVE_RING_SIZE = 512
+_nima_retrieve_latencies_ms: Deque[float] = deque(maxlen=_NIMA_RETRIEVE_RING_SIZE)
+
+_NIMA_SIGNAL_RING_SIZE = 256
+_nima_signal_latencies_ms: Dict[str, Deque[float]] = {}
+_nima_signal_orphans: Dict[str, int] = {}
+
+
+def record_nima_retrieve_latency(latency_ms: float) -> None:
+    """Append an end-to-end retrieve() latency sample (milliseconds)."""
+    with _LOCK:
+        _nima_retrieve_latencies_ms.append(float(latency_ms))
+
+
+def record_nima_signal_latency(signal: str, latency_ms: float) -> None:
+    """Append a per-signal latency sample (milliseconds).
+
+    ``signal`` is the bounded set the retriever pipeline uses:
+    vector, keyword, response_patterns, emotional, graph, hebbian.
+    Unknown signal names are still accepted so a new pipeline signal
+    does not silently drop.
+    """
+    with _LOCK:
+        ring = _nima_signal_latencies_ms.get(signal)
+        if ring is None:
+            ring = deque(maxlen=_NIMA_SIGNAL_RING_SIZE)
+            _nima_signal_latencies_ms[signal] = ring
+        ring.append(float(latency_ms))
+
+
+def record_nima_signal_orphaned(signal: str) -> None:
+    """Increment the orphan counter for *signal*.
+
+    A signal is orphaned when it exceeds the wall-clock budget in
+    ``RRFRetriever._run_parallel`` and the caller returns without
+    its result. The orphaned thread keeps running on the persistent
+    pool; the caller never blocks.
+    """
+    with _LOCK:
+        _nima_signal_orphans[signal] = _nima_signal_orphans.get(signal, 0) + 1
+
+
 def record_narrative_event(status: str) -> None:
     """Bump the federation_narrative_requests_total counter for a status.
 
@@ -214,12 +264,22 @@ def _percentile(values: list, p: float) -> float:
 
 def snapshot(conn: Any) -> Dict[str, Any]:
     """Build the JSON payload returned by /federation/metrics."""
+    # Import locally so metrics.py has no module-level cycle with
+    # db_health (which imports nothing from federation).
+    from nima_core.config import NIMA_DB_PATH
+    from nima_core.storage.db_health import DBHealthStatus, get_db_health
+
     with _LOCK:
         auth_failures = dict(_auth_failures)
         retrieve_samples = sorted(_retrieve_latencies_ms)
         dedup_counters = dict(_dedup_counters)
         narrative_counters = dict(_narrative_counters)
         narrative_samples = sorted(_narrative_latencies_ms)
+        nima_retrieve_samples = sorted(_nima_retrieve_latencies_ms)
+        nima_signal_samples = {
+            sig: sorted(ring) for sig, ring in _nima_signal_latencies_ms.items()
+        }
+        nima_signal_orphans = dict(_nima_signal_orphans)
 
     rows_by_leaf = hub_rows_by_origin(conn)
 
@@ -230,6 +290,31 @@ def snapshot(conn: Any) -> Dict[str, Any]:
         "p50_ms": _percentile(retrieve_samples, 50),
         "p95_ms": _percentile(retrieve_samples, 95),
         "max_ms": retrieve_samples[-1] if retrieve_samples else 0.0,
+    }
+
+    # NIMA DB health + retrieve pipeline metrics
+    nima_health = get_db_health(str(NIMA_DB_PATH))
+    nima_health_int = {
+        DBHealthStatus.OK: 1,
+        DBHealthStatus.UNKNOWN: 0,
+        DBHealthStatus.CORRUPT: -1,
+    }[nima_health]
+
+    nima_retrieve_summary = {
+        "samples": len(nima_retrieve_samples),
+        "p50_ms": _percentile(nima_retrieve_samples, 50),
+        "p95_ms": _percentile(nima_retrieve_samples, 95),
+        "p99_ms": _percentile(nima_retrieve_samples, 99),
+        "max_ms": nima_retrieve_samples[-1] if nima_retrieve_samples else 0.0,
+    }
+    nima_signal_summary = {
+        sig: {
+            "samples": len(samples),
+            "p50_ms": _percentile(samples, 50),
+            "p95_ms": _percentile(samples, 95),
+            "max_ms": samples[-1] if samples else 0.0,
+        }
+        for sig, samples in nima_signal_samples.items()
     }
 
     return {
@@ -248,6 +333,12 @@ def snapshot(conn: Any) -> Dict[str, Any]:
             "p95_ms": _percentile(narrative_samples, 95),
             "max_ms": narrative_samples[-1] if narrative_samples else 0.0,
         },
+        # NIMA DB + retrieve pipeline observability
+        "nima_db_integrity_status": nima_health_int,
+        "nima_db_integrity_label": nima_health.value,
+        "nima_retrieve_latency_ms": nima_retrieve_summary,
+        "nima_signal_latency_ms": nima_signal_summary,
+        "nima_signal_orphaned_total": nima_signal_orphans,
     }
 
 
@@ -271,3 +362,6 @@ def _reset_for_tests() -> None:
             "insufficient_data": 0,
         })
         _narrative_latencies_ms.clear()
+        _nima_retrieve_latencies_ms.clear()
+        _nima_signal_latencies_ms.clear()
+        _nima_signal_orphans.clear()

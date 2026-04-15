@@ -201,6 +201,129 @@ else
 fi
 echo ""
 
+# ── Database Health & Enrichment ────────────────────────────────────────────
+# Validates the protections installed by Tier A of the DB health plan
+# (safety pragmas + integrity gate) and reports enrichment coverage on the
+# columns that enrich_and_clean.py backfills. All checks are read-only.
+echo "🩺 Database Health"
+if [ -f "$NIMA_DB" ]; then
+    HEALTH_JSON=$(NIMA_DB="$NIMA_DB" python3 - <<'PY' 2>&1
+import json, os, sqlite3
+db = os.environ["NIMA_DB"]
+facts = {}
+try:
+    c = sqlite3.connect(db, timeout=5.0)
+    row = c.execute("PRAGMA quick_check").fetchone()
+    facts["integrity"] = row[0] if row else "empty"
+
+    facts["journal_mode"] = (c.execute("PRAGMA journal_mode").fetchone() or ["?"])[0]
+    facts["synchronous"]  = (c.execute("PRAGMA synchronous").fetchone()  or [None])[0]
+    facts["busy_timeout"] = (c.execute("PRAGMA busy_timeout").fetchone() or [None])[0]
+    facts["mmap_size"]    = (c.execute("PRAGMA mmap_size").fetchone()    or [None])[0]
+
+    try:
+        facts["orphan_memory_edges"] = c.execute(
+            "SELECT COUNT(*) FROM memory_edges me "
+            "LEFT JOIN memory_nodes ns ON ns.id = me.source_id "
+            "LEFT JOIN memory_nodes nt ON nt.id = me.target_id "
+            "WHERE ns.id IS NULL OR nt.id IS NULL"
+        ).fetchone()[0]
+    except Exception:
+        facts["orphan_memory_edges"] = -1
+    try:
+        facts["orphan_hebbian_edges"] = c.execute(
+            "SELECT COUNT(*) FROM hebbian_edges he "
+            "LEFT JOIN memory_nodes na ON na.id = he.node_a "
+            "LEFT JOIN memory_nodes nb ON nb.id = he.node_b "
+            "WHERE na.id IS NULL OR nb.id IS NULL"
+        ).fetchone()[0]
+    except Exception:
+        facts["orphan_hebbian_edges"] = -1
+
+    total = c.execute("SELECT COUNT(*) FROM memory_nodes").fetchone()[0]
+    facts["memory_nodes_total"] = total
+    if total > 0:
+        # Populated = any non-null, non-empty-string value. An empty
+        # JSON array/object (`[]` / `{}`) means the enrichment worker
+        # ran and produced a well-formed result with nothing to
+        # record (e.g. a short memory with no NER entities, or a
+        # neutral message with no detected affect) — that is not a
+        # gap, so we count it as populated.
+        for col in ("core_fact", "entities", "memory_type", "cortex", "affect_signal"):
+            try:
+                n = c.execute(
+                    f"SELECT COUNT(*) FROM memory_nodes WHERE {col} IS NOT NULL AND {col} != ''"
+                ).fetchone()[0]
+                facts[f"coverage_{col}"] = int(100 * n / total)
+            except Exception:
+                facts[f"coverage_{col}"] = -1
+    c.close()
+except Exception as exc:
+    facts["error"] = f"{type(exc).__name__}: {exc}"
+print(json.dumps(facts))
+PY
+)
+    FACT() { echo "$HEALTH_JSON" | python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('$1','?'))" 2>/dev/null; }
+
+    ERR=$(FACT error)
+    if [ -n "$ERR" ] && [ "$ERR" != "?" ]; then
+        echo "   ❌ probe failed: $ERR"
+        ERRORS=$((ERRORS + 1))
+    else
+        INTEGRITY=$(FACT integrity)
+        if [ "$INTEGRITY" = "ok" ]; then
+            echo "   ✅ integrity: ok"
+        else
+            echo "   ❌ integrity: $INTEGRITY"
+            echo "      FIX: back up then repair:"
+            echo "           python3 scripts/ops/backup_nima_db.py"
+            echo "           python3 scripts/ops/repair_nima_db.py --dry-run"
+            echo "           python3 scripts/ops/repair_nima_db.py --execute"
+            echo "           (stop the API first; see docs/operations/db-health-runbook.md)"
+            ERRORS=$((ERRORS + 1))
+        fi
+
+        JMODE=$(FACT journal_mode)
+        SYNC=$(FACT synchronous)
+        BUSY=$(FACT busy_timeout)
+        MMAP=$(FACT mmap_size)
+        echo "   ℹ️  pragmas: journal_mode=$JMODE synchronous=$SYNC busy_timeout=${BUSY}ms mmap_size=${MMAP}"
+        if [ "$(echo "$JMODE" | tr '[:upper:]' '[:lower:]')" != "wal" ]; then
+            echo "   ⚠️  journal_mode is not WAL — connections should apply apply_safety_pragmas()"
+            WARNINGS=$((WARNINGS + 1))
+        fi
+
+        ORPHAN_ME=$(FACT orphan_memory_edges)
+        ORPHAN_HE=$(FACT orphan_hebbian_edges)
+        if [ "$ORPHAN_ME" = "0" ] && [ "$ORPHAN_HE" = "0" ]; then
+            echo "   ✅ no orphan edges (memory_edges + hebbian_edges)"
+        else
+            echo "   ⚠️  orphan edges: memory_edges=$ORPHAN_ME hebbian_edges=$ORPHAN_HE"
+            echo "      FIX: python3 scripts/ops/enrich_and_clean.py --phases 1,2 --execute"
+            WARNINGS=$((WARNINGS + 1))
+        fi
+
+        TOTAL=$(FACT memory_nodes_total)
+        echo "   ℹ️  memory_nodes: $TOTAL rows"
+        for col in core_fact entities memory_type cortex affect_signal; do
+            PCT=$(FACT coverage_$col)
+            if [ "$PCT" = "?" ] || [ "$PCT" = "-1" ]; then
+                echo "   ⚠️  $col coverage: unknown"
+            elif [ "$PCT" -ge 95 ]; then
+                echo "   ✅ $col coverage: ${PCT}%"
+            elif [ "$PCT" -ge 80 ]; then
+                echo "   ℹ️  $col coverage: ${PCT}%"
+            else
+                echo "   ⚠️  $col coverage: ${PCT}%  (run enrich_and_clean.py --execute)"
+                WARNINGS=$((WARNINGS + 1))
+            fi
+        done
+    fi
+else
+    echo "   ⚠️  (skipping — no nima.db)"
+fi
+echo ""
+
 # ── Precog Database ──────────────────────────────────────────────────────────
 echo "🔮 Precognitions"
 PRECOG_DB="$NIMA_HOME/memory/precognitions.sqlite"

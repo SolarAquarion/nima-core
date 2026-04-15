@@ -19,11 +19,13 @@ Date: 2026-03-27
 """
 
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from nima_core.config import NIMA_DB_PATH
 from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
+from nima_core.storage.db_health import guard_db_errors
 from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger(__name__)
@@ -209,15 +211,24 @@ class GraphRetriever:
         # API boundary instead so bad call sites fail loudly.
         _build_graph_namespace_filter(namespaces)
 
-        try:
-            conn = get_unified_conn(self._db_path)
+        @guard_db_errors(path=str(self._db_path), default=[])
+        def _run() -> List[int]:
             try:
-                return self._traverse(conn, seed_ids, top_k, max_hops, namespaces)
-            finally:
-                conn.close()
-        except Exception as exc:
-            logger.warning("[graph_retriever] Traversal failed: %s", exc)
-            return []
+                conn = get_unified_conn(self._db_path)
+                try:
+                    return self._traverse(conn, seed_ids, top_k, max_hops, namespaces)
+                finally:
+                    conn.close()
+            except sqlite3.DatabaseError:
+                # Corruption-class errors propagate to the guard wrapper
+                # so the health flag is updated. Non-DatabaseError
+                # exceptions fall through to the warning handler below.
+                raise
+            except Exception as exc:
+                logger.warning("[graph_retriever] Traversal failed: %s", exc)
+                return []
+
+        return _run()
 
     def _traverse(
         self,

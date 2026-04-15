@@ -59,17 +59,43 @@ openclaw gateway restart
 ## Verify Installation
 
 ```bash
-# Check database is live
-sqlite3 ~/.nima/memory/nima.db "SELECT COUNT(*) FROM memory_nodes;"
-
-# Run full diagnostic
+# Full install + database health check
 ./scripts/doctor.sh
+# Expect: "🩺 Database Health" section shows integrity=ok, WAL mode,
+# no orphan edges, ~99% enrichment coverage on core_fact / entities /
+# memory_type / cortex / affect_signal.
+
+# Bench retrieval latency (expect p50 ~2-10 ms on a healthy 30k row DB)
+python3 scripts/ops/bench_retrieve.py
 
 # Test memory capture
 curl -X POST http://localhost:8766/memorize \
   -H "Content-Type: application/json" \
   -d '{"text": "Test memory", "userId": "test"}'
+
+# Test recall
+curl -X POST http://localhost:8766/retrieve \
+  -H "Content-Type: application/json" \
+  -d '{"query": "test", "userId": "test", "topK": 5}'
 ```
+
+## If something looks wrong
+
+Run the doctor first — it surfaces most issues automatically:
+
+```bash
+./scripts/doctor.sh
+```
+
+Common fixes (details in [INSTALL.md](./INSTALL.md#troubleshooting)):
+
+- **DB corruption** (`nima_db_integrity_status=-1`):
+  back up → dry-run repair → execute → atomic swap.
+  See [`docs/operations/db-health-runbook.md`](docs/operations/db-health-runbook.md).
+- **Orphan edges or low enrichment coverage**:
+  `python3 scripts/ops/enrich_and_clean.py --dry-run` then `--execute`.
+- **Retrieval slow**: almost always corruption or a missing composite index.
+  `bash scripts/doctor.sh` will tell you which.
 
 ## Optional: Install Enhanced Extensions
 

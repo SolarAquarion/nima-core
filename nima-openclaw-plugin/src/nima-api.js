@@ -3,6 +3,7 @@
  *
  * Thin fetch wrapper. All calls go to http://localhost:8766 by default.
  * Retry on transient errors (network, 5xx).
+ * Circuit breaker prevents cascading failures when the API is slow/unresponsive.
  * Respects plugin config (baseUrl, topK, memoryTypes, retrieveMethod, userId).
  *
  * Co-Authored-By: Nova <nova@nova.ai>
@@ -15,7 +16,71 @@ const DEFAULT_RETRIEVE_METHOD = "hebbian_rrf";
 
 const MAX_RETRIES = 2;
 const BASE_DELAY_MS = 300;
-const REQUEST_TIMEOUT_MS = 8000;
+const REQUEST_TIMEOUT_MS = 5000; // 5s — keep it tight to avoid blocking prompt builds
+
+// ── Circuit breaker ──────────────────────────────────────────────────────────
+
+/**
+ * Simple per-endpoint circuit breaker.
+ * When tripped, the circuit stays open for `resetAfterMs` milliseconds.
+ * In open state, requests fail fast with a DEGRADED marker instead of hanging.
+ */
+class CircuitBreaker {
+  constructor(failureThreshold = 3, resetAfterMs = 30000) {
+    this.failureThreshold = failureThreshold;
+    this.resetAfterMs = resetAfterMs;
+    this.failures = 0;
+    this.openedAt = null;
+    this._halfOpen = false;
+  }
+
+  get isOpen() {
+    if (this.openedAt === null) return false;
+    if (Date.now() - this.openedAt > this.resetAfterMs) {
+      // Auto-transition to half-open (allow one test request)
+      this._halfOpen = true;
+      return false;
+    }
+    return true;
+  }
+
+  trip() {
+    this.failures++;
+    if (this.failures >= this.failureThreshold && this.openedAt === null) {
+      this.openedAt = Date.now();
+      this._halfOpen = false;
+    }
+  }
+
+  success() {
+    this.failures = 0;
+    this.openedAt = null;
+    this._halfOpen = false;
+  }
+
+  /** Returns an error marker object if circuit is open/half-open and test should be skipped, null otherwise. */
+  check() {
+    if (this.openedAt !== null && Date.now() - this.openedAt < this.resetAfterMs && !this._halfOpen) {
+      return { degraded: true, reason: "circuit_open", retryAfterMs: this.resetAfterMs - (Date.now() - this.openedAt) };
+    }
+    return null;
+  }
+
+  recordSuccess() {
+    this.success();
+  }
+
+  recordFailure() {
+    this.trip();
+  }
+}
+
+const _breakers = new Map();
+
+function getBreaker(name) {
+  if (!_breakers.has(name)) _breakers.set(name, new CircuitBreaker());
+  return _breakers.get(name);
+}
 
 // ── Retry helpers ─────────────────────────────────────────────────────────────
 
@@ -23,7 +88,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const isRetryable = (status) => status === 429 || (status >= 500 && status < 600);
 
-async function fetchWithRetry(url, options, retries = MAX_RETRIES) {
+async function fetchWithRetry(url, options, breaker, retries = MAX_RETRIES) {
+  // Fast-fail if circuit is open (don't even try to contact the API)
+  const degraded = breaker.check();
+  if (degraded) {
+    throw Object.assign(new Error(`NIMA circuit breaker open`), degraded);
+  }
+
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -37,9 +108,16 @@ async function fetchWithRetry(url, options, retries = MAX_RETRIES) {
         await sleep(delay);
         continue;
       }
+      // Success or terminal failure (4xx, non-retryable 5xx) — record and return
+      if (res.ok) {
+        breaker.recordSuccess();
+      } else {
+        breaker.recordFailure();
+      }
       return res;
     } catch (err) {
       lastErr = err;
+      breaker.recordFailure();
       if (attempt < retries) {
         await sleep(BASE_DELAY_MS * Math.pow(2, attempt));
       }
@@ -65,66 +143,104 @@ export function createNimaApi(config = {}) {
 
   const headers = { "Content-Type": "application/json" };
 
+  const retrieveBreaker = getBreaker(`retrieve:${baseUrl}`);
+  const memorizeBreaker = getBreaker(`memorize:${baseUrl}`);
+  const profileBreaker = getBreaker(`profile:${baseUrl}`);
+
   /**
    * Retrieve relevant memories for a query.
+   * Returns [] gracefully if circuit is open or API is unreachable.
    *
    * @param {{ query: string, topK?: number, types?: string[], method?: string, userId?: string }} params
    * @returns {Promise<import('./formatter.js').RawMemory[]>}
    */
   async function retrieve({ query, topK, types, method, userId } = {}) {
-    const body = {
-      query,
-      topK: topK ?? defaultTopK,
-      types: types ?? defaultTypes,
-      method: method ?? defaultMethod,
-      userId: userId ?? defaultUserId,
-    };
-
-    const res = await fetchWithRetry(`${baseUrl}/retrieve`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    });
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(`NIMA /retrieve ${res.status}: ${text.slice(0, 200)}`);
+    const degraded = retrieveBreaker.check();
+    if (degraded) {
+      console.warn(`[nima-api] /retrieve degraded (circuit open, retry in ${Math.round(degraded.retryAfterMs / 1000)}s) — returning empty`);
+      return [];
     }
 
-    const data = await res.json();
-    return data.memories ?? [];
+    try {
+      const body = {
+        query,
+        topK: topK ?? defaultTopK,
+        types: types ?? defaultTypes,
+        method: method ?? defaultMethod,
+        userId: userId ?? defaultUserId,
+      };
+
+      const res = await fetchWithRetry(`${baseUrl}/retrieve`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      }, retrieveBreaker);
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        console.error(`[nima-api] /retrieve ${res.status}: ${text.slice(0, 200)}`);
+        return [];
+      }
+
+      const data = await res.json();
+      return data.memories ?? [];
+    } catch (err) {
+      if (err.degraded) {
+        return [];
+      }
+      console.error(`[nima-api] /retrieve fetch error: ${err.message}`);
+      retrieveBreaker.recordFailure();
+      return [];
+    }
   }
 
   /**
    * Persist a conversation turn to NIMA memory.
+   * Fire-and-forget — errors are logged but don't propagate.
    *
    * @param {{ messages: object[], toolCalls?: object[], userId?: string, sessionKey?: string, conversationId?: string, workspacePath?: string, boundaryDetection?: boolean, sessionEnded?: boolean }} params
    * @returns {Promise<{ ok: boolean, stored: boolean, message: string }>}
    */
   async function memorize({ messages, toolCalls = [], userId, sessionKey, conversationId, workspacePath, boundaryDetection, sessionEnded } = {}) {
-    const body = {
-      messages,
-      toolCalls,
-      userId: userId ?? defaultUserId,
-      sessionKey,
-      conversationId,
-      workspacePath,
-      boundaryDetection,
-      sessionEnded,
-    };
-
-    const res = await fetchWithRetry(`${baseUrl}/memorize`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    });
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(`NIMA /memorize ${res.status}: ${text.slice(0, 200)}`);
+    const degraded = memorizeBreaker.check();
+    if (degraded) {
+      console.warn(`[nima-api] /memorize degraded (circuit open) — skipping store`);
+      return { ok: false, stored: false, message: "circuit_open", elapsed_ms: 0 };
     }
 
-    return res.json();
+    try {
+      const body = {
+        messages,
+        toolCalls,
+        userId: userId ?? defaultUserId,
+        sessionKey,
+        conversationId,
+        workspacePath,
+        boundaryDetection,
+        sessionEnded,
+      };
+
+      const res = await fetchWithRetry(`${baseUrl}/memorize`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      }, memorizeBreaker);
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        console.error(`[nima-api] /memorize ${res.status}: ${text.slice(0, 200)}`);
+        return { ok: false, stored: false, message: `http_${res.status}`, elapsed_ms: 0 };
+      }
+
+      return res.json();
+    } catch (err) {
+      if (err.degraded) {
+        return { ok: false, stored: false, message: "circuit_open", elapsed_ms: 0 };
+      }
+      console.error(`[nima-api] /memorize fetch error: ${err.message}`);
+      memorizeBreaker.recordFailure();
+      return { ok: false, stored: false, message: err.message, elapsed_ms: 0 };
+    }
   }
 
   /**
@@ -134,20 +250,35 @@ export function createNimaApi(config = {}) {
    * @returns {Promise<object>}
    */
   async function getProfile(userId) {
-    const id = userId ?? defaultUserId;
-    if (!id) throw new Error("getProfile: userId is required");
-
-    const res = await fetchWithRetry(`${baseUrl}/profile/${encodeURIComponent(id)}`, {
-      method: "GET",
-      headers,
-    });
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new Error(`NIMA /profile ${res.status}: ${text.slice(0, 200)}`);
+    const degraded = profileBreaker.check();
+    if (degraded) {
+      return { user_id: userId ?? defaultUserId, facts: [], preferences: {}, relationship_graph: {}, version: 0, updated_at: new Date().toISOString() };
     }
 
-    return res.json();
+    try {
+      const id = userId ?? defaultUserId;
+      if (!id) throw new Error("getProfile: userId is required");
+
+      const res = await fetchWithRetry(`${baseUrl}/profile/${encodeURIComponent(id)}`, {
+        method: "GET",
+        headers,
+      }, profileBreaker);
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        console.error(`[nima-api] /profile ${res.status}: ${text.slice(0, 200)}`);
+        return { user_id: id, facts: [], preferences: {}, relationship_graph: {}, version: 0, updated_at: new Date().toISOString() };
+      }
+
+      return res.json();
+    } catch (err) {
+      if (err.degraded) {
+        return { user_id: userId ?? defaultUserId, facts: [], preferences: {}, relationship_graph: {}, version: 0, updated_at: new Date().toISOString() };
+      }
+      console.error(`[nima-api] /profile fetch error: ${err.message}`);
+      profileBreaker.recordFailure();
+      return { user_id: userId ?? defaultUserId, facts: [], preferences: {}, relationship_graph: {}, version: 0, updated_at: new Date().toISOString() };
+    }
   }
 
   /**
@@ -157,7 +288,7 @@ export function createNimaApi(config = {}) {
    */
   async function health() {
     try {
-      const res = await fetchWithRetry(`${baseUrl}/health`, { method: "GET", headers });
+      const res = await fetchWithRetry(`${baseUrl}/health`, { method: "GET", headers }, getBreaker(`health:${baseUrl}`));
       return res.ok;
     } catch {
       return false;

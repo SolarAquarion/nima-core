@@ -3,13 +3,44 @@
 from __future__ import annotations
 
 import struct
+import threading
 import time
 from pathlib import Path
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
+# Serializes ``sqlite_vec.load(conn)`` across threads. Extension
+# loading mutates shared SQLite extension-registry state; if two
+# threads call ``load_extension`` concurrently while a third is
+# in the middle of an FTS5 query on another connection, we observe
+# a bus error in the FTS5 cursor. Holding this lock during extension
+# load eliminates the race without touching the query hot path.
+_EXTENSION_LOAD_LOCK = threading.Lock()
+
 import logging
 import sqlite3 as _stdlib_sqlite3
+
+# Per-path "schema already initialized" cache.
+#
+# Prior behavior ran every migration and `_create_schema` on EVERY
+# connection open. Under parallel retrieval (6 signals opening their
+# own connections concurrently) this serialized every worker on
+# SQLite's schema lock — turning sub-millisecond queries into multi-
+# second hangs. We now run the init work exactly once per DB path
+# per process, protected by a lock for first-call safety.
+_SCHEMA_INIT_LOCK = threading.Lock()
+_SCHEMA_INITIALIZED_PATHS: Set[str] = set()
+
+
+def reset_schema_init_cache() -> None:
+    """Forget which DB paths have been initialized.
+
+    Tests that delete or replace the DB file between connections MUST
+    call this; otherwise the next ``get_unified_conn`` will skip
+    schema creation on a fresh file and raise ``no such table``.
+    """
+    with _SCHEMA_INIT_LOCK:
+        _SCHEMA_INITIALIZED_PATHS.clear()
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +48,17 @@ try:
     import sqlean
     import sqlean.extensions as _sqlean_ext
 
+    # Enable sqlean extensions ONCE at import time. Previously
+    # ``get_unified_conn`` called ``_sqlean_ext.enable_all()`` on every
+    # connection open, which mutates SQLite's global extension registry.
+    # When another thread had an active FTS5 query in flight, the
+    # registry mutation corrupted its cursor state and produced a bus
+    # error. Calling it once at import ensures the global state is
+    # stable by the time any query runs.
+    try:
+        _sqlean_ext.enable_all()
+    except Exception:  # pragma: no cover
+        pass
     _HAS_SQLEAN = True
 except ImportError:
     sqlean = None  # type: ignore[assignment]
@@ -32,6 +74,13 @@ except ImportError:
     _HAS_SQLITE_VEC = False
 
 from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH
+from nima_core.storage.db_health import (
+    apply_safety_pragmas,
+    run_integrity_check,
+    set_db_health,
+    mark_db_corrupt,
+    DBHealthStatus,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -140,12 +189,22 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
 
     Falls back to stdlib ``sqlite3`` when *sqlean* is not installed and skips
     vector-table loading when *sqlite_vec* is absent.
+
+    Schema migrations and `_create_schema` run exactly once per DB path
+    per process (see ``_SCHEMA_INITIALIZED_PATHS``). Running DDL on every
+    open previously serialized parallel signal retrieval on SQLite's
+    schema lock and caused multi-second hangs under concurrent load.
+    Tests that recreate the DB file must call
+    :func:`reset_schema_init_cache`.
     """
     path = Path(db_path) if db_path else _db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    path_key = str(path)
 
     if _HAS_SQLEAN:
-        _sqlean_ext.enable_all()
+        # _sqlean_ext.enable_all() is called ONCE at module-import
+        # time (see top of file). Do NOT call it here — it races
+        # with in-flight FTS5 queries on other threads.
         connect = getattr(sqlean, "connect")
         conn = connect(str(path))
     else:
@@ -155,19 +214,55 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
         )
         conn = _stdlib_sqlite3.connect(str(path))
 
+    # Safety pragmas MUST run before any query — they affect durability,
+    # locking, and mmap behavior that later queries depend on. See
+    # nima_core.storage.db_health.SAFETY_PRAGMAS for the policy.
+    apply_safety_pragmas(conn)
+
     if _HAS_SQLITE_VEC:
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
+        with _EXTENSION_LOAD_LOCK:
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
     else:
         _log.warning(
             "sqlite_vec not available — vector similarity search disabled"
         )
 
-    _migrate_memory_node_columns(conn)
-    _migrate_edges_columns(conn)
-    _create_schema(conn)
-    _migrate_federation_unique_index(conn)
+    if path_key not in _SCHEMA_INITIALIZED_PATHS:
+        with _SCHEMA_INIT_LOCK:
+            if path_key not in _SCHEMA_INITIALIZED_PATHS:
+                # Integrity gate: run BEFORE migrations so a corrupt DB
+                # is flagged even if DDL against it would have raised.
+                ok, details = run_integrity_check(conn)
+                if ok:
+                    set_db_health(
+                        path_key,
+                        DBHealthStatus.OK,
+                        reason="first-open quick_check",
+                    )
+                    # Migrations only make sense on a readable DB.
+                    _migrate_memory_node_columns(conn)
+                    _migrate_edges_columns(conn)
+                    _create_schema(conn)
+                    _migrate_federation_unique_index(conn)
+                else:
+                    mark_db_corrupt(
+                        path_key,
+                        reason=f"quick_check: {details}",
+                    )
+                    # Do NOT run migrations against a corrupt DB —
+                    # they will raise and mask the real error.
+                # Always cache so we do not pay PRAGMA quick_check on
+                # every subsequent connection open (sub-second on a
+                # healthy DB, >1s on a large corrupt DB — the latter
+                # would turn every retrieve() into a multi-second
+                # hang). The background DBHealthMonitor re-checks
+                # every 5 minutes so recovery after repair is picked
+                # up without re-running the gate per-query. Tests
+                # that recreate the DB file must call
+                # reset_schema_init_cache().
+                _SCHEMA_INITIALIZED_PATHS.add(path_key)
     return conn
 
 
@@ -732,6 +827,13 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_namespace_dedup ON memory_nodes(namespace, dedup_hash);
         CREATE INDEX IF NOT EXISTS idx_memory_nodes_mcp_id ON memory_nodes(mcp_id);
         CREATE INDEX IF NOT EXISTS idx_mn_cortex ON memory_nodes(cortex);
+        -- Composite (region, namespace) for thalamic spatial prefilter
+        -- hitting region-only (no lobe) queries. Without this the
+        -- planner falls back to the namespace-dedup covering index
+        -- and does a 30k-row scan filtering on region.
+        CREATE INDEX IF NOT EXISTS idx_mn_region_ns ON memory_nodes(region, namespace) WHERE region IS NOT NULL;
+        -- Composite (cortex, namespace) for the same reason.
+        CREATE INDEX IF NOT EXISTS idx_mn_cortex_ns ON memory_nodes(cortex, namespace) WHERE cortex IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_memory_edges_source ON memory_edges(source_id);
         CREATE INDEX IF NOT EXISTS idx_memory_edges_target ON memory_edges(target_id);
         CREATE INDEX IF NOT EXISTS idx_tool_call_memories_turn ON tool_call_memories(turn_id);
