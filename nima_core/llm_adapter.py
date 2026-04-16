@@ -439,27 +439,50 @@ Return ONLY valid JSON:
         max_tokens: int = 4096,
         model: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Backwards-compatible chat_json interface.
-        
+        """Pass messages to the LLM as a proper chat completion and return parsed JSON.
+
+        Separates system and non-system messages so the NER ontology prompt is sent
+        as the actual system role, not buried in user content.  Previously the method
+        collapsed all messages into one string and routed through extract_entities(ontology=None),
+        which meant the ontology was ignored and the model used a generic system prompt.
+
         Args:
             messages: List of message dicts with 'role' and 'content'
-            temperature: Sampling temperature
+            temperature: Sampling temperature (informational; llm_complete uses provider default)
             max_tokens: Maximum tokens to generate
-            model: Optional model override (e.g., 'kimi/kimi-code')
+            model: Optional model override
         """
-        parts = []
+        from nima_core.llm_client import llm_complete
+
+        system_parts: List[str] = []
+        user_parts: List[str] = []
         for message in messages:
             role = str(message.get("role", "user")).strip().lower()
             content = str(message.get("content", "")).strip()
-            if content:
-                parts.append(f"{role.upper()}: {content}")
+            if not content:
+                continue
+            if role == "system":
+                system_parts.append(content)
+            else:
+                user_parts.append(content)
 
-        prompt = "\n\n".join(parts)
-        
-        if model:
-            result = self._extract_with_model(prompt, model)
-        else:
-            result = self.extract_entities(prompt, None)
+        system_content = "\n\n".join(system_parts) if system_parts else None
+        user_content = "\n\n".join(user_parts) if user_parts else ""
+
+        response, _attempts, _latency = self._execute_with_retry(
+            lambda: llm_complete(
+                prompt=user_content,
+                model=model,
+                max_tokens=max_tokens,
+                system=system_content,
+            ),
+            "chat_json LLM call",
+        )
+
+        if response is None:
+            raise ValueError("LLM returned no response")
+
+        result = self._parse_and_validate(response)
 
         if result.is_success or result.is_partial:
             return {

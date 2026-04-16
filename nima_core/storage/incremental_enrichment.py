@@ -67,6 +67,10 @@ class IncrementalEnricher:
             self._process_memory(memory_id, text)
             self._queue.task_done()
 
+    def process_memory(self, memory_id: int, text: str) -> None:
+        """Public entry point for single-item enrichment (used by server fire-and-forget)."""
+        self._process_memory(memory_id, text)
+
     def _process_memory(self, memory_id: int, text: str) -> None:
         started = time.perf_counter()
         text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]

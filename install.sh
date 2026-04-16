@@ -141,16 +141,61 @@ fi
 # Install Python dependencies
 echo ""
 echo "📦 Installing Python dependencies..."
+
+# Detect Arch Linux — pacman-managed Python blocks pip by default (PEP 668)
+_is_arch=0
+{ [ -f /etc/arch-release ] || command -v pacman >/dev/null 2>&1; } && _is_arch=1
+
 if [ -f "requirements.txt" ]; then
+    _pip_ok=0
+
+    # 1. Plain pip (works on most distros and inside active venvs)
     if python3 -m pip install -r requirements.txt --quiet 2>/dev/null; then
         echo "✅ Python dependencies installed"
-    elif python3 -m pip install -r requirements.txt --quiet --break-system-packages 2>/dev/null; then
-        echo "✅ Python dependencies installed (--break-system-packages)"
-    else
+        _pip_ok=1
+    fi
+
+    # 2. --break-system-packages (Debian/Ubuntu with PEP 668 soft-block)
+    if [ $_pip_ok -eq 0 ]; then
+        if python3 -m pip install -r requirements.txt --quiet --break-system-packages 2>/dev/null; then
+            echo "✅ Python dependencies installed (--break-system-packages)"
+            _pip_ok=1
+        fi
+    fi
+
+    # 3. Virtualenv fallback — works everywhere including Arch Linux where
+    #    pacman owns the system Python and pip is intentionally blocked.
+    if [ $_pip_ok -eq 0 ]; then
+        echo "   System pip blocked (PEP 668). Trying virtualenv fallback..."
+        _venv_dir="$TARGET_DIR/.venv"
+        if python3 -m venv "$_venv_dir" 2>/dev/null && \
+           "$_venv_dir/bin/pip" install -r requirements.txt --quiet 2>/dev/null; then
+            echo "✅ Python dependencies installed in virtualenv: $_venv_dir"
+            echo "   To activate manually: source $_venv_dir/bin/activate"
+            export PATH="$_venv_dir/bin:$PATH"
+            _pip_ok=1
+        fi
+    fi
+
+    if [ $_pip_ok -eq 0 ]; then
         echo "❌ pip install failed. Please install dependencies manually:"
-        echo "   pip install -r requirements.txt"
-        echo "   On Debian/Ubuntu: sudo apt-get install python3-numpy python3-scipy python3-pip"
-        echo "   On macOS: brew install numpy scipy"
+        echo ""
+        if [ $_is_arch -eq 1 ]; then
+            echo "   Arch Linux detected. Recommended options:"
+            echo ""
+            echo "   a) Virtual environment (works without AUR):"
+            echo "      python3 -m venv $TARGET_DIR/.venv"
+            echo "      source $TARGET_DIR/.venv/bin/activate"
+            echo "      pip install -r requirements.txt"
+            echo ""
+            echo "   b) AUR packages (community-maintained):"
+            echo "      yay -S python-numpy python-scipy"
+            echo "      Then retry: pip install -r requirements.txt"
+        else
+            echo "   pip install -r requirements.txt"
+            echo "   On Debian/Ubuntu: sudo apt-get install python3-numpy python3-scipy python3-pip"
+            echo "   On macOS: brew install numpy scipy"
+        fi
         exit 1
     fi
 else

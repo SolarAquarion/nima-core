@@ -254,20 +254,21 @@ class NERExtractor:
         entities = result.get("entities", [])
         relations = result.get("relations", [])
 
-        # Get valid type names from ontology
+        # Get valid type names from ontology — canonicalize both sides so that
+        # "Person" and "PERSON" don't incorrectly remap valid types.
         valid_entity_types = set()
         for et in ontology.get("entity_types", []):
             if isinstance(et, dict):
-                valid_entity_types.add(et.get("name", "").strip())
+                valid_entity_types.add(et.get("name", "").strip().upper())
             else:
-                valid_entity_types.add(str(et).strip())
+                valid_entity_types.add(str(et).strip().upper())
 
         valid_relation_types = set()
         for rt in ontology.get("relation_types", ontology.get("edge_types", [])):
             if isinstance(rt, dict):
-                valid_relation_types.add(rt.get("name", "").strip())
+                valid_relation_types.add(rt.get("name", "").strip().upper().replace(" ", "_"))
             else:
-                valid_relation_types.add(str(rt).strip())
+                valid_relation_types.add(str(rt).strip().upper().replace(" ", "_"))
 
         # Clean entities
         # Ground truth uses LOWERCASE entity names, so we lowercase
@@ -287,10 +288,11 @@ class NERExtractor:
                 continue
             seen_names.add(name_lower)
 
-            if valid_entity_types and etype not in valid_entity_types:
+            if valid_entity_types and etype.upper() not in valid_entity_types:
                 logger.warning(
-                    "Unknown entity type %r for %r — keeping as-is", etype, name
+                    "Unknown entity type %r for %r — remapping to 'Concept'", etype, name
                 )
+                etype = "Concept"
 
             cleaned_entities.append(
                 {
@@ -334,9 +336,10 @@ class NERExtractor:
 
             if valid_relation_types and rtype not in valid_relation_types:
                 logger.warning(
-                    "Unknown relation type %r between %r and %r — keeping as-is",
+                    "Unknown relation type %r between %r and %r — remapping to 'RELATED_TO'",
                     rtype, source_lower, target_lower,
                 )
+                rtype = "RELATED_TO"
 
             cleaned_relations.append(
                 {

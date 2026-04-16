@@ -123,3 +123,10 @@ storage/data/*.sqlite
 storage/data/*.db
 storage/data/*.db-wal
 storage/data/*.db-shm
+
+# Graphify output artifacts
+graphify-out/
+
+# Root-level runtime DBs
+/memory_graph.db
+/nima.db

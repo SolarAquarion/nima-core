@@ -1206,7 +1206,7 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
             _track_task(_extract_and_persist(input_id, input_text))
 
             # Phase 4b: async NER extraction — fire-and-forget (entities + relations)
-            _track_task(_extract_and_persist_ner(input_id, input_text))
+            _track_task(_ner_via_graph_repository(input_id, input_text))
 
             # Phase 5: async profile update — fire-and-forget
             _track_task(_update_profile(req.messages, req.userId, [input_id, output_id]))
@@ -1463,32 +1463,55 @@ async def _enrichment_worker_loop() -> None:
     Every `_ENRICHMENT_WORKER_INTERVAL` seconds, scans for memory_nodes
     rows where:
       - text is non-empty
-      - memory_type IS NULL (MemCell extraction never completed, or
-        failed silently in the initial fire-and-forget call)
+      - extraction_status != 'enriched' or embedding IS NULL
       - the row is at least 60 seconds old (giving the initial
         extraction task time to finish normally)
 
     For each stuck row, re-fires `_extract_and_persist` and
-    `_extract_and_persist_ner` as fresh background tasks. The
+    `_ner_via_graph_repository` as fresh background tasks. The
     extraction functions themselves are idempotent — they'll
     overwrite any partial state — so repeated attempts are safe.
 
-    Soft-fail semantics throughout: any error in the worker loop
-    is logged and the loop continues to its next iteration.
+    Circuit breaker: after _ENRICHMENT_WORKER_MAX_CONSEC_FAILURES
+    consecutive DB errors, applies exponential backoff (up to
+    _ENRICHMENT_WORKER_BACKOFF_MAX seconds) and skips iterations
+    when the DB health monitor has flagged corruption.
+
     Cancelling the task (via lifespan shutdown) cleanly exits.
     """
+    from nima_core.storage.db_health import get_db_health, DBHealthStatus
 
-    interval = _ENRICHMENT_WORKER_INTERVAL
     batch_size = _ENRICHMENT_WORKER_BATCH_SIZE
+    consecutive_failures = 0
 
     while True:
-        # Sleep BEFORE the first scan so startup isn't impacted by a
-        # backlog spike. Cancellation during this sleep exits cleanly.
+        # Exponential backoff after repeated failures; normal cadence otherwise.
+        if consecutive_failures >= _ENRICHMENT_WORKER_MAX_CONSEC_FAILURES:
+            exponent = consecutive_failures - _ENRICHMENT_WORKER_MAX_CONSEC_FAILURES
+            sleep_sec = min(
+                _ENRICHMENT_WORKER_INTERVAL * (2 ** exponent),
+                _ENRICHMENT_WORKER_BACKOFF_MAX,
+            )
+        else:
+            sleep_sec = _ENRICHMENT_WORKER_INTERVAL
+
         try:
-            await asyncio.sleep(interval)
+            await asyncio.sleep(sleep_sec)
         except asyncio.CancelledError:
             logger.info("[enrichment worker] cancelled during sleep, exiting")
             raise
+
+        # Gate on DB health before touching the database.
+        if get_db_health(str(NIMA_DB_PATH)) is DBHealthStatus.CORRUPT:
+            consecutive_failures += 1
+            logger.warning(
+                "[enrichment worker] skipping scan — DB marked CORRUPT "
+                "(consecutive failures: %d, next sleep: %ds)",
+                consecutive_failures,
+                min(_ENRICHMENT_WORKER_INTERVAL * (2 ** max(0, consecutive_failures - _ENRICHMENT_WORKER_MAX_CONSEC_FAILURES)),
+                    _ENRICHMENT_WORKER_BACKOFF_MAX),
+            )
+            continue
 
         try:
             # Use an executor-thread connection so this loop never
@@ -1562,7 +1585,7 @@ async def _enrichment_worker_loop() -> None:
                         _track_task(_extract_and_persist(mid, text))
                         n_extract += 1
                     if NER_ENABLED and ner_status_val != "enriched":
-                        _track_task(_extract_and_persist_ner(mid, text))
+                        _track_task(_ner_via_graph_repository(mid, text))
                         n_ner += 1
                     if needs_embed:
                         # Re-fire the sync embedding helper on a
@@ -1578,12 +1601,17 @@ async def _enrichment_worker_loop() -> None:
                 )
             else:
                 logger.debug("[enrichment worker] no stuck rows")
+            consecutive_failures = 0  # reset circuit breaker on successful scan
 
         except asyncio.CancelledError:
             logger.info("[enrichment worker] cancelled, exiting loop")
             raise
         except Exception as exc:
-            logger.warning("[enrichment worker] iteration error: %s", exc)
+            consecutive_failures += 1
+            logger.warning(
+                "[enrichment worker] iteration error (consecutive failures: %d): %s",
+                consecutive_failures, exc,
+            )
 
 
 def _safe_env_int(name: str, default: int) -> int:
@@ -1613,6 +1641,10 @@ def _safe_env_int(name: str, default: int) -> int:
 # test environments that want a faster cadence.
 _ENRICHMENT_WORKER_INTERVAL = _safe_env_int("NIMA_ENRICHMENT_INTERVAL_SEC", 60)
 _ENRICHMENT_WORKER_BATCH_SIZE = _safe_env_int("NIMA_ENRICHMENT_BATCH", 10)
+# Circuit breaker: after this many consecutive failures, apply exponential backoff.
+_ENRICHMENT_WORKER_MAX_CONSEC_FAILURES = 3
+# Maximum backoff sleep between enrichment worker iterations (10 minutes).
+_ENRICHMENT_WORKER_BACKOFF_MAX = 600
 
 
 def _enrichment_worker_enabled() -> bool:
@@ -1799,221 +1831,49 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
 
 
 
-async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
-    """
-    Phase 4b: Extract NER entities and relations from text, persist to graph DB.
-    Uses OmniCoder on ddorta via Ollama API with structured JSON output.
-    Stores into: entities, knowledge_relations, memory_entities, ner_extraction_log
+async def _ner_via_graph_repository(memory_id: int, text: str) -> None:
+    """Phase 4b: NER extraction via the canonical GraphRepository pipeline.
 
-    Uses a single connection throughout with try/finally to prevent leaks.
+    Uses IncrementalEnricher → NERExtractor (proper ontology + LLMClient)
+    → memory_graph.db for entity storage, then flips ner_status in nima.db
+    so the enrichment worker stops re-queuing this row.
+
+    Replaces the old _extract_and_persist_ner which:
+      - wrote entities directly to nima.db (duplicate of memory_graph.db)
+      - called the LLM without the full NIMA ontology
+      - set PRAGMA journal_mode=WAL mid-connection
+      - swallowed mark_ner_status errors silently
     """
-    import hashlib
-    t0 = time.monotonic()
-    log_id = None
-    conn = None  # ensure conn is defined in except block even if early exception
     try:
-        from nima_core.cognition.ontology import NIMA_ONTOLOGY
+        from nima_core.storage.incremental_enrichment import IncrementalEnricher
+        from nima_core.cognition.ner_extractor import NERExtractor
+        from nima_core.config import NIMA_MEMORY_GRAPH_PATH
 
-        now_ts = int(time.time())
-        text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
-
-        # Log the extraction attempt
-        conn = _create_nima_conn(timeout=5.0)
-        cur = conn.execute(
-            "INSERT INTO ner_extraction_log (memory_id, text_hash, model_used, timestamp, attempted_at, status) "
-            "VALUES (?, ?, ?, ?, ?, 'running')",
-            (memory_id, text_hash, "omnicoder-ddorta", now_ts, now_ts),
+        enricher = IncrementalEnricher(
+            db_path=str(NIMA_MEMORY_GRAPH_PATH),
+            ner_extractor=NERExtractor(),
         )
-        log_id = cur.lastrowid
-        conn.commit()
+        # _process_memory is synchronous (blocking LLM + DB) — run off event loop.
+        await asyncio.to_thread(enricher.process_memory, memory_id, text)
 
-        # Use unified LLM client (NIMA_LLM_* env) for structured JSON output
-        ontology_types = [t.get("name") for t in NIMA_ONTOLOGY.get("entity_types", [])]
-        entity_types_str = ", ".join(ontology_types)
-
-        system_prompt = (
-            "You are a NER/RE system. Extract entities and relations from the text.\n"
-            "Entity types: " + entity_types_str + ".\n"
-            "Output ONLY valid JSON with no thinking blocks, no explanation."
-        )
-        user_prompt = (
-            "Extract entities and relations from this text. "
-            "Output JSON with entities (name, type) and relations (source, target, type) arrays.\n\n"
-            "Text: " + text.strip()
-        )
-
-        from nima_core.config import NIMA_LLM_MODEL
-        from nima_core.llm_client import llm_complete
-
-        # Run blocking HTTP call off the event loop
-        content_str = await asyncio.to_thread(
-            lambda: llm_complete(
-                prompt=user_prompt,
-                model=NIMA_LLM_MODEL,
-                max_tokens=800,
-                timeout=25,
-                system=system_prompt,
-            )
-        )
-        if not content_str:
-            raise RuntimeError("LLM returned empty content for NER extraction")
-
-        payload = content_str.strip()
-        if payload.startswith("```"):
-            lines = payload.splitlines()
-            lines = lines[1:] if lines else lines
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            payload = "\n".join(lines).strip()
-            if payload.lower().startswith("json"):
-                payload = payload[4:].lstrip()
-
-        start = payload.find("{")
-        end = payload.rfind("}")
-        if start != -1 and end != -1 and end >= start:
-            payload = payload[start : end + 1]
-
-        result = json.loads(payload)
-        entities = result.get("entities", [])
-        relations = result.get("relations", [])
-
-        if not entities and not relations:
-            conn.execute(
-                "UPDATE ner_extraction_log SET status='complete', entities_found=0, relations_found=0, "
-                "latency_ms=? WHERE id=?",
-                (int((time.monotonic() - t0) * 1000), log_id),
-            )
-            conn.commit()
-            # Mark enriched so background worker doesn't re-queue this row
-            try:
-                _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "enriched")
-            except Exception:
-                pass
-            return
-
-        conn.execute("PRAGMA journal_mode=WAL")
-        entities_added = 0
-        relations_added = 0
-
-        for ent in entities:
-            name = str(ent.get("name", "")).strip().lower()
-            etype = str(ent.get("type", "Entity")).strip()
-            if not name:
-                continue
-            # Normalize to match GraphRepository._normalize_entity_name:
-            # convert internal _/- separators to spaces, collapse whitespace.
-            import re as _re_ner
-            name = _re_ner.sub(r"(?<=[a-z0-9])[_\-](?=[a-z0-9])", " ", name)
-            name = _re_ner.sub(r"\s+", " ", name).strip()
-            if not name:
-                continue
-            # INSERT OR IGNORE: no-op on conflict after UNIQUE index lands (migration 002)
-            conn.execute(
-                "INSERT OR IGNORE INTO entities "
-                "(name, type, first_seen, last_seen, occurrence_count) "
-                "VALUES (?, ?, ?, ?, 1)",
-                (name, etype, now_ts, now_ts),
-            )
-            row = conn.execute(
-                "SELECT id FROM entities WHERE name=? AND type=?", (name, etype)
-            ).fetchone()
-            if not row:
-                continue
-            eid = row[0]
-            conn.execute(
-                "UPDATE entities SET occurrence_count=occurrence_count+1, last_seen=? WHERE id=?",
-                (now_ts, eid),
-            )
-            conn.execute(
-                "INSERT OR IGNORE INTO memory_entities "
-                "(memory_id, entity_id, role, extraction_confidence, extracted_at) "
-                "VALUES (?, ?, 'extracted', 0.9, ?)",
-                (memory_id, eid, now_ts),
-            )
-            entities_added += 1
-
-        for rel in relations:
-            source = str(rel.get("source", "")).strip()
-            target = str(rel.get("target", "")).strip()
-            rtype = str(rel.get("type", "RELATED_TO")).strip()
-            source_type = str(rel.get("source_type", "")).strip() or None
-            target_type = str(rel.get("target_type", "")).strip() or None
-            if not source or not target:
-                continue
-            # Scope by type if available, pick most recently seen entity
-            if source_type:
-                source_row = conn.execute(
-                    "SELECT id FROM entities WHERE name = ? AND type = ? ORDER BY last_seen DESC LIMIT 1",
-                    (source, source_type),
-                ).fetchone()
-            else:
-                source_row = conn.execute(
-                    "SELECT id FROM entities WHERE name = ? ORDER BY last_seen DESC LIMIT 1",
-                    (source,),
-                ).fetchone()
-            if target_type:
-                target_row = conn.execute(
-                    "SELECT id FROM entities WHERE name = ? AND type = ? ORDER BY last_seen DESC LIMIT 1",
-                    (target, target_type),
-                ).fetchone()
-            else:
-                target_row = conn.execute(
-                    "SELECT id FROM entities WHERE name = ? ORDER BY last_seen DESC LIMIT 1",
-                    (target,),
-                ).fetchone()
-            if source_row and target_row:
-                sid, tid = source_row[0], target_row[0]
-                conn.execute(
-                    "INSERT INTO knowledge_relations (source_entity_id, target_entity_id, "
-                    "relation, confidence, memory_id, first_seen, occurrence_count) "
-                    "VALUES (?, ?, ?, 0.9, ?, ?, 1)",
-                    (sid, tid, rtype, memory_id, now_ts),
-                )
-                relations_added += 1
-
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
-        conn.execute(
-            "UPDATE ner_extraction_log SET status='complete', entities_found=?, relations_found=?, "
-            "latency_ms=?, entities_added=?, relations_added=? WHERE id=?",
-            (len(entities), len(relations), elapsed_ms, entities_added, relations_added, log_id),
-        )
-        conn.commit()
-
-        # Mark NER complete — stops background worker from re-firing this row
+        # Flip ner_status in nima.db so the enrichment worker leaves this row alone.
         try:
             _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "enriched")
-        except Exception as _status_exc:
-            logger.debug(
-                "_extract_and_persist_ner: mark_ner_status non-fatal for id=%d: %s",
-                memory_id, _status_exc,
+        except Exception as status_exc:
+            logger.warning(
+                "_ner_via_graph_repository: mark_ner_status(enriched) failed for id=%d: %s",
+                memory_id, status_exc,
             )
 
-        logger.info(
-            "_extract_and_persist_ner: id=%d entities=%d/%d relations=%d/%d elapsed=%dms",
-            memory_id, entities_added, len(entities), relations_added, len(relations), elapsed_ms,
-        )
-
     except Exception as exc:
-        logger.warning("_extract_and_persist_ner: error on memory_id=%d: %s", memory_id, exc)
+        logger.warning("_ner_via_graph_repository: error on memory_id=%d: %s", memory_id, exc)
         try:
             _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "error")
-        except Exception:
-            pass
-        if log_id:
-            err_conn = _create_nima_conn(timeout=3.0)
-            try:
-                err_conn.execute(
-                    "UPDATE ner_extraction_log SET status='failed', error=? WHERE id=?",
-                    (str(exc)[:200], log_id),
-                )
-                err_conn.commit()
-            except Exception:
-                pass
-            finally:
-                err_conn.close()
-    finally:
-        if conn is not None:
-            conn.close()
+        except Exception as status_exc:
+            logger.warning(
+                "_ner_via_graph_repository: mark_ner_status(error) failed for id=%d: %s",
+                memory_id, status_exc,
+            )
 
 
 async def _detect_and_tag_affect(memory_id: int, text: str) -> None:

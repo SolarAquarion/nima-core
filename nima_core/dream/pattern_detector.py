@@ -42,18 +42,41 @@ CROSS_DOMAIN_WINDOW_S = 3600  # 1 hour temporal proximity
 
 # ── Helper functions ──────────────────────────────────────────────────────────
 
+def _parse_timestamp(ts) -> Optional[datetime]:
+    """Parse a timestamp that may be an ISO string or a Unix epoch float/int (ms or s).
+
+    Always returns a timezone-aware UTC datetime or None.
+    """
+    if ts is None:
+        return None
+    try:
+        numeric = float(ts)  # float() handles "1710000000.0" that int() would reject
+        # Heuristic: values > 1e10 are milliseconds, otherwise seconds.
+        if numeric > 10_000_000_000:
+            numeric /= 1000
+        return datetime.fromtimestamp(numeric, tz=timezone.utc)
+    except (ValueError, TypeError, OSError, OverflowError):
+        pass
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        # Ensure the result is always timezone-aware so callers can safely subtract.
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except (ValueError, TypeError):
+        return None
+
+
 def _find_temporal_overlap(mems1: List[Dict], mems2: List[Dict]) -> int:
     """Count pairs from two sets that occurred within CROSS_DOMAIN_WINDOW_S."""
     overlap = 0
     for m1 in mems1:
         for m2 in mems2:
-            try:
-                t1 = datetime.fromisoformat(str(m1["timestamp"]).replace("Z", "+00:00"))
-                t2 = datetime.fromisoformat(str(m2["timestamp"]).replace("Z", "+00:00"))
+            t1 = _parse_timestamp(m1.get("timestamp"))
+            t2 = _parse_timestamp(m2.get("timestamp"))
+            if t1 is not None and t2 is not None:
                 if abs((t1 - t2).total_seconds()) < CROSS_DOMAIN_WINDOW_S:
                     overlap += 1
-            except (ValueError, KeyError, TypeError):
-                pass
     return overlap
 
 
