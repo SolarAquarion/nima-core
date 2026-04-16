@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 # Serializes ``sqlite_vec.load(conn)`` across threads. Extension
 # loading mutates shared SQLite extension-registry state; if two
@@ -1708,3 +1708,251 @@ def boost_survivor(
         """,
         (new_strength, now_ms, memory_id),
     )
+
+
+# ---------------------------------------------------------------------------
+# Graph Repository support — entity/edge operations
+# ---------------------------------------------------------------------------
+
+
+def clear_graph(conn: Any) -> None:
+    """Clear all graph data (entities, edges, memory_entities)."""
+    conn.execute("DELETE FROM memory_entities")
+    conn.execute("DELETE FROM edges")
+    conn.execute("DELETE FROM entities")
+    conn.execute("DELETE FROM ner_extraction_log")
+    conn.commit()
+
+
+def get_graph_entity(conn: Any, entity_id: int) -> Optional[Dict[str, Any]]:
+    """Get entity by ID."""
+    import json as _json
+    row = conn.execute(
+        "SELECT id, name, type, attributes, first_seen, last_seen, occurrence_count FROM entities WHERE id = ?",
+        (entity_id,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row[0],
+        "name": row[1],
+        "type": row[2],
+        "attributes": _json.loads(row[3]) if row[3] else {},
+        "first_seen": row[4],
+        "last_seen": row[5],
+        "occurrence_count": row[6],
+    }
+
+
+def get_graph_stats(conn: Any) -> Dict[str, int]:
+    """Get graph statistics."""
+    entity_count = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+    edge_count = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+    return {"entities": entity_count, "edges": edge_count}
+
+
+def get_unenriched_memory_entities(conn: Any, limit: int = 50) -> List[int]:
+    """Get memory IDs that need NER enrichment.
+
+    Returns memories that either have no linked entity rows at all (never
+    processed) or have linked rows where enriched_at IS NULL.
+    """
+    rows = conn.execute(
+        """
+        SELECT DISTINCT mn.id
+        FROM memory_nodes mn
+        LEFT JOIN memory_entities me ON me.memory_id = mn.id
+        WHERE mn.is_ghost = 0
+          AND (me.memory_id IS NULL OR me.enriched_at IS NULL)
+        ORDER BY mn.id
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [int(row[0]) for row in rows]
+
+
+def link_memory_to_entity(
+    conn: Any,
+    memory_id: int,
+    entity_id: int,
+    role: str,
+) -> bool:
+    """Link a memory to an entity."""
+    try:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO memory_entities (memory_id, entity_id, role, enriched_at)
+            VALUES (?, ?, ?, NULL)
+            """,
+            (memory_id, entity_id, role),
+        )
+        return True
+    except Exception:
+        return False
+
+
+def log_extraction(
+    conn: Any,
+    memory_id: int,
+    text_hash: str,
+    entities_found: int,
+    relations_found: int,
+    model_used: str,
+    latency_ms: int,
+    status: str,
+    error: Optional[str] = None,
+    entities_added: int = 0,
+    relations_added: int = 0,
+    confidence_avg: float = 1.0,
+    person_count: int = 0,
+    org_count: int = 0,
+    location_count: int = 0,
+) -> None:
+    """Log NER extraction attempt."""
+    now = int(time.time())
+    conn.execute(
+        """
+        INSERT INTO ner_extraction_log
+        (memory_id, text_hash, entities_found, relations_found, model_used,
+         latency_ms, timestamp, attempted_at, status, error, entities_added,
+         relations_added, confidence_avg, person_count, org_count, location_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            memory_id, text_hash, entities_found, relations_found, model_used,
+            latency_ms, now, now, status, error, entities_added, relations_added,
+            confidence_avg, person_count, org_count, location_count,
+        ),
+    )
+
+
+def mark_enriched(conn: Any, memory_id: int) -> None:
+    """Mark a memory as enriched."""
+    now = datetime.now().isoformat()
+    conn.execute(
+        """
+        UPDATE memory_entities
+        SET enriched_at = ?
+        WHERE memory_id = ? AND enriched_at IS NULL
+        """,
+        (now, memory_id),
+    )
+
+
+def upsert_entity(
+    conn: Any,
+    name: str,
+    entity_type: str,
+    extraction_method: str = "keyword",
+    attributes: Optional[Dict[str, Any]] = None,
+) -> Tuple[int, bool]:
+    """Upsert an entity and return (entity_id, is_new)."""
+    import json as _json
+    now = int(time.time())
+    name_lower = name.lower().strip()
+
+    row = conn.execute(
+        "SELECT id FROM entities WHERE name = ? AND type = ?",
+        (name_lower, entity_type),
+    ).fetchone()
+
+    if row:
+        entity_id = int(row[0])
+        conn.execute(
+            """
+            UPDATE entities
+            SET occurrence_count = occurrence_count + 1,
+                last_seen = ?,
+                attributes = COALESCE(?, attributes)
+            WHERE id = ?
+            """,
+            (now, _json.dumps(attributes) if attributes else None, entity_id),
+        )
+        return entity_id, False
+
+    cursor = conn.execute(
+        """
+        INSERT INTO entities
+        (name, type, attributes, first_seen, last_seen, occurrence_count)
+        VALUES (?, ?, ?, ?, ?, 1)
+        """,
+        (name_lower, entity_type, _json.dumps(attributes) if attributes else None, now, now),
+    )
+    return int(cursor.lastrowid), True
+
+
+def upsert_edge(
+    conn: Any,
+    source_id: int,
+    target_id: int,
+    relationship: str,
+    fact: Optional[str] = None,
+    directed: bool = False,
+    ner_source: Optional[str] = None,
+) -> bool:
+    """Upsert an edge between entities."""
+    edge_source = source_id
+    edge_target = target_id
+    if not directed and edge_source > edge_target:
+        edge_source, edge_target = edge_target, edge_source
+
+    existing = conn.execute(
+        """
+        SELECT id FROM edges
+        WHERE source_id = ? AND target_id = ? AND relationship = ?
+        """,
+        (edge_source, edge_target, relationship),
+    ).fetchone()
+
+    if existing:
+        conn.execute(
+            """
+            UPDATE edges
+            SET weight = weight + 1,
+                fact = COALESCE(?, fact),
+                ner_source = ?
+            WHERE id = ?
+            """,
+            (fact, 1 if ner_source else 0, existing[0]),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO edges
+            (source_id, target_id, relationship, weight, fact, directed, ner_source, timestamp)
+            VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+            """,
+            (
+                edge_source, edge_target, relationship, fact,
+                1 if directed else 0, 1 if ner_source else 0,
+                datetime.now().isoformat(),
+            ),
+        )
+    return True
+
+
+def get_connected_entities(
+    conn: Any,
+    entity_id: int,
+    limit: int = 15,
+) -> List[Dict[str, Any]]:
+    """Get entities connected to the given entity."""
+    rows = conn.execute(
+        """
+        SELECT e.id, e.name, e.type, ed.weight, ed.relationship
+        FROM edges AS ed
+        JOIN entities AS e ON (
+            CASE WHEN ed.source_id = ? THEN ed.target_id ELSE ed.source_id END = e.id
+        )
+        WHERE ed.source_id = ? OR ed.target_id = ?
+        ORDER BY ed.weight DESC
+        LIMIT ?
+        """,
+        (entity_id, entity_id, entity_id, limit),
+    ).fetchall()
+
+    return [
+        {"id": row[0], "name": row[1], "type": row[2], "weight": row[3], "relationship": row[4]}
+        for row in rows
+    ]

@@ -211,6 +211,11 @@ DELTA_GHOST_THRESH: float = _get_env_float("DELTA_GHOST_THRESH", 0.05)
 DELTA_BATCH_SIZE: int = _get_env_int("DELTA_BATCH_SIZE", 500)
 DELTA_DRY_RUN: bool = os.environ.get("DELTA_DRY_RUN", "0").strip() == "1"
 
+# ── Affect modulation ────────────────────────────────────────────────────────
+AFFECT_MODULATION_ENABLED: bool = (
+    os.environ.get("AFFECT_MODULATION_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+)
+
 # ── Session key ──────────────────────────────────────────────────────────
 OPENCLAW_SESSION_KEY: str = os.environ.get("OPENCLAW_SESSION_KEY", "cron")
 
