@@ -17,6 +17,8 @@
  *   - Deterministic: same input = same output always
  */
 
+import { LEXICON, EMOJI_AFFECTS } from "./emotion-lexicon.js";
+
 // Degree modifiers scale affect intensity
 const DEGREE_MODIFIERS = {
   // Boosters
@@ -43,129 +45,10 @@ const NEGATION_WORDS = new Set([
 // Conjunction pivots — "but" shifts weight to second clause
 const PIVOT_WORDS = new Set(["but", "however", "although", "yet", "nevertheless"]);
 
-// Emoji → affect mapping
-const EMOJI_MAP = {
-  "😡": { RAGE: 0.9 }, "🤬": { RAGE: 0.95 }, "😤": { RAGE: 0.7 },
-  "💢": { RAGE: 0.8 }, "👿": { RAGE: 0.8 },
-  "😱": { FEAR: 0.9 }, "😰": { FEAR: 0.7, PANIC: 0.5 }, "😨": { FEAR: 0.8 },
-  "😧": { FEAR: 0.6 }, "🫣": { FEAR: 0.5 },
-  "😢": { PANIC: 0.7 }, "😭": { PANIC: 0.9 }, "💔": { PANIC: 0.8 },
-  "😞": { PANIC: 0.6 }, "😔": { PANIC: 0.5 }, "🥺": { PANIC: 0.6, CARE: 0.3 },
-  "❤️": { CARE: 0.8 }, "🥰": { CARE: 0.9, LUST: 0.2 }, "😍": { CARE: 0.7, LUST: 0.4 },
-  "💕": { CARE: 0.8 }, "🤗": { CARE: 0.7 }, "💚": { CARE: 0.7 },
-  "🔥": { SEEKING: 0.6, LUST: 0.3 }, "💡": { SEEKING: 0.7 },
-  "🤔": { SEEKING: 0.6 }, "🧐": { SEEKING: 0.7 }, "✨": { SEEKING: 0.5, PLAY: 0.3 },
-  "😂": { PLAY: 0.9 }, "🤣": { PLAY: 0.95 }, "😆": { PLAY: 0.8 },
-  "😊": { PLAY: 0.5, CARE: 0.4 }, "😜": { PLAY: 0.7 }, "🎉": { PLAY: 0.8 },
-  "👍": { CARE: 0.3, PLAY: 0.2 }, "👎": { RAGE: 0.3 },
-  "🙄": { RAGE: 0.4 }, "😒": { RAGE: 0.4 },
-  "😏": { PLAY: 0.4, LUST: 0.3 }, "💀": { PLAY: 0.7 },
-  "🚀": { SEEKING: 0.7, PLAY: 0.3 }, "💪": { SEEKING: 0.5, RAGE: 0.2 },
-};
 
-// Core affect lexicon — each word maps to Panksepp affects
-// Format: { SEEKING, RAGE, FEAR, LUST, CARE, PANIC, PLAY }
-const AFFECT_LEXICON = {
-  // === RAGE / ANGER ===
-  angry: { RAGE: 0.85 }, anger: { RAGE: 0.8 }, furious: { RAGE: 0.95 },
-  mad: { RAGE: 0.7 }, rage: { RAGE: 0.95 }, hate: { RAGE: 0.85 },
-  hatred: { RAGE: 0.9 }, loathe: { RAGE: 0.85 }, despise: { RAGE: 0.85 },
-  resent: { RAGE: 0.7 }, resentment: { RAGE: 0.7 }, bitter: { RAGE: 0.6, PANIC: 0.2 },
-  frustrated: { RAGE: 0.65 }, frustrating: { RAGE: 0.65 }, frustration: { RAGE: 0.65 },
-  annoyed: { RAGE: 0.5 }, annoying: { RAGE: 0.55 }, irritated: { RAGE: 0.55 },
-  irritating: { RAGE: 0.55 }, infuriated: { RAGE: 0.9 }, outraged: { RAGE: 0.9 },
-  pissed: { RAGE: 0.8 }, piss: { RAGE: 0.7 }, pissing: { RAGE: 0.8 },
-  livid: { RAGE: 0.9 }, hostile: { RAGE: 0.7 },
-  aggressive: { RAGE: 0.6 }, enraged: { RAGE: 0.95 }, irate: { RAGE: 0.8 },
-  upset: { RAGE: 0.6, PANIC: 0.4 }, crazy: { RAGE: 0.5, PANIC: 0.3 },
-  failing: { RAGE: 0.4, PANIC: 0.3 }, broken: { RAGE: 0.4, FEAR: 0.2 },
-  wrong: { RAGE: 0.3, FEAR: 0.1 }, terrible: { RAGE: 0.5, PANIC: 0.3 },
-  awful: { RAGE: 0.5, PANIC: 0.3 }, stupid: { RAGE: 0.5 },
-  ridiculous: { RAGE: 0.55 }, unacceptable: { RAGE: 0.65 },
-  useless: { RAGE: 0.5, PANIC: 0.2 }, enough: { RAGE: 0.4 },
-  problems: { RAGE: 0.4, FEAR: 0.2 }, sucks: { RAGE: 0.6 },
-  worst: { RAGE: 0.6 }, ruined: { RAGE: 0.6, PANIC: 0.3 },
-  disaster: { RAGE: 0.5, FEAR: 0.5 }, mess: { RAGE: 0.4, PANIC: 0.2 },
-  sick: { RAGE: 0.4, PANIC: 0.3 }, tired: { RAGE: 0.3, PANIC: 0.3 },
-  dissapointed: { PANIC: 0.5, RAGE: 0.3 }, dissapoint: { PANIC: 0.5, RAGE: 0.3 },
-  disappointing: { PANIC: 0.5, RAGE: 0.3 },
-  complicated: { RAGE: 0.3, FEAR: 0.3 }, difficult: { RAGE: 0.3, FEAR: 0.2 },
-  impossible: { RAGE: 0.5, FEAR: 0.4 }, unbearable: { RAGE: 0.6, PANIC: 0.5 },
-  pathetic: { RAGE: 0.5, PANIC: 0.3 }, garbage: { RAGE: 0.6 },
-  trash: { RAGE: 0.6 }, crap: { RAGE: 0.5 }, craziness: { RAGE: 0.5, PANIC: 0.3 },
-  unbelievable: { RAGE: 0.5, SEEKING: 0.2 }, insane: { RAGE: 0.5, FEAR: 0.2 },
-  wtf: { RAGE: 0.7 }, omg: { FEAR: 0.3, SEEKING: 0.3 },
-  ugh: { RAGE: 0.4 }, argh: { RAGE: 0.5 }, ffs: { RAGE: 0.7 },
-  nope: { RAGE: 0.2 }, nah: { RAGE: 0.1 },
-  
-  // === FEAR ===
-  afraid: { FEAR: 0.8 }, scared: { FEAR: 0.85 }, terrified: { FEAR: 0.95 },
-  frightened: { FEAR: 0.8 }, anxious: { FEAR: 0.6, PANIC: 0.3 },
-  worried: { FEAR: 0.6, CARE: 0.2 }, nervous: { FEAR: 0.6 },
-  dread: { FEAR: 0.85 }, horror: { FEAR: 0.9 }, alarmed: { FEAR: 0.7 },
-  uneasy: { FEAR: 0.5 }, threatened: { FEAR: 0.7, RAGE: 0.3 },
-  vulnerable: { FEAR: 0.6, PANIC: 0.2 }, danger: { FEAR: 0.8 },
-  risky: { FEAR: 0.5 }, scary: { FEAR: 0.7 }, creepy: { FEAR: 0.6 },
-  paranoid: { FEAR: 0.7 }, panic: { FEAR: 0.5, PANIC: 0.8 },
-  
-  // === PANIC / GRIEF / SADNESS ===
-  sad: { PANIC: 0.7 }, depressed: { PANIC: 0.85 }, hopeless: { PANIC: 0.9 },
-  despair: { PANIC: 0.9 }, grief: { PANIC: 0.9, CARE: 0.2 },
-  heartbroken: { PANIC: 0.9 }, lonely: { PANIC: 0.75 }, alone: { PANIC: 0.6 },
-  abandoned: { PANIC: 0.85 }, lost: { PANIC: 0.6, FEAR: 0.2 },
-  empty: { PANIC: 0.7 }, numb: { PANIC: 0.6 }, crying: { PANIC: 0.8 },
-  miss: { PANIC: 0.5, CARE: 0.4 }, disappointed: { PANIC: 0.5, RAGE: 0.3 },
-  hurt: { PANIC: 0.6, RAGE: 0.2 }, suffering: { PANIC: 0.8 },
-  miserable: { PANIC: 0.8 }, sorry: { PANIC: 0.4, CARE: 0.3 },
-  overwhelmed: { PANIC: 0.7, FEAR: 0.3 }, exhausted: { PANIC: 0.6 },
-  
-  // === CARE / LOVE ===
-  love: { CARE: 0.9 }, kind: { CARE: 0.7 }, caring: { CARE: 0.8 },
-  gentle: { CARE: 0.6 }, compassion: { CARE: 0.85 }, empathy: { CARE: 0.8 },
-  nurture: { CARE: 0.8 }, protect: { CARE: 0.8, RAGE: 0.1 },
-  support: { CARE: 0.7 }, trust: { CARE: 0.7 }, comfort: { CARE: 0.7 },
-  safe: { CARE: 0.6 }, warm: { CARE: 0.6 }, tender: { CARE: 0.7 },
-  grateful: { CARE: 0.7, PLAY: 0.2 }, thank: { CARE: 0.6 },
-  appreciate: { CARE: 0.7 }, sweet: { CARE: 0.6 }, beautiful: { CARE: 0.6, SEEKING: 0.2 },
-  wonderful: { CARE: 0.7, PLAY: 0.3 }, precious: { CARE: 0.8 },
-  dear: { CARE: 0.7 }, adore: { CARE: 0.8, LUST: 0.1 },
-  friend: { CARE: 0.6 }, family: { CARE: 0.7 }, help: { CARE: 0.5, SEEKING: 0.3 },
-  please: { CARE: 0.3, PANIC: 0.2 },
-  
-  // === SEEKING / CURIOSITY ===
-  curious: { SEEKING: 0.8 }, interested: { SEEKING: 0.7 }, fascinated: { SEEKING: 0.85 },
-  explore: { SEEKING: 0.8 }, discover: { SEEKING: 0.8 }, learn: { SEEKING: 0.7 },
-  understand: { SEEKING: 0.7 }, wonder: { SEEKING: 0.7, PLAY: 0.2 },
-  search: { SEEKING: 0.6 }, investigate: { SEEKING: 0.7 }, research: { SEEKING: 0.7 },
-  figure: { SEEKING: 0.5 }, solve: { SEEKING: 0.6 }, build: { SEEKING: 0.6 },
-  create: { SEEKING: 0.7, PLAY: 0.2 }, design: { SEEKING: 0.6 },
-  think: { SEEKING: 0.5 }, idea: { SEEKING: 0.6 }, why: { SEEKING: 0.5 },
-  how: { SEEKING: 0.4 }, what: { SEEKING: 0.3 }, exciting: { SEEKING: 0.7, PLAY: 0.3 },
-  amazing: { SEEKING: 0.5, PLAY: 0.4 }, cool: { SEEKING: 0.4, PLAY: 0.4 },
-  try: { SEEKING: 0.5 }, fix: { SEEKING: 0.5, RAGE: 0.2 },
-  
-  // === PLAY / JOY ===
-  happy: { PLAY: 0.7, CARE: 0.2 }, joy: { PLAY: 0.85 }, fun: { PLAY: 0.8 },
-  funny: { PLAY: 0.8 }, hilarious: { PLAY: 0.9 }, laugh: { PLAY: 0.8 },
-  playful: { PLAY: 0.8 }, silly: { PLAY: 0.7 }, enjoy: { PLAY: 0.7 },
-  delight: { PLAY: 0.8 }, cheerful: { PLAY: 0.7 }, great: { PLAY: 0.5 },
-  awesome: { PLAY: 0.6, SEEKING: 0.2 }, fantastic: { PLAY: 0.7 },
-  excellent: { PLAY: 0.6 }, perfect: { PLAY: 0.6 }, nice: { PLAY: 0.4, CARE: 0.3 },
-  good: { PLAY: 0.3, CARE: 0.2 }, lol: { PLAY: 0.7 }, lmao: { PLAY: 0.8 },
-  haha: { PLAY: 0.7 }, yay: { PLAY: 0.7 }, woohoo: { PLAY: 0.8 },
-  celebrate: { PLAY: 0.7 }, win: { PLAY: 0.6, SEEKING: 0.3 },
-  
-  // === LUST / DESIRE ===
-  desire: { LUST: 0.7, SEEKING: 0.3 }, want: { LUST: 0.3, SEEKING: 0.3 },
-  need: { LUST: 0.3, PANIC: 0.2 }, crave: { LUST: 0.7 },
-  passion: { LUST: 0.6, SEEKING: 0.3 }, attract: { LUST: 0.6 },
-  sexy: { LUST: 0.8 }, hot: { LUST: 0.5 }, gorgeous: { LUST: 0.5, CARE: 0.3 },
-  tempt: { LUST: 0.6 }, obsess: { LUST: 0.5, SEEKING: 0.4 },
-};
-
-// Build lowercase lookup
+// Build lowercase lookup from the shared emotion lexicon
 const LEXICON_LOWER = {};
-for (const [word, affects] of Object.entries(AFFECT_LEXICON)) {
+for (const [word, affects] of Object.entries(LEXICON)) {
   LEXICON_LOWER[word.toLowerCase()] = affects;
 }
 
@@ -187,7 +70,7 @@ export function analyzeAffect(text) {
   const matchedWords = [];
   
   // === STEP 1: Emoji detection (before text processing) ===
-  for (const [emoji, mapping] of Object.entries(EMOJI_MAP)) {
+  for (const [emoji, mapping] of Object.entries(EMOJI_AFFECTS)) {
     const count = (text.split(emoji).length - 1);
     if (count > 0) {
       matchedWords.push({ word: emoji, type: "emoji" });

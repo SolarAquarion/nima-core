@@ -620,6 +620,45 @@ else:
 [ -n "$NIMA_IDENTITY_NAME" ] && echo "   ✅ NIMA_IDENTITY_NAME=$NIMA_IDENTITY_NAME" || echo "   ⚠️  NIMA_IDENTITY_NAME not set (falls back to NIMA_BOT_NAME)"
 echo ""
 
+# ── Feature Flags ─────────────────────────────────────────────────────────────
+echo "⚙️  Feature Flags"
+python3 -c "
+import os, sys
+
+flags = [
+    # (var, default_on, expected_on_value, critical, desc)
+    ('NER_ENABLED',                True,  '1',    True,  'NER entity extraction — memory graph enrichment'),
+    ('NIMA_NER_BACKFILL_ENABLED',  True,  '1',    True,  'NER backfill worker — enriches historical memories'),
+    ('NIMA_ENRICHMENT_WORKER_ENABLED', True, '1', True,  'Background enrichment worker'),
+    ('AFFECT_MODULATION_ENABLED',  True,  'true', True,  'Affect tone modulation in responses'),
+    ('SOMNI_ENABLED',              True,  '1',    True,  'SOMNI dream consolidation engine'),
+    ('NIMA_EMBEDDING_CACHE',       True,  '1',    True,  'Embedding cache in retriever'),
+]
+
+issues = 0
+for var, default_on, expected_on, critical, desc in flags:
+    raw = os.environ.get(var)
+    if raw is None:
+        # var not set — use the compiled-in default
+        enabled = default_on
+        source = '(default)'
+    else:
+        enabled = raw.strip().lower() in {'1', 'true', 'yes', 'on'}
+        source = f'={raw.strip()}'
+    if enabled:
+        print(f'   ✅ {var}{source}  ({desc})')
+    else:
+        icon = '❌' if critical else '⚠️ '
+        print(f'   {icon} {var} is OFF — {desc}')
+        print(f'      FIX: Add {var}={expected_on} to ~/.nima/.env')
+        if critical:
+            issues += 1
+
+sys.exit(issues)
+" 2>/dev/null
+ISSUES=$((ISSUES + $?))
+echo ""
+
 # ── LLM Configuration ────────────────────────────────────────────────────────
 echo "🤖 LLM (Precognition)"
 python3 -c "

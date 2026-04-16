@@ -171,9 +171,9 @@ NIMA_API_PORT: int = _get_env_int("NIMA_API_PORT", 8766)
 NIMA_API_HOST: str = os.environ.get("NIMA_API_HOST", "127.0.0.1")
 
 # ── NER / memory graph ──────────────────────────────────────────────────
-NER_ENABLED: bool = os.environ.get("NER_ENABLED", "") == "1"
+NER_ENABLED: bool = os.environ.get("NER_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
 NIMA_NER_BACKFILL_LIMIT: int = _get_env_int("NIMA_NER_BACKFILL_LIMIT", 50)
-NIMA_NER_BACKFILL_ENABLED: bool = os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1") == "1"
+NIMA_NER_BACKFILL_ENABLED: bool = os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
 def _get_entity_lifecycle_min_count() -> Optional[int]:
     raw = os.environ.get("ENTITY_LIFECYCLE_MIN_COUNT")
     if not raw:
@@ -220,7 +220,7 @@ AFFECT_MODULATION_ENABLED: bool = (
 OPENCLAW_SESSION_KEY: str = os.environ.get("OPENCLAW_SESSION_KEY", "cron")
 
 # ── SOMNI consolidation (uncertainty-gated dream engine) ─────────────────
-SOMNI_ENABLED: bool = os.environ.get("SOMNI_ENABLED", "1") == "1"
+SOMNI_ENABLED: bool = os.environ.get("SOMNI_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
 SOMNI_CONSOLIDATION_PERCENTILE: float = _get_env_float("SOMNI_CONSOLIDATION_PERCENTILE", 0.30)
 SOMNI_SLEEP_LEARNING_RATE: float = _get_env_float("SOMNI_SLEEP_LEARNING_RATE", 0.03)
 SOMNI_NOISE_STD: float = _get_env_float("SOMNI_NOISE_STD", 0.02)
@@ -272,3 +272,25 @@ NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD: float = _get_env_float(
 NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER: int = _get_env_int(
     "NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER", 2
 )
+NIMA_FEDERATION_PULL_LIMIT: int = _get_env_int("NIMA_FEDERATION_PULL_LIMIT", 100)
+NIMA_GATEWAY_ID: str = os.environ.get("NIMA_GATEWAY_ID", "")
+
+# ── API keys (extended) ───────────────────────────────────────────────────────
+DEEPINFRA_API_KEY: str = os.environ.get("DEEPINFRA_API_KEY", "")
+
+# ── API server (extended) ─────────────────────────────────────────────────────
+NIMA_REQUIRE_OLLAMA: bool = os.environ.get("NIMA_REQUIRE_OLLAMA", "0").strip() == "1"
+NIMA_DB_HEALTH_INTERVAL_SEC: int = _get_env_int("NIMA_DB_HEALTH_INTERVAL_SEC", 300)
+NIMA_ENRICHMENT_WORKER_ENABLED: bool = (
+    os.environ.get("NIMA_ENRICHMENT_WORKER_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
+)
+NIMA_EMBEDDING_CACHE: bool = (
+    os.environ.get("NIMA_EMBEDDING_CACHE", "1").strip().lower() in {"1", "true", "yes", "on"}
+)
+
+# ── Monitoring ────────────────────────────────────────────────────────────────
+NIMA_MONITOR_BOT_TOKEN: str = os.environ.get("NIMA_MONITOR_BOT_TOKEN", "")
+NIMA_MONITOR_CHAT_ID: str = os.environ.get("NIMA_MONITOR_CHAT_ID", "")
+
+# ── Misc / advanced ───────────────────────────────────────────────────────────
+NIMA_OMNICODER_URL: str = os.environ.get("NIMA_OMNICODER_URL", "")
