@@ -7,9 +7,10 @@
 
 ## Prerequisites
 
-- **Python 3.9+** (for database and memory processing)
+- **Python 3.10+** (for database and memory processing)
 - **Node.js 18+** (for OpenClaw hooks)
 - **OpenClaw** running
+- **uv** — auto-installed by `install.sh` if not present (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
 
 ---
 
@@ -17,9 +18,16 @@
 
 ```bash
 cd /path/to/nima-core
-./install.sh
+bash install.sh
 openclaw gateway restart
 ```
+
+`install.sh` will automatically:
+- Check Python 3.10+ and git
+- Install `uv` if not present and create a `.venv`
+- Install all Python dependencies into the venv
+- Copy the plugin to `~/.openclaw/extensions/`
+- Run `scripts/doctor.sh` to verify the installation
 
 Done. Your bot now has persistent memory.
 
@@ -250,10 +258,18 @@ Embeddings power the semantic search in memory recall.
 - **Dimensions:** 384
 - **Cost:** Free
 - **Network:** Zero external calls
-- **Setup:** None required
+- **Setup:** Included in `requirements.txt` — installed automatically by `install.sh`
+
+Core local embedding packages (all installed by `install.sh`):
+
+| Package | Purpose |
+|---------|---------|
+| `sqlite-rembed` | Local embedding pipeline (primary) |
+| `sqlite-vec` | Native vector search extension |
+| `sqlean.py` | Enhanced SQLite functions |
 
 ```bash
-# Optional: Install for better local embeddings
+# Optional: Install for higher-quality local embeddings
 pip install sentence-transformers
 ```
 
@@ -421,7 +437,7 @@ repair + enrich_and_clean pipeline above. Expected p50 on a healthy
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NIMA_DATA_DIR` | `~/.nima` | Data directory override |
+| `NIMA_HOME` | `~/.nima` | Data directory override |
 | `NIMA_CORE_PATH` | `~/.openclaw/workspace/nima-core` | Path to nima-core repo |
 | `NIMA_LLM_MODEL` | `ministral-3:14b-cloud` | Default model for all jobs |
 | `NIMA_LLM_BASE_URL` | `http://localhost:11434/v1` | Default LLM endpoint |
@@ -558,6 +574,8 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 
 > **Model selection:** Jobs read `NIMA_LLM_MODEL` and `NIMA_LLM_BASE_URL` from environment. Set in `~/.nima/.env` or shell profile. Defaults to `ministral-3:14b-cloud` at `http://localhost:11434/v1`.
+>
+> **Python path:** Jobs reference `/usr/bin/python3` with `PYTHONPATH=$NIMA_CORE_PATH`. If you prefer using the `.venv` created by `install.sh`, replace `/usr/bin/python3` with `$NIMA_CORE_PATH/.venv/bin/python3` and remove the `PYTHONPATH` prefix — the venv already includes `nima_core`.
 
 ```json
 [
@@ -708,7 +726,7 @@ NIMA can pre-warm context *before* your sessions start by predicting what topics
 
 ```text
 Every 4 hours (cron):
-  1. Read active precognitions from precognitions.sqlite
+  1. Read active precognitions from nima.db (precognitions table)
   2. Classify predictions into domains (coding, business, research, etc.)
   3. Resolve best model tier (deep/fast/balanced/vision) from openclaw.json
   4. Run preparation actions (git status, open PRs, memory recall, etc.)

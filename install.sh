@@ -92,7 +92,7 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 PYTHON_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-if (( $(echo "$PYTHON_VERSION < 3.10" | bc -l) )); then
+if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
     echo "❌ Python 3.10+ required (found $PYTHON_VERSION)"
     exit 1
 fi
@@ -138,68 +138,56 @@ else
     git checkout "$BRANCH"
 fi
 
-# Install Python dependencies
+# ── Dependency Installation (uv preferred, pip fallback) ──────────────────────
 echo ""
 echo "📦 Installing Python dependencies..."
 
-# Detect Arch Linux — pacman-managed Python blocks pip by default (PEP 668)
-_is_arch=0
-{ [ -f /etc/arch-release ] || command -v pacman >/dev/null 2>&1; } && _is_arch=1
-
-if [ -f "requirements.txt" ]; then
-    _pip_ok=0
-
-    # 1. Plain pip (works on most distros and inside active venvs)
-    if python3 -m pip install -r requirements.txt --quiet 2>/dev/null; then
-        echo "✅ Python dependencies installed"
-        _pip_ok=1
+if ! command -v uv &> /dev/null; then
+    echo "   📥 Installing uv..."
+    if curl -LsSf https://astral.sh/uv/install.sh | sh; then
+        export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+        echo "   ✅ uv installed"
+    else
+        echo "   ⚠️  uv install failed — falling back to system pip"
+        echo "      FIX: curl -LsSf https://astral.sh/uv/install.sh | sh"
     fi
+fi
 
-    # 2. --break-system-packages (Debian/Ubuntu with PEP 668 soft-block)
-    if [ $_pip_ok -eq 0 ]; then
-        if python3 -m pip install -r requirements.txt --quiet --break-system-packages 2>/dev/null; then
+if command -v uv &> /dev/null; then
+    echo "🚀 Setting up uv virtual environment..."
+    if [ ! -d ".venv" ]; then
+        echo "   📦 Creating .venv..."
+        uv venv .venv
+    fi
+    echo "   📦 Installing packages into .venv..."
+    uv pip install -e . --quiet 2>/dev/null || {
+        echo "   ⚠️  uv pip install -e . failed — retrying with verbose output..."
+        if ! uv pip install -e .; then
+            echo "   ❌ Failed to install project into uv virtualenv — aborting install."
+            exit 1
+        fi
+    }
+    if [ -f "requirements.txt" ]; then
+        uv pip install -r requirements.txt --quiet 2>/dev/null || uv pip install -r requirements.txt
+    fi
+    echo "   ✅ uv environment ready at $(pwd)/.venv"
+else
+    echo "   ⚠️  uv not available — using system Python..."
+    if [ -f "requirements.txt" ]; then
+        if python3 -m pip install -r requirements.txt --quiet 2>/dev/null; then
+            echo "✅ Python dependencies installed"
+        elif python3 -m pip install -r requirements.txt --quiet --break-system-packages 2>/dev/null; then
             echo "✅ Python dependencies installed (--break-system-packages)"
-            _pip_ok=1
-        fi
-    fi
-
-    # 3. Virtualenv fallback — works everywhere including Arch Linux where
-    #    pacman owns the system Python and pip is intentionally blocked.
-    if [ $_pip_ok -eq 0 ]; then
-        echo "   System pip blocked (PEP 668). Trying virtualenv fallback..."
-        _venv_dir="$TARGET_DIR/.venv"
-        if python3 -m venv "$_venv_dir" 2>/dev/null && \
-           "$_venv_dir/bin/pip" install -r requirements.txt --quiet 2>/dev/null; then
-            echo "✅ Python dependencies installed in virtualenv: $_venv_dir"
-            echo "   To activate manually: source $_venv_dir/bin/activate"
-            export PATH="$_venv_dir/bin:$PATH"
-            _pip_ok=1
-        fi
-    fi
-
-    if [ $_pip_ok -eq 0 ]; then
-        echo "❌ pip install failed. Please install dependencies manually:"
-        echo ""
-        if [ $_is_arch -eq 1 ]; then
-            echo "   Arch Linux detected. Recommended options:"
-            echo ""
-            echo "   a) Virtual environment (works without AUR):"
-            echo "      python3 -m venv $TARGET_DIR/.venv"
-            echo "      source $TARGET_DIR/.venv/bin/activate"
-            echo "      pip install -r requirements.txt"
-            echo ""
-            echo "   b) AUR packages (community-maintained):"
-            echo "      yay -S python-numpy python-scipy"
-            echo "      Then retry: pip install -r requirements.txt"
         else
+            echo "❌ pip install failed. Please install dependencies manually:"
             echo "   pip install -r requirements.txt"
             echo "   On Debian/Ubuntu: sudo apt-get install python3-numpy python3-scipy python3-pip"
             echo "   On macOS: brew install numpy scipy"
+            exit 1
         fi
-        exit 1
+    else
+        echo "⚠️  No requirements.txt found, skipping dependency install"
     fi
-else
-    echo "⚠️  No requirements.txt found, skipping dependency install"
 fi
 
 # ── Database Backend Selection ────────────────────────────────────────────────
@@ -231,7 +219,7 @@ REQUIRED_FILES=(
     "nima_core/storage/hybrid_search.py"
     "nima-openclaw-plugin/openclaw.plugin.json"
     "CHANGELOG.md"
-    "doctor.sh"
+    "scripts/doctor.sh"
 )
 
 for file in "${REQUIRED_FILES[@]}"; do
@@ -247,10 +235,18 @@ python3 -m py_compile nima_core/cognition/sparse_retrieval.py || exit 1
 python3 -m py_compile nima_core/storage/hybrid_search.py || exit 1
 
 # Make scripts executable
-chmod +x install.sh upgrade.sh 2>/dev/null
+chmod +x install.sh scripts/doctor.sh 2>/dev/null || true
 
 # Check version
-VERSION=$(grep -oP 'version.*?=.*?"\K[^"]+' setup.py 2>/dev/null || echo "4.0.0")
+VERSION=$(python3 -c "
+import re
+try:
+    content = open('setup.py').read()
+    m = re.search(r'version\s*=\s*[\"\']([\d.]+)[\"\']\s*,', content)
+    print(m.group(1) if m else '4.0.0')
+except Exception:
+    print('4.0.0')
+" 2>/dev/null)
 echo "✅ nima-core v$VERSION installed successfully"
 
 # Deploy unified plugin to extensions directory
@@ -274,17 +270,18 @@ fi
 # Run doctor.sh to verify everything
 echo ""
 echo "🩺 Running full health check..."
-./doctor.sh 2>&1 | tail -20
+bash scripts/doctor.sh 2>&1 | tail -20
 
 # Post-install
 echo ""
 echo "🎉 Installation complete!"
 echo ""
 echo "Verify with:"
-echo "  ./doctor.sh  # Full diagnostic"
+echo "  bash scripts/doctor.sh  # Full diagnostic"
 echo ""
 echo "Next steps:"
-echo "  1. Run doctor.sh to verify installation"
+echo "  1. Verify: bash scripts/doctor.sh"
+echo "  2. Configure cron jobs (see INSTALL.md)"
 echo "  3. Rebuild VSA: python3 nima_core/cognition/sparse_retrieval.py --rebuild"
 echo "  4. Restart OpenClaw: openclaw gateway restart"
 echo ""

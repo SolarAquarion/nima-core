@@ -43,25 +43,23 @@ CROSS_DOMAIN_WINDOW_S = 3600  # 1 hour temporal proximity
 # ── Helper functions ──────────────────────────────────────────────────────────
 
 def _parse_timestamp(ts) -> Optional[datetime]:
-    """Parse a timestamp that may be an ISO string or a Unix epoch float/int (ms or s).
-
-    Always returns a timezone-aware UTC datetime or None.
-    """
+    """Parse a timestamp that may be an ISO string or a Unix epoch integer (ms or s)."""
     if ts is None:
         return None
     try:
-        numeric = float(ts)  # float() handles "1710000000.0" that int() would reject
+        numeric = int(ts)
         # Heuristic: values > 1e10 are milliseconds, otherwise seconds.
         if numeric > 10_000_000_000:
-            numeric /= 1000
+            numeric //= 1000
         return datetime.fromtimestamp(numeric, tz=timezone.utc)
-    except (ValueError, TypeError, OSError, OverflowError):
+    except (ValueError, TypeError, OverflowError, OSError):
         pass
     try:
         dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-        # Ensure the result is always timezone-aware so callers can safely subtract.
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
         return dt
     except (ValueError, TypeError):
         return None

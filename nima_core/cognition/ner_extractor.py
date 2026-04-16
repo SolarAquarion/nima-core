@@ -254,21 +254,23 @@ class NERExtractor:
         entities = result.get("entities", [])
         relations = result.get("relations", [])
 
-        # Get valid type names from ontology — canonicalize both sides so that
-        # "Person" and "PERSON" don't incorrectly remap valid types.
+        # Get valid type names from ontology (with lowercase→canonical map for case-insensitive lookup)
         valid_entity_types = set()
+        canonical_entity_types: dict = {}
         for et in ontology.get("entity_types", []):
             if isinstance(et, dict):
-                valid_entity_types.add(et.get("name", "").strip().upper())
+                name = et.get("name", "").strip()
             else:
-                valid_entity_types.add(str(et).strip().upper())
+                name = str(et).strip()
+            valid_entity_types.add(name)
+            canonical_entity_types[name.lower()] = name
 
         valid_relation_types = set()
         for rt in ontology.get("relation_types", ontology.get("edge_types", [])):
             if isinstance(rt, dict):
-                valid_relation_types.add(rt.get("name", "").strip().upper().replace(" ", "_"))
+                valid_relation_types.add(rt.get("name", "").strip())
             else:
-                valid_relation_types.add(str(rt).strip().upper().replace(" ", "_"))
+                valid_relation_types.add(str(rt).strip())
 
         # Clean entities
         # Ground truth uses LOWERCASE entity names, so we lowercase
@@ -288,7 +290,10 @@ class NERExtractor:
                 continue
             seen_names.add(name_lower)
 
-            if valid_entity_types and etype.upper() not in valid_entity_types:
+            canonical_etype = canonical_entity_types.get(etype.lower())
+            if canonical_etype:
+                etype = canonical_etype
+            elif valid_entity_types and etype not in valid_entity_types:
                 logger.warning(
                     "Unknown entity type %r for %r — remapping to 'Concept'", etype, name
                 )

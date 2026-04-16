@@ -268,7 +268,7 @@ PY
     ERR=$(FACT error)
     if [ -n "$ERR" ] && [ "$ERR" != "?" ]; then
         echo "   ❌ probe failed: $ERR"
-        ERRORS=$((ERRORS + 1))
+        ISSUES=$((ISSUES + 1))
     else
         INTEGRITY=$(FACT integrity)
         if [ "$INTEGRITY" = "ok" ]; then
@@ -280,7 +280,7 @@ PY
             echo "           python3 scripts/ops/repair_nima_db.py --dry-run"
             echo "           python3 scripts/ops/repair_nima_db.py --execute"
             echo "           (stop the API first; see docs/operations/db-health-runbook.md)"
-            ERRORS=$((ERRORS + 1))
+            ISSUES=$((ISSUES + 1))
         fi
 
         JMODE=$(FACT journal_mode)
@@ -743,17 +743,20 @@ echo ""
 
 # ── Python Package Dependencies ──────────────────────────────────────────────
 echo "📦 Python Package Dependencies (for cron jobs)"
-python3 -c "
-import importlib, sys
+NIMA_EMBEDDER_PROVIDER="$EMBEDDER" python3 -c "
+import importlib, os, sys
+
+embedder = os.environ.get('NIMA_EMBEDDER_PROVIDER', 'local')
 
 packages = [
-    ('voyageai', '⚠️  voyageai not installed — embedding backfill will fail', 'pip install voyageai', False),
-    ('faiss', '⚠️  faiss-cpu not installed — semantic search uses brute force (slow)', 'pip install faiss-cpu', False),
-    ('sqlean', '⚠️  sqlean not installed — enhanced SQLite functions unavailable', 'pip install sqlean.py', False),
-    ('sqlite_vec', '⚠️  sqlite_vec not installed — native vector search unavailable', 'pip install sqlite-vec', False),
+    ('voyageai', 'voyageai not installed — embedding backfill will fail', 'pip install voyageai', embedder == 'voyage'),
+    ('faiss', 'faiss-cpu not installed — semantic search uses brute force (slow)', 'pip install faiss-cpu', False),
+    ('sqlean', 'sqlean not installed — enhanced SQLite functions unavailable', 'pip install sqlean.py', False),
+    ('sqlite_vec', 'sqlite_vec not installed — native vector search unavailable', 'pip install sqlite-vec', False),
+    ('sqlite_rembed', 'sqlite-rembed not installed — local embedding pipeline unavailable', 'pip install sqlite-rembed', False),
 ]
 
-issues = 0
+critical_issues = 0
 for pkg, warn_msg, fix_cmd, critical in packages:
     try:
         importlib.import_module(pkg)
@@ -762,9 +765,10 @@ for pkg, warn_msg, fix_cmd, critical in packages:
         icon = '❌' if critical else '⚠️ '
         print(f'   {icon} {warn_msg}')
         print(f'      FIX: {fix_cmd}')
-        issues += 1
+        if critical:
+            critical_issues += 1
 
-sys.exit(issues)
+sys.exit(critical_issues)
 " 2>/dev/null
 PKG_ISSUES=$?
 ISSUES=$((ISSUES + PKG_ISSUES))
