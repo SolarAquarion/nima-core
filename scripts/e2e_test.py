@@ -141,7 +141,8 @@ except Exception as e:
 # Local ollama embed test
 try:
     import requests
-    r = requests.post("http://localhost:11434/api/embeddings",
+    _ollama_base = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+    r = requests.post(f"{_ollama_base}/api/embeddings",
                       json={"model": "nomic-embed-text", "prompt": "NIMA memory system"},
                       timeout=10)
     vec = r.json().get("embedding", [])

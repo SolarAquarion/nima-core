@@ -86,9 +86,10 @@ def backfill(
         print(f"❌ Database not found: {db_path}", file=sys.stderr)
         return 0
 
+    _ollama_url = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434")
     if not is_ollama_available():
         print(
-            "❌ Ollama is not reachable at http://localhost:11434. "
+            f"❌ Ollama is not reachable at {_ollama_url}. "
             "Start Ollama and ensure nomic-embed-text is pulled.",
             file=sys.stderr,
         )

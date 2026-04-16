@@ -248,7 +248,7 @@ SOMNI_W_DRIFT: float = _get_env_float("SOMNI_W_DRIFT", 0.15)
 
 # ── Ollama endpoint ──────────────────────────────────────────────────
 NIMA_OLLAMA_BASE_URL: str = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434")
-NIMA_AFFECT_MODEL: str = os.environ.get("NIMA_AFFECT_MODEL", "llama3.2")
+NIMA_AFFECT_MODEL: str = os.environ.get("NIMA_AFFECT_MODEL", "")
 
 # ── Federation (PR4) ─────────────────────────────────────────────────
 # Role: "disabled" (default), "leaf" (push to hub), or "hub" (accept leaf connections)

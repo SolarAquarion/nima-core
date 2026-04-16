@@ -389,31 +389,39 @@ class DreamConsolidator:
         if self.dry_run or not NIMA_NER_BACKFILL_ENABLED:
             return stats
 
-        if not self.memory_graph_path.exists():
-            if verbose:
-                logger.info(
-                    "NER backfill skipped: memory graph not found at %s",
-                    self.memory_graph_path,
-                )
-            return stats
-
         try:
+            import hashlib as _hl
             from nima_core.cognition.ner_extractor import NERExtractor
             from nima_core.cognition.ontology import NIMA_ONTOLOGY
-            from nima_core.storage.memory_graph import MemoryGraph
+            from nima_core.storage.unified_db import (
+                get_unified_conn, upsert_entity, upsert_edge,
+                link_memory_to_entity, log_extraction, mark_enriched,
+            )
 
-            graph = MemoryGraph(db_path=str(self.memory_graph_path))
-            pending = graph.get_unenriched_memories(limit=DEFAULT_NER_BACKFILL_LIMIT)
-            stats["requested"] = len(pending)
-            if not pending:
+            # Read pending memories directly from nima.db.
+            # The old approach queried memory_graph.db via MemoryGraph which
+            # always returned [] because memory_graph.db has its own empty schema
+            # separate from nima.db, and was also gated on memory_graph.db existing.
+            _rconn = get_unified_conn(str(self.db_path))
+            _rows = _rconn.execute(
+                """SELECT id, text FROM memory_nodes
+                   WHERE (ner_status IS NULL OR ner_status = 'pending')
+                     AND text IS NOT NULL AND LENGTH(text) > 20
+                   ORDER BY id ASC LIMIT ?""",
+                (DEFAULT_NER_BACKFILL_LIMIT,),
+            ).fetchall()
+            _rconn.close()
+
+            pending_pairs = [(row[0], row[1]) for row in _rows]
+            stats["requested"] = len(pending_pairs)
+            if not pending_pairs:
                 return stats
 
-            memory_lookup = self._build_memory_text_lookup(memories)
             if self._knowledge_miner is None:
                 self._knowledge_miner = NERExtractor()
 
-            for memory_id in pending:
-                text = memory_lookup.get(memory_id, "").strip()
+            for memory_id, text in pending_pairs:
+                text = text.strip()
                 if not text:
                     stats["skipped"] += 1
                     continue
@@ -422,15 +430,44 @@ class DreamConsolidator:
                 try:
                     result = self._knowledge_miner.extract(text, NIMA_ONTOLOGY)
                     latency_ms = int((time.perf_counter() - started) * 1000)
-                    graph._log_ner_extraction(
-                        memory_id,
-                        text,
-                        result,
+                    text_hash = _hl.sha256(text.encode()).hexdigest()[:16]
+                    entities = result.get("entities", [])
+                    relations = result.get("relations", [])
+
+                    _wconn = get_unified_conn(str(self.db_path))
+                    _entity_id_map: dict = {}
+                    for ent in entities:
+                        _name = str(ent.get("name", "")).strip()
+                        _etype = str(ent.get("type", "Entity")).strip() or "Entity"
+                        if not _name:
+                            continue
+                        _eid, _ = upsert_entity(_wconn, _name, _etype, extraction_method="ner")
+                        _entity_id_map[_name.lower()] = _eid
+                        link_memory_to_entity(_wconn, memory_id, _eid)
+                    for rel in relations:
+                        _src = _entity_id_map.get(str(rel.get("source", "")).lower())
+                        _tgt = _entity_id_map.get(str(rel.get("target", "")).lower())
+                        _rtype = str(rel.get("type", "RELATED_TO"))
+                        if _src and _tgt:
+                            upsert_edge(_wconn, _src, _tgt, _rtype)
+                    log_extraction(
+                        _wconn, memory_id, text_hash,
+                        entities_found=len(entities),
+                        relations_found=len(relations),
+                        model_used="nima-ner",
                         latency_ms=latency_ms,
+                        status="success",
                     )
-                    graph.apply_ner_enrichment(memory_id, result)
+                    mark_enriched(_wconn, memory_id)
+                    _wconn.execute(
+                        "UPDATE memory_nodes SET ner_status = 'success' WHERE id = ?",
+                        (memory_id,),
+                    )
+                    _wconn.commit()
+                    _wconn.close()
+
                     stats["processed"] += 1
-                    if result.get("entities") or result.get("relations"):
+                    if entities or relations:
                         stats["enriched"] += 1
                 except Exception as exc:
                     stats["failed"] += 1
@@ -440,14 +477,13 @@ class DreamConsolidator:
                         exc,
                     )
                     try:
-                        graph._log_ner_extraction(
-                            memory_id,
-                            text,
-                            {"entities": [], "relations": []},
-                            latency_ms=int((time.perf_counter() - started) * 1000),
-                            status="error",
-                            error=str(exc),
+                        _econn = get_unified_conn(str(self.db_path))
+                        _econn.execute(
+                            "UPDATE memory_nodes SET ner_status = 'error' WHERE id = ?",
+                            (memory_id,),
                         )
+                        _econn.commit()
+                        _econn.close()
                     except Exception:
                         pass
 

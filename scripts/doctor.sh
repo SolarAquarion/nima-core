@@ -10,8 +10,27 @@ echo "================================================"
 echo ""
 
 NIMA_HOME="${NIMA_HOME:-$HOME/.nima}"
-# Source user config to pick up NIMA_DB_BACKEND and other settings
-[ -f "$NIMA_HOME/.env" ] && . "$NIMA_HOME/.env"
+_DOC_ENV="$NIMA_HOME/.env"
+
+# Safe env var reader — parses .env with grep/cut instead of sourcing it.
+# Sourcing executes arbitrary shell code; this is read-only and safe.
+_read_env_doc() {
+    local key="$1"
+    [ -f "$_DOC_ENV" ] || { echo ""; return; }
+    grep -E "^${key}=" "$_DOC_ENV" 2>/dev/null | tail -1 | cut -d= -f2- | sed "s/^['\"]//;s/['\"]$//"
+}
+
+# Load vars used in bash sections from .env (env overrides take precedence)
+NIMA_EMBEDDER="${NIMA_EMBEDDER:-$(_read_env_doc "NIMA_EMBEDDER")}"
+NIMA_AFFECT_MODEL="${NIMA_AFFECT_MODEL:-$(_read_env_doc "NIMA_AFFECT_MODEL")}"
+NIMA_OLLAMA_BASE_URL="${NIMA_OLLAMA_BASE_URL:-$(_read_env_doc "NIMA_OLLAMA_BASE_URL")}"
+NIMA_OLLAMA_MODEL="${NIMA_OLLAMA_MODEL:-$(_read_env_doc "NIMA_OLLAMA_MODEL")}"
+NIMA_FEDERATION_ROLE="${NIMA_FEDERATION_ROLE:-$(_read_env_doc "NIMA_FEDERATION_ROLE")}"
+NIMA_FEDERATION_HUB_URL="${NIMA_FEDERATION_HUB_URL:-$(_read_env_doc "NIMA_FEDERATION_HUB_URL")}"
+NIMA_FEDERATION_NODE_ID="${NIMA_FEDERATION_NODE_ID:-$(_read_env_doc "NIMA_FEDERATION_NODE_ID")}"
+NIMA_FEDERATION_KEY_PATH="${NIMA_FEDERATION_KEY_PATH:-$(_read_env_doc "NIMA_FEDERATION_KEY_PATH")}"
+NIMA_FEDERATION_ADMIN_NODE_ID="${NIMA_FEDERATION_ADMIN_NODE_ID:-$(_read_env_doc "NIMA_FEDERATION_ADMIN_NODE_ID")}"
+
 EXTENSIONS_DIR="${EXTENSIONS_DIR:-$HOME/.openclaw/extensions}"
 CRON_FILE="${CRON_FILE:-$HOME/.openclaw/cron/jobs.json}"
 ISSUES=0
@@ -181,6 +200,31 @@ else:
     print(f'   ✅ SQLite schema: all {len(ALL_REQUIRED)} required columns present')
 conn.close()
 " 2>/dev/null || ISSUES=$((ISSUES + 1))
+
+    # Check ner_extraction_log columns (added via _ensure_column in memory_graph.py)
+    python3 -c "
+import sqlite3, sys
+conn = sqlite3.connect('$SQLITE_DB')
+tables = {r[0] for r in conn.execute(\"SELECT name FROM sqlite_master WHERE type='table'\").fetchall()}
+if 'ner_extraction_log' not in tables:
+    print('   ℹ️  ner_extraction_log not yet created (initializes on first NER run)')
+else:
+    cols = {c[1] for c in conn.execute('PRAGMA table_info(ner_extraction_log)').fetchall()}
+    REQUIRED = [
+        'memory_id', 'text_hash', 'entities_found', 'relations_found',
+        'model_used', 'latency_ms', 'timestamp', 'attempted_at',
+        'status', 'error', 'entities_added', 'relations_added',
+    ]
+    missing = [c for c in REQUIRED if c not in cols]
+    if missing:
+        print(f'   ❌ ner_extraction_log schema drift — missing columns: {\", \".join(missing)}')
+        print(f'      FIX: restart the NIMA API server (triggers _ensure_column migrations)')
+        print(f'      OR run: python3 scripts/ops/repair_ner_log.py')
+        sys.exit(1)
+    else:
+        print(f'   ✅ ner_extraction_log schema: all {len(REQUIRED)} columns present')
+conn.close()
+" 2>/dev/null || ISSUES=$((ISSUES + 1))
 else
     echo "   ⚠️  SQLite not found — run init_db.py to create it"
     echo "      FIX: python3 scripts/init_db.py --verbose"
@@ -321,6 +365,124 @@ PY
     fi
 else
     echo "   ⚠️  (skipping — no nima.db)"
+fi
+echo ""
+
+# ── Schema Validation ─────────────────────────────────────────────────────────
+echo "📋 Schema Validation (nima.db)"
+if [ -f "$NIMA_DB" ]; then
+    python3 - "$NIMA_DB" <<'PY'
+import sqlite3, sys
+
+db = sys.argv[1]
+c = sqlite3.connect(db, timeout=5.0)
+existing = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+GROUPS = {
+    "core memory":     ["memory_nodes", "memory_edges", "memory_turns",
+                        "memory_entities", "memory_kernels", "memory_affective_tags"],
+    "knowledge graph": ["entities", "edges", "entity_versions", "knowledge_relations",
+                        "entity_processing_log", "entity_affective_profiles"],
+    "scoring":         ["bayes_scores", "hebbian_edges"],
+    "embeddings":      ["embedding_cache", "dream_vectors", "tool_call_memories"],
+    "dream/insight":   ["nima_dream_runs", "nima_insights", "nima_patterns",
+                        "nima_suppressed_memories", "nima_pruner_runs",
+                        "nima_lucid_moments", "dream_memories", "somni_consolidation_runs"],
+    "federation":      ["user_groups", "admission_keys", "admission_tokens",
+                        "federation_pull_cursor"],
+    "other":           ["profiles", "response_patterns"],
+}
+
+REQUIRED_COLS = [
+    "id", "text", "embedding", "importance", "created_at", "updated_at",
+    "memory_type", "cortex", "session_key", "workspace_path", "who",
+    "core_fact", "entities", "themes", "affect_json", "affect_signal",
+    "strength", "decay_rate", "last_accessed", "recall_total", "recall_successes",
+    "bayes_confidence", "is_ghost", "fe_score", "dismissal_count",
+    "conversation_id", "turn_id", "summary", "ner_status",
+]
+
+any_missing = False
+for group, tables in GROUPS.items():
+    missing = [t for t in tables if t not in existing]
+    if missing:
+        print(f"   ❌ Missing {group} tables: {', '.join(missing)}")
+        any_missing = True
+    else:
+        print(f"   ✅ {group}: all {len(tables)} tables present")
+
+if any_missing:
+    print("")
+    print("   FIX: python3 scripts/init_db.py --verbose")
+    print("   (safe to run on existing database — uses CREATE TABLE IF NOT EXISTS)")
+
+if "memory_nodes" in existing:
+    cols = {r[1] for r in c.execute("PRAGMA table_info(memory_nodes)").fetchall()}
+    missing_cols = [col for col in REQUIRED_COLS if col not in cols]
+    if missing_cols:
+        print(f"   ❌ memory_nodes missing columns: {', '.join(missing_cols)}")
+        print("")
+        print("   FIX: python3 scripts/init_db.py --verbose")
+        print("   (safe to run on existing database — uses CREATE TABLE IF NOT EXISTS)")
+        any_missing = True
+    else:
+        print(f"   ✅ memory_nodes schema: all {len(REQUIRED_COLS)} required columns present")
+
+c.close()
+if any_missing:
+    sys.exit(1)
+PY
+    [ $? -ne 0 ] && ISSUES=$((ISSUES + 1))
+
+    if python3 - "$NIMA_DB" <<'PY' 2>/dev/null; then
+import sqlite3, sys
+db = sys.argv[1]
+c = sqlite3.connect(db, timeout=5.0)
+tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+if "memory_nodes" not in tables:
+    sys.exit(0)
+cols = {r[1] for r in c.execute("PRAGMA table_info(memory_nodes)").fetchall()}
+c.close()
+sys.exit(0 if "ner_status" in cols else 1)
+PY
+        python3 - "$NIMA_DB" <<'PY'
+import sqlite3, sys
+
+db = sys.argv[1]
+c = sqlite3.connect(db, timeout=5.0)
+total = c.execute("SELECT count(*) FROM memory_nodes").fetchone()[0]
+
+# NER backfill
+pending = c.execute("SELECT count(*) FROM memory_nodes WHERE ner_status IS NULL OR ner_status='pending'").fetchone()[0]
+if total > 0:
+    pct = int(pending * 100 / total)
+else:
+    pct = 0
+
+if pending == 0:
+    print(f"   ✅ NER backfill: all {total} memories processed")
+elif pct > 50:
+    print(f"   ⚠️  NER backfill: {pending}/{total} memories pending ({pct}%) — FIX: python3 scripts/simple_ner_backfill.py")
+    import os; open("/tmp/_nima_ner_warn", "w").close()
+else:
+    print(f"   ℹ️  NER backfill: {pending}/{total} memories still pending — RUN: python3 scripts/simple_ner_backfill.py")
+
+# Embedding gaps
+missing_emb = c.execute("SELECT count(*) FROM memory_nodes WHERE embedding IS NULL").fetchone()[0]
+if missing_emb > 0:
+    print(f"   ⚠️  {missing_emb}/{total} memories missing embeddings — FIX: python3 scripts/backfill_embeddings.py")
+    open("/tmp/_nima_emb_warn", "w").close()
+else:
+    print(f"   ✅ all {total} memories have embeddings")
+
+c.close()
+PY
+        # Count warnings from backfill checks
+        [ -f /tmp/_nima_ner_warn ] && WARNINGS=$((WARNINGS + 1)) && rm -f /tmp/_nima_ner_warn
+        [ -f /tmp/_nima_emb_warn ] && WARNINGS=$((WARNINGS + 1)) && rm -f /tmp/_nima_emb_warn
+    fi
+else
+    echo "   ⚠️  (skipping — no nima.db found)"
 fi
 echo ""
 
@@ -547,7 +709,8 @@ for name, cfg in required.items():
         print(f"   {icon_missing} {name} — NOT CONFIGURED ({tag})")
         print(f"      Purpose: {cfg['desc']}")
         print(f"      Suggested schedule: {cfg['example']} ({cfg['schedule']})")
-        print(f"      FIX: See {cfg['docs']}")
+        print(f"      FIX: ./install.sh  (wizard will offer to install missing cron jobs)")
+        print(f"           Or see {cfg['docs']} to add manually")
         if critical:
             issues += 1
 
@@ -569,7 +732,20 @@ else
     echo "   ❌ nima-memory-pruner, nima-dream-consolidation, nima-embedding-index"
     echo "   ❌ nima-precognition-miner, nima-precognitive-actions"
     echo "   ⚠️  nima-delta-scorer, nima-deduplication, lucid-memory-moments"
+    echo "   FIX: ./install.sh  (wizard will offer to install missing cron jobs)"
+    echo "        Or see INSTALL.md → 'Cron Jobs' section to add manually"
     WARNINGS=$((WARNINGS + 1))
+fi
+
+# Offer to install missing cron jobs if doctor is run interactively
+if [ -t 0 ] && [ "${CRON_COUNT:-0}" -gt 0 ] 2>/dev/null; then
+    echo ""
+    printf "   Run ./install.sh now to set up missing cron jobs? [y/N]: "
+    read -r _INSTALL_NOW
+    if [ "$_INSTALL_NOW" = "y" ] || [ "$_INSTALL_NOW" = "Y" ]; then
+        INSTALL_SH="$(dirname "$0")/../install.sh"
+        [ -f "$INSTALL_SH" ] && bash "$INSTALL_SH" || echo "   ⚠️  install.sh not found — run it manually from the nima-core directory"
+    fi
 fi
 echo ""
 
@@ -581,7 +757,7 @@ if [ -n "$NIMA_HOME" ] && [ -d "$NIMA_HOME" ]; then
     echo "   ✅ NIMA_HOME=$NIMA_HOME"
 else
     echo "   ⚠️  NIMA_HOME not set or directory missing (defaults to ~/.nima)"
-    echo "      FIX: Set NIMA_HOME in ~/.nima/.env or openclaw.json env section"
+    echo "      FIX: Add NIMA_HOME=~/.nima to ~/.nima/.env"
     WARNINGS=$((WARNINGS + 1))
 fi
 
@@ -602,6 +778,9 @@ old_vars = {
     'NIMA_STORE':           'use NIMA_DB_BACKEND instead',
     'NIMA_LLM_BASE':        'use NIMA_LLM_BASE_URL instead (missing _URL suffix)',
     'NIMA_LLM_KEY':         'use NIMA_LLM_API_KEY instead',
+    'NIMA_DB':              'use NIMA_DB_PATH instead',
+    'NIMA_SQLITE_DB':       'use NIMA_DB_PATH instead',
+    'LILU_WORKSPACE':       'use OPENCLAW_WORKSPACE instead',
 }
 found = []
 for var, note in old_vars.items():
@@ -610,14 +789,34 @@ for var, note in old_vars.items():
 if found:
     for var, note in found:
         print(f'   ⚠️  {var} is set but deprecated — {note}')
-        print(f'      FIX: Remove {var} from ~/.nima/.env and openclaw.json env')
+        print(f'      FIX: Remove {var} from ~/.nima/.env')
 else:
     print('   ✅ No deprecated env vars found')
 " 2>/dev/null
 
 # NIMA_BOT_NAME / NIMA_IDENTITY_NAME
-[ -n "$NIMA_BOT_NAME" ] && echo "   ✅ NIMA_BOT_NAME=$NIMA_BOT_NAME" || { echo "   ⚠️  NIMA_BOT_NAME not set — affect identity may show as 'agent'"; echo "      FIX: Set NIMA_BOT_NAME=<botname> in openclaw.json env"; WARNINGS=$((WARNINGS + 1)); }
+[ -n "$NIMA_BOT_NAME" ] && echo "   ✅ NIMA_BOT_NAME=$NIMA_BOT_NAME" || { echo "   ⚠️  NIMA_BOT_NAME not set — affect identity may show as 'agent'"; echo "      FIX: Add NIMA_BOT_NAME=<botname> to ~/.nima/.env"; WARNINGS=$((WARNINGS + 1)); }
 [ -n "$NIMA_IDENTITY_NAME" ] && echo "   ✅ NIMA_IDENTITY_NAME=$NIMA_IDENTITY_NAME" || echo "   ⚠️  NIMA_IDENTITY_NAME not set (falls back to NIMA_BOT_NAME)"
+echo ""
+
+# ── Security ──────────────────────────────────────────────────────────────────
+echo "🔐 Security"
+_HMAC="${NIMA_HMAC_KEY:-}"
+if [ -n "$_HMAC" ]; then
+    echo "   ✅ NIMA_HMAC_KEY: set (${#_HMAC} chars)"
+else
+    echo "   ⚠️  NIMA_HMAC_KEY not set — federation auth and signed payloads will not work"
+    echo "      FIX: openssl rand -hex 32  → add NIMA_HMAC_KEY=<value> to ~/.nima/.env"
+    WARNINGS=$((WARNINGS + 1))
+fi
+_SK="${OPENCLAW_SESSION_KEY:-}"
+if [ -n "$_SK" ] && [ "$_SK" != "cron" ] && [ "$_SK" != "change_me_random_secret" ]; then
+    echo "   ✅ OPENCLAW_SESSION_KEY: set (${#_SK} chars)"
+else
+    echo "   ⚠️  OPENCLAW_SESSION_KEY is missing or still at placeholder value"
+    echo "      FIX: openssl rand -hex 32  → add OPENCLAW_SESSION_KEY=<value> to ~/.nima/.env"
+    WARNINGS=$((WARNINGS + 1))
+fi
 echo ""
 
 # ── Feature Flags ─────────────────────────────────────────────────────────────
@@ -660,27 +859,47 @@ ISSUES=$((ISSUES + $?))
 echo ""
 
 # ── LLM Configuration ────────────────────────────────────────────────────────
-echo "🤖 LLM (Precognition)"
+echo "🤖 LLM (Precognition & Enrichment)"
 python3 -c "
-import os, urllib.request, json, sys
+import os, sys
 
 provider  = os.environ.get('NIMA_LLM_PROVIDER', '')
 api_key   = os.environ.get('NIMA_LLM_API_KEY', '') or os.environ.get('OPENAI_API_KEY', '')
-base_url  = os.environ.get('NIMA_LLM_BASE_URL', 'https://api.openai.com/v1')
-model     = os.environ.get('NIMA_LLM_MODEL', 'gpt-4o-mini')
+base_url  = os.environ.get('NIMA_LLM_BASE_URL', '')
+model     = os.environ.get('NIMA_LLM_MODEL', '')
+distill   = os.environ.get('NIMA_DISTILL_MODEL', '')
 
 if not api_key:
     print('   ❌ No LLM API key found (NIMA_LLM_API_KEY or OPENAI_API_KEY)')
-    print('      Precognition mining will fail silently without an LLM key.')
-    print('      FIX: Set NIMA_LLM_API_KEY in openclaw.json env section')
-    print('           and NIMA_LLM_BASE_URL / NIMA_LLM_MODEL for non-OpenAI providers')
+    print('      Precognition mining and enrichment will fail without an LLM key.')
+    print('      FIX: Add NIMA_LLM_API_KEY=<key> to ~/.nima/.env')
+    print('           Add NIMA_LLM_BASE_URL and NIMA_LLM_MODEL for non-OpenAI providers')
     sys.exit(1)
 
 print(f'   ✅ NIMA_LLM_API_KEY: set ({len(api_key)} chars)')
-print(f'   ✅ NIMA_LLM_BASE_URL: {base_url}')
-print(f'   ✅ NIMA_LLM_MODEL: {model}')
+if base_url:
+    print(f'   ✅ NIMA_LLM_BASE_URL: {base_url}')
+else:
+    print('   ⚠️  NIMA_LLM_BASE_URL not set — defaulting to https://api.openai.com/v1')
+    print('      FIX: Add NIMA_LLM_BASE_URL to ~/.nima/.env if using a non-OpenAI provider')
+if model:
+    print(f'   ✅ NIMA_LLM_MODEL: {model}')
+else:
+    print('   ⚠️  NIMA_LLM_MODEL not set — will use provider default')
+    print('      FIX: Add NIMA_LLM_MODEL=<your-model> to ~/.nima/.env (e.g. gpt-4o-mini, claude-haiku-4-5-20251001, llama3.2)')
 
-# Detect provider from base_url and validate key format matches
+if distill:
+    print(f'   ✅ NIMA_DISTILL_MODEL: {distill}  (separate summarization model)')
+else:
+    print(f'   ℹ️  NIMA_DISTILL_MODEL not set — summarization uses NIMA_LLM_MODEL')
+
+# Detect provider from base_url and validate key format
+# Provider-to-default-URL mapping for detection when base_url is unset
+PROVIDER_DEFAULTS = {
+    'openai': 'https://api.openai.com/v1',
+    'anthropic': 'https://api.anthropic.com',
+}
+effective_base = base_url or PROVIDER_DEFAULTS.get(provider, 'https://api.openai.com/v1')
 KNOWN_PROVIDERS = {
     'api.openai.com':        {'name': 'OpenAI',       'key_prefix': 'sk-',      'note': None},
     'api.anthropic.com':     {'name': 'Anthropic',    'key_prefix': 'sk-ant-',  'note': None},
@@ -698,7 +917,7 @@ KNOWN_PROVIDERS = {
 
 detected = None
 for host, info in KNOWN_PROVIDERS.items():
-    if host in base_url:
+    if host in effective_base:
         detected = info
         break
 
@@ -709,16 +928,14 @@ if detected:
     if note:
         print(f'   ✅ Provider detected: {name} ({note})')
     elif prefix and not api_key.startswith(prefix):
-        print(f'   ⚠️  Provider looks like {name} (base_url: {base_url})')
+        print(f'   ⚠️  Provider looks like {name} (base_url: {effective_base})')
         print(f'      but key does not start with expected prefix \"{prefix}\"')
         print(f'      This may cause auth failures — verify NIMA_LLM_API_KEY and NIMA_LLM_BASE_URL match')
     else:
         print(f'   ✅ Provider detected: {name} — key format looks correct')
-elif 'api.openai.com' not in base_url:
-    # Unknown provider — just confirm user has set a custom base
+elif base_url and 'api.openai.com' not in base_url:
     print(f'   ✅ Custom LLM endpoint: {base_url}')
 else:
-    # Default OpenAI endpoint
     if not api_key.startswith('sk-'):
         print(f'   ⚠️  Using OpenAI endpoint but key format is unexpected (does not start with sk-)')
         print(f'      FIX: Verify NIMA_LLM_BASE_URL matches your provider')
@@ -766,7 +983,7 @@ EMBEDDER="${NIMA_EMBEDDER:-local}"
 echo "   Provider: $EMBEDDER"
 case $EMBEDDER in
     voyage)
-        [ -n "$VOYAGE_API_KEY" ] && echo "   ✅ VOYAGE_API_KEY is set" || { echo "   ❌ VOYAGE_API_KEY not set"; echo "      FIX: export VOYAGE_API_KEY=your-voyage-api-key"; ISSUES=$((ISSUES + 1)); }
+        [ -n "$VOYAGE_API_KEY" ] && echo "   ✅ VOYAGE_API_KEY is set" || { echo "   ❌ VOYAGE_API_KEY not set"; echo "      FIX: Add VOYAGE_API_KEY=pa-xxx to ~/.nima/.env"; ISSUES=$((ISSUES + 1)); }
         ;;
     openai)
         [ -n "$OPENAI_API_KEY" ] && echo "   ✅ OPENAI_API_KEY is set" || { echo "   ❌ OPENAI_API_KEY not set"; ISSUES=$((ISSUES + 1)); }
@@ -776,6 +993,77 @@ case $EMBEDDER in
         ;;
     ollama)
         echo "   ✅ Using Ollama (${NIMA_OLLAMA_MODEL:-nomic-embed-text})"
+        ;;
+esac
+echo ""
+
+# ── Affect Tagging ───────────────────────────────────────────────────────────
+echo "🧠 Affect Tagging (LLM-based)"
+AFFECT_MODEL="${NIMA_AFFECT_MODEL:-}"
+if [ -n "$AFFECT_MODEL" ]; then
+    echo "   ✅ NIMA_AFFECT_MODEL: $AFFECT_MODEL"
+    OLLAMA_BASE="${NIMA_OLLAMA_BASE_URL:-http://localhost:11434}"
+    echo "   ℹ️  NIMA_OLLAMA_BASE_URL: $OLLAMA_BASE"
+    # Quick reachability check
+    if curl -sf --max-time 2 "$OLLAMA_BASE/api/tags" > /dev/null 2>&1; then
+        echo "   ✅ Ollama reachable at $OLLAMA_BASE"
+    else
+        echo "   ⚠️  Ollama not reachable at $OLLAMA_BASE"
+        echo "      FIX: Start Ollama (ollama serve) or set NIMA_OLLAMA_BASE_URL in ~/.nima/.env"
+        WARNINGS=$((WARNINGS + 1))
+    fi
+else
+    echo "   ℹ️  NIMA_AFFECT_MODEL not set — LLM-based affect tagging disabled (opt-in)"
+    echo "      To enable: Add NIMA_AFFECT_MODEL=<ollama-model> to ~/.nima/.env (e.g. llama3.2 — requires Ollama)"
+fi
+echo ""
+
+# ── Federation ───────────────────────────────────────────────────────────────
+echo "🔗 Federation"
+_FED_ROLE="${NIMA_FEDERATION_ROLE:-disabled}"
+echo "   Role: $_FED_ROLE"
+case "$_FED_ROLE" in
+    leaf)
+        [ -n "$NIMA_FEDERATION_HUB_URL" ] \
+            && echo "   ✅ NIMA_FEDERATION_HUB_URL: $NIMA_FEDERATION_HUB_URL" \
+            || { echo "   ❌ NIMA_FEDERATION_HUB_URL not set"; echo "      FIX: Add NIMA_FEDERATION_HUB_URL=https://your-hub to ~/.nima/.env"; ISSUES=$((ISSUES + 1)); }
+        [ -n "$NIMA_FEDERATION_NODE_ID" ] \
+            && echo "   ✅ NIMA_FEDERATION_NODE_ID: $NIMA_FEDERATION_NODE_ID" \
+            || { echo "   ❌ NIMA_FEDERATION_NODE_ID not set"; echo "      FIX: Add NIMA_FEDERATION_NODE_ID=leaf-yourname to ~/.nima/.env"; ISSUES=$((ISSUES + 1)); }
+        _FED_KEY="${NIMA_FEDERATION_KEY_PATH:-$HOME/.nima/federation/hub.key}"
+        if [ -f "$_FED_KEY" ]; then
+            echo "   ✅ Federation key: $_FED_KEY"
+        else
+            echo "   ❌ Federation key not found: $_FED_KEY"
+            echo "      FIX: Run provisioning: python3 scripts/federation_provision_leaf.py \\"
+            echo "             --hub-url \$NIMA_FEDERATION_HUB_URL \\"
+            echo "             --node-id \$NIMA_FEDERATION_NODE_ID \\"
+            echo "             --admission-token-file -"
+            ISSUES=$((ISSUES + 1))
+        fi
+        _FED_JWT="${_FED_KEY%.key}.jwt"
+        [ -f "$_FED_JWT" ] \
+            && echo "   ✅ Federation JWT: $_FED_JWT" \
+            || { echo "   ⚠️  Federation JWT not found: $_FED_JWT — provisioning may not have completed"; WARNINGS=$((WARNINGS + 1)); }
+        ;;
+    hub)
+        _FED_KEY="${NIMA_FEDERATION_KEY_PATH:-$HOME/.nima/federation/hub.key}"
+        if [ -f "$_FED_KEY" ]; then
+            echo "   ✅ Signing key: $_FED_KEY"
+        else
+            echo "   ❌ Hub signing key not found: $_FED_KEY"
+            echo "      FIX: Run ./install.sh to regenerate the key"
+            ISSUES=$((ISSUES + 1))
+        fi
+        echo "   ℹ️  Admin node: ${NIMA_FEDERATION_ADMIN_NODE_ID:-nima-hub-admin}"
+        ;;
+    disabled)
+        echo "   ℹ️  Federation disabled — standalone mode"
+        ;;
+    *)
+        echo "   ⚠️  Unknown role: $_FED_ROLE"
+        echo "      FIX: Set NIMA_FEDERATION_ROLE=disabled|leaf|hub in ~/.nima/.env"
+        WARNINGS=$((WARNINGS + 1))
         ;;
 esac
 echo ""
@@ -966,6 +1254,69 @@ except Exception as e:
 PYEOF
 if [ $? -ne 0 ]; then
     WARNINGS=$((WARNINGS + 1))
+fi
+echo ""
+
+# ── API Server Service ───────────────────────────────────────────────────────
+echo "🖥️  API Server"
+_API_PORT="${NIMA_API_PORT:-8766}"
+if curl -sf --max-time 2 "http://localhost:$_API_PORT/health" > /dev/null 2>&1; then
+    echo "   ✅ NIMA API reachable at http://localhost:$_API_PORT"
+else
+    echo "   ⚠️  NIMA API not reachable at http://localhost:$_API_PORT"
+    _OS="$(uname -s)"
+    if [ "$_OS" = "Darwin" ]; then
+        _PLIST="$HOME/Library/LaunchAgents/com.nima.api.plist"
+        if [ -f "$_PLIST" ]; then
+            _SVC_STATUS=$(launchctl list | grep com.nima.api 2>/dev/null | awk '{print $1}')
+            if [ "$_SVC_STATUS" = "-" ]; then
+                echo "   ℹ️  launchd service installed but server is not running"
+                echo "      FIX: launchctl start com.nima.api"
+            else
+                echo "   ℹ️  launchd service installed (PID: ${_SVC_STATUS:-?})"
+                echo "      FIX: launchctl stop com.nima.api && launchctl start com.nima.api"
+            fi
+        else
+            echo "   ℹ️  No persistent service found"
+            echo "      FIX: Run ./install.sh to install as a launchd service, or start manually:"
+            echo "        python3 -m nima_core.api.server"
+        fi
+    elif [ "$_OS" = "Linux" ]; then
+        _SVC_FILE="$HOME/.config/systemd/user/nima-api.service"
+        if [ -f "$_SVC_FILE" ]; then
+            echo "   ℹ️  systemd service installed"
+            echo "      FIX: systemctl --user restart nima-api"
+        else
+            echo "   ℹ️  No persistent service found"
+            echo "      FIX: Run ./install.sh to install as a systemd service, or start manually:"
+            echo "        python3 -m nima_core.api.server"
+        fi
+    else
+        echo "      FIX: Start the API server: python3 -m nima_core.api.server"
+    fi
+    WARNINGS=$((WARNINGS + 1))
+fi
+
+# Claude Code hooks check
+_CC_SETTINGS="$HOME/.claude/settings.json"
+if [ -f "$_CC_SETTINGS" ]; then
+    _HAS_RETRIEVE=$(python3 -c "
+import json, sys
+try:
+    s = json.load(open('$_CC_SETTINGS'))
+    hooks = s.get('hooks', {})
+    found = any('nima_claude_hook' in str(h) for h in hooks.get('UserPromptSubmit', []))
+    sys.exit(0 if found else 1)
+except: sys.exit(1)
+" 2>/dev/null && echo "yes" || echo "no")
+    if [ "$_HAS_RETRIEVE" = "yes" ]; then
+        echo "   ✅ Claude Code NIMA hooks configured"
+    else
+        echo "   ℹ️  Claude Code settings found but NIMA hooks not configured"
+        echo "      FIX: Run ./install.sh to add hooks, or add manually to $HOME/.claude/settings.json"
+    fi
+else
+    echo "   ℹ️  Claude Code not detected (no ~/.claude/settings.json) — skipping hook check"
 fi
 echo ""
 

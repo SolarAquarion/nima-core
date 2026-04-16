@@ -1,0 +1,44 @@
+# NIMA API Server — Linux systemd user service
+# =============================================
+# Installed by: install.sh (Section 9 — API Service)
+# Destination:  ~/.config/systemd/user/nima-api.service
+#
+# To install manually:
+#   mkdir -p ~/.config/systemd/user
+#   cp scripts/nima-api.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nima-api
+#
+# To start/stop:
+#   systemctl --user start nima-api
+#   systemctl --user stop  nima-api
+#
+# To view logs:
+#   journalctl --user -u nima-api -f
+#
+# Restart=always means systemd restarts the server if it crashes or exits.
+# RestartSec=10 prevents crash loops from burning resources.
+
+[Unit]
+Description=NIMA Memory API Server
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=__NIMA_CORE_DIR__
+ExecStart=__PYTHON3__ -m nima_core.api.server
+Restart=always
+RestartSec=10
+Environment=PYTHONPATH=__NIMA_CORE_DIR__
+Environment=HOME=__HOME__
+Environment=PATH=__PATH__
+
+# Write logs to the systemd journal (use journalctl --user -u nima-api)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nima-api
+
+[Install]
+WantedBy=default.target

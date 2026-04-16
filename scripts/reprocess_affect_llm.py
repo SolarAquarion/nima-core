@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sqlite3
 import sys
 import time
@@ -34,6 +35,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
+
+# Resolve model and API config from env — never hardcode
+_AFFECT_MODEL = os.environ.get("NIMA_AFFECT_MODEL") or os.environ.get("NIMA_LLM_MODEL") or ""
+_OLLAMA_BASE = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+_LLM_BASE = os.environ.get("NIMA_LLM_BASE_URL", "").rstrip("/")
+_LLM_KEY = os.environ.get("NIMA_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or ""
+_LLM_PROVIDER = os.environ.get("NIMA_LLM_PROVIDER", "openai")
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -72,8 +80,8 @@ Respond with ONLY valid JSON, no explanation:
 {{"SEEKING": 0.0, "RAGE": 0.0, "FEAR": 0.0, "LUST": 0.0, "CARE": 0.0, "PANIC": 0.0, "PLAY": 0.0}}"""
 
 
-def _llm_classify(text: str, model: str, base_url: str) -> Optional[Dict[str, float]]:
-    """Classify a single text via Ollama OpenAI-compatible API."""
+def _llm_classify(text: str, model: str, base_url: str, api_key: str = "") -> Optional[Dict[str, float]]:
+    """Classify a single text via OpenAI-compatible API (Ollama or remote LLM)."""
     # Truncate very long texts
     if len(text) > 1000:
         text = text[:1000] + "..."
@@ -85,6 +93,10 @@ def _llm_classify(text: str, model: str, base_url: str) -> Optional[Dict[str, fl
     )
     prompt = CLASSIFICATION_PROMPT.format(text=safe_text)
 
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
     try:
         resp = requests.post(
             f"{base_url}/chat/completions",
@@ -94,6 +106,7 @@ def _llm_classify(text: str, model: str, base_url: str) -> Optional[Dict[str, fl
                 "temperature": 0.1,
                 "max_tokens": 150,
             },
+            headers=headers,
             timeout=30,
         )
         resp.raise_for_status()
@@ -173,9 +186,10 @@ def process_memory(
     model: str,
     base_url: str,
     dry_run: bool = True,
+    api_key: str = "",
 ) -> Optional[Dict[str, Any]]:
     """Classify and store affect for a single memory."""
-    affects = _llm_classify(text, model, base_url)
+    affects = _llm_classify(text, model, base_url, api_key)
     if not affects:
         return None
 
@@ -222,10 +236,19 @@ def run(
     dry_run: bool = True,
     reprocess_all: bool = False,
     limit: Optional[int] = None,
-    model: str = "ministral-3:14b-cloud",
-    base_url: str = "http://localhost:11434/v1",
+    model: str = _AFFECT_MODEL,
+    base_url: str = "",
+    api_key: str = _LLM_KEY,
     batch_size: int = 50,
 ):
+    if not model:
+        logger.error("No model configured. Set NIMA_AFFECT_MODEL or NIMA_LLM_MODEL in ~/.nima/.env")
+        sys.exit(1)
+
+    # Resolve base_url: prefer explicit arg, then main LLM base if set, else Ollama
+    if not base_url:
+        base_url = _LLM_BASE if _LLM_BASE else f"{_OLLAMA_BASE}/v1"
+
     logger.info("=" * 60)
     logger.info("LLM Affective Reprocessing")
     logger.info("=" * 60)
@@ -251,7 +274,7 @@ def run(
     t0 = time.time()
 
     for i, (mid, text, _who) in enumerate(memories):
-        result = process_memory(conn, mid, text, model, base_url, dry_run)
+        result = process_memory(conn, mid, text, model, base_url, dry_run, api_key)
 
         if result:
             stats["processed"] += 1
@@ -301,10 +324,12 @@ def main():
     parser.add_argument("--reprocess-all", action="store_true",
                         help="Reprocess ALL user memories, overwriting existing tags")
     parser.add_argument("--limit", type=int, help="Max memories to process")
-    parser.add_argument("--model", default="ministral-3:14b-cloud",
-                        help="Ollama model (default: ministral-3:14b-cloud)")
-    parser.add_argument("--base-url", default="http://localhost:11434/v1",
-                        help="Ollama API base URL")
+    parser.add_argument("--model", default=_AFFECT_MODEL,
+                        help=f"LLM model (env: NIMA_AFFECT_MODEL or NIMA_LLM_MODEL, current: {_AFFECT_MODEL or 'not set'})")
+    parser.add_argument("--base-url", default="",
+                        help="API base URL (env: NIMA_LLM_BASE_URL or NIMA_OLLAMA_BASE_URL; auto-detected if not set)")
+    parser.add_argument("--api-key", default=_LLM_KEY,
+                        help="API key (env: NIMA_LLM_API_KEY or OPENAI_API_KEY)")
     parser.add_argument("--batch-size", type=int, default=50)
 
     args = parser.parse_args()
@@ -315,6 +340,7 @@ def main():
         limit=args.limit,
         model=args.model,
         base_url=args.base_url,
+        api_key=args.api_key,
         batch_size=args.batch_size,
     )
 

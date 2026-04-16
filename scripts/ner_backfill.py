@@ -38,13 +38,12 @@ def _process_one(
     memory_id: int,
     text: str,
     extractor: Any,
-    graph: Any,
     ontology: Any,
     model: Optional[str],
     dry_run: bool,
     db_lock: threading.Lock,
 ) -> Dict[str, Any]:
-    """Extract NER for one memory and write results.
+    """Extract NER for one memory and write results to nima.db.
 
     LLM call runs outside the lock (parallel). DB writes hold the lock briefly.
     Returns a result dict with status, entity/relation counts, and latency.
@@ -67,10 +66,41 @@ def _process_one(
         latency_ms = int((time.perf_counter() - t0) * 1000)
 
         if not dry_run:
+            import hashlib as _hl
+            from nima_core.storage.unified_db import (
+                upsert_entity, upsert_edge, link_memory_to_entity,
+                log_extraction, mark_enriched,
+            )
+            entities = result.get("entities", [])
+            relations = result.get("relations", [])
+            text_hash = _hl.sha256(text.encode()).hexdigest()[:16]
+
             with db_lock:
-                graph._log_ner_extraction(memory_id, text, result, latency_ms=latency_ms)
-                graph.apply_ner_enrichment(memory_id, result)
                 conn = get_unified_conn()
+                entity_id_map: dict = {}
+                for ent in entities:
+                    name = str(ent.get("name", "")).strip()
+                    etype = str(ent.get("type", "Entity")).strip() or "Entity"
+                    if not name:
+                        continue
+                    eid, _ = upsert_entity(conn, name, etype, extraction_method="ner")
+                    entity_id_map[name.lower()] = eid
+                    link_memory_to_entity(conn, memory_id, eid)
+                for rel in relations:
+                    src_id = entity_id_map.get(str(rel.get("source", "")).lower())
+                    tgt_id = entity_id_map.get(str(rel.get("target", "")).lower())
+                    rtype = str(rel.get("type", "RELATED_TO"))
+                    if src_id and tgt_id:
+                        upsert_edge(conn, src_id, tgt_id, rtype)
+                log_extraction(
+                    conn, memory_id, text_hash,
+                    entities_found=len(entities),
+                    relations_found=len(relations),
+                    model_used=model or "nima-ner",
+                    latency_ms=latency_ms,
+                    status="success",
+                )
+                mark_enriched(conn, memory_id)
                 conn.execute(
                     "UPDATE memory_nodes SET ner_status='enriched' WHERE id=?", (memory_id,)
                 )
@@ -102,9 +132,7 @@ def _process_one(
 def run(batch: int, workers: int, model: Optional[str], dry_run: bool, limit: int, total_pending: int = 0) -> None:
     from nima_core.cognition.ner_extractor import NERExtractor
     from nima_core.cognition.ontology import NIMA_ONTOLOGY
-    from nima_core.storage.memory_graph import MemoryGraph
 
-    graph = MemoryGraph()  # creates memory_graph.db if needed
     extractor = NERExtractor()
     db_lock = threading.Lock()
 
@@ -129,7 +157,7 @@ def run(batch: int, workers: int, model: Optional[str], dry_run: bool, limit: in
             futures = {
                 pool.submit(
                     _process_one,
-                    memory_id, text, extractor, graph,
+                    memory_id, text, extractor,
                     NIMA_ONTOLOGY, model, dry_run, db_lock,
                 ): memory_id
                 for memory_id, text in rows

@@ -30,14 +30,14 @@ SKIP_DB=false
 UPDATE_ONLY=false
 BRANCH="main"
 
-for arg in "$@"; do
-    case $arg in
-        --force)     FORCE=true ;;
-        --dry-run)   DRY_RUN=true ;;
-        --skip-hooks) SKIP_HOOKS=true ;;
-        --skip-db)   SKIP_DB=true ;;
-        --update)    UPDATE_ONLY=true ;;
-        --branch)    shift; BRANCH="$1" ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --force)      FORCE=true; shift ;;
+        --dry-run)    DRY_RUN=true; shift ;;
+        --skip-hooks) SKIP_HOOKS=true; shift ;;
+        --skip-db)    SKIP_DB=true; shift ;;
+        --update)     UPDATE_ONLY=true; shift ;;
+        --branch)     BRANCH="${2:-main}"; shift 2 ;;
         --help|-h)
             echo "Usage: ./upgrade.sh [--force] [--dry-run] [--skip-hooks] [--skip-db]"
             echo ""
@@ -49,6 +49,7 @@ for arg in "$@"; do
             echo "  --branch BR   Branch to pull when using --update (default: main)"
             exit 0
             ;;
+        *)            shift ;;
     esac
 done
 
@@ -57,13 +58,21 @@ _set_env_var() {
     local key="$1" val="$2" envfile="$3"
     mkdir -p "$(dirname "$envfile")"
     touch "$envfile"
-    if grep -q "^${key}=" "$envfile"; then
-        sed -i.bak "s|^${key}=.*|${key}=${val}|" "$envfile" && rm -f "${envfile}.bak"
-    else
-        echo "${key}=${val}" >> "$envfile"
-    fi
+    local tmp="${envfile}.tmp.$$"
+    # Escape single quotes then wrap in single quotes for safe shell sourcing
+    local qval
+    qval="'${val//\'/\'\\\'\'}'"
+    grep -v "^${key}=" "$envfile" > "$tmp" 2>/dev/null || true
+    echo "${key}=${qval}" >> "$tmp"
+    mv "$tmp" "$envfile"
 }
 
+# ── Helper: read a key from ~/.nima/.env ─────────────────────────────────────
+_read_env_var() {
+    local key="$1" envfile="$2"
+    [ -f "$envfile" ] || { echo ""; return; }
+    grep -E "^${key}=" "$envfile" | tail -1 | cut -d= -f2- | sed "s/^['\"]//;s/['\"]$//"
+}
 
 echo "🧠 NIMA Core Upgrade → v$VERSION"
 echo "================================="
@@ -364,16 +373,67 @@ if ! $DRY_RUN; then
     
     # Check database tables
     if $HAS_SQLITE; then
-        python3 -c "
-import sqlite3
-conn = sqlite3.connect('$SQLITE_DB')
-tables = [r[0] for r in conn.execute(\"SELECT name FROM sqlite_master WHERE type='table'\").fetchall()]
-required = ['memory_nodes', 'memory_edges', 'memory_turns', 'nima_insights', 'nima_patterns', 'nima_dream_runs', 'nima_suppressed_memories', 'nima_pruner_runs', 'nima_lucid_moments']
-for t in required:
-    status = '✅' if t in tables else '❌'
-    print(f'   {status} Table: {t}')
-conn.close()
-" 2>/dev/null || echo "   ⚠️  Could not verify tables"
+        python3 - "$NIMA_HOME/memory/nima.db" <<'PY' 2>/dev/null || ALL_OK=false
+import sqlite3, sys
+
+db = sys.argv[1]
+try:
+    c = sqlite3.connect(db, timeout=5.0)
+    existing = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+except Exception as e:
+    print(f"   ⚠️  Could not open {db}: {e}")
+    sys.exit(1)
+
+GROUPS = {
+    "core memory":     ["memory_nodes", "memory_edges", "memory_turns",
+                        "memory_entities", "memory_kernels", "memory_affective_tags"],
+    "knowledge graph": ["entities", "edges", "entity_versions", "knowledge_relations",
+                        "entity_processing_log", "entity_affective_profiles"],
+    "scoring":         ["bayes_scores", "hebbian_edges"],
+    "embeddings":      ["embedding_cache", "dream_vectors", "tool_call_memories"],
+    "dream/insight":   ["nima_dream_runs", "nima_insights", "nima_patterns",
+                        "nima_suppressed_memories", "nima_pruner_runs",
+                        "nima_lucid_moments", "dream_memories", "somni_consolidation_runs"],
+    "federation":      ["user_groups", "admission_keys", "admission_tokens",
+                        "federation_pull_cursor"],
+    "other":           ["profiles", "response_patterns"],
+}
+
+REQUIRED_COLS = [
+    "id", "text", "embedding", "importance", "created_at", "updated_at",
+    "memory_type", "cortex", "session_key", "workspace_path", "who",
+    "core_fact", "entities", "themes", "affect_json", "affect_signal",
+    "strength", "decay_rate", "last_accessed", "recall_total", "recall_successes",
+    "bayes_confidence", "is_ghost", "fe_score", "dismissal_count",
+    "conversation_id", "turn_id", "summary", "ner_status",
+]
+
+any_missing = False
+for group, tables in GROUPS.items():
+    missing = [t for t in tables if t not in existing]
+    if missing:
+        print(f"   ❌ {group}: {len(missing)} missing ({', '.join(missing)})")
+        any_missing = True
+    else:
+        print(f"   ✅ {group}: all {len(tables)} tables present")
+
+if any_missing:
+    print("   FIX: python3 scripts/init_db.py --verbose")
+
+if "memory_nodes" in existing:
+    cols = {r[1] for r in c.execute("PRAGMA table_info(memory_nodes)").fetchall()}
+    missing_cols = [col for col in REQUIRED_COLS if col not in cols]
+    if missing_cols:
+        print(f"   ❌ memory_nodes missing columns: {', '.join(missing_cols)}")
+        print("   FIX: python3 scripts/init_db.py --verbose")
+        any_missing = True
+    else:
+        print(f"   ✅ memory_nodes schema: all {len(REQUIRED_COLS)} required columns present")
+
+c.close()
+if any_missing:
+    sys.exit(1)
+PY
     fi
     
     echo ""
@@ -392,4 +452,67 @@ conn.close()
 else
     echo "   [dry-run] No changes made."
     echo "   Run without --dry-run to apply."
+fi
+
+# ── New env vars check (prompt for anything unset) ────────────────────────────
+# Runs after upgrade to catch any env vars added since the last install.
+ENV_FILE="$NIMA_HOME/.env"
+if ! $DRY_RUN; then
+    echo ""
+    echo "🔧 Checking for unconfigured env vars..."
+    _MISSING=()
+
+    _chk() {
+        local _V="$1"
+        [ -z "$(_read_env_var "$_V" "$ENV_FILE")" ] && _MISSING+=("$_V")
+    }
+
+    _chk "NIMA_BOT_NAME"
+    _chk "NIMA_LLM_API_KEY"
+    _chk "NIMA_HMAC_KEY"
+    _chk "OPENCLAW_SESSION_KEY"
+    _chk "NIMA_EMBEDDER"
+
+    # Federation: only flag if role is set but required vars are missing
+    _FED_ROLE=$(_read_env_var "NIMA_FEDERATION_ROLE" "$ENV_FILE")
+    if [ "$_FED_ROLE" = "leaf" ]; then
+        [ -z "$(_read_env_var "NIMA_FEDERATION_HUB_URL" "$ENV_FILE")" ] && _MISSING+=("NIMA_FEDERATION_HUB_URL (leaf role requires hub URL)")
+        [ -z "$(_read_env_var "NIMA_FEDERATION_NODE_ID" "$ENV_FILE")" ] && _MISSING+=("NIMA_FEDERATION_NODE_ID (leaf role requires node ID)")
+        _FED_KEY=$(_read_env_var "NIMA_FEDERATION_KEY_PATH" "$ENV_FILE")
+        [ -n "$_FED_KEY" ] && [ ! -f "$_FED_KEY" ] && _MISSING+=("NIMA_FEDERATION_KEY_PATH points to missing file — run: python3 scripts/federation_provision_leaf.py")
+    elif [ "$_FED_ROLE" = "hub" ]; then
+        _FED_KEY=$(_read_env_var "NIMA_FEDERATION_KEY_PATH" "$ENV_FILE")
+        if [ -z "$_FED_KEY" ] || [ ! -f "$_FED_KEY" ]; then
+            _MISSING+=("NIMA_FEDERATION_KEY_PATH (hub role requires a signing key — run: ./install.sh)")
+        fi
+    fi
+
+    if [ ${#_MISSING[@]} -eq 0 ]; then
+        echo "   ✅ All required env vars are configured"
+        # Show federation status if active
+        if [ -n "$_FED_ROLE" ] && [ "$_FED_ROLE" != "disabled" ]; then
+            echo "   ℹ️  Federation role: $_FED_ROLE"
+        fi
+    else
+        echo "   ⚠️  The following vars are not set or incomplete in $ENV_FILE:"
+        for _V in "${_MISSING[@]}"; do
+            echo "      - $_V"
+        done
+        echo ""
+        if [ -t 0 ]; then
+            printf "   Run the env wizard now? [Y/n]: "
+            read -r _RUN_WIZARD
+        else
+            _RUN_WIZARD="n"
+            echo "   (non-interactive — run ./install.sh manually to configure)"
+        fi
+        if [[ "${_RUN_WIZARD:-Y}" =~ ^[Yy]$ ]] || [ -z "$_RUN_WIZARD" ]; then
+            echo "   Launching install wizard..."
+            bash "$SCRIPT_DIR/install.sh"
+        else
+            echo "   Run the interactive wizard when ready:"
+            echo "     cd $SCRIPT_DIR && ./install.sh"
+            echo "   The wizard is idempotent — it skips already-set values."
+        fi
+    fi
 fi

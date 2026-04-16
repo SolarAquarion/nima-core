@@ -1217,7 +1217,10 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
             _track_task(_detect_and_tag_affect(output_id, output_text))
 
             # Phase 7: async Hebbian pattern recording — fire-and-forget
-            _track_task(_record_hebbian_pattern(input_id, output_id))
+            # Skip when affect tagging is disabled: affect tags are never written
+            # without NIMA_AFFECT_MODEL, so the retry loop would burn 18 s/request.
+            if NIMA_AFFECT_MODEL:
+                _track_task(_record_hebbian_pattern(input_id, output_id))
 
         finally:
             conn.close()
@@ -1822,11 +1825,15 @@ async def _ner_via_graph_repository(memory_id: int, text: str) -> None:
     """Phase 4b: NER extraction via the canonical GraphRepository pipeline.
 
     Uses IncrementalEnricher → NERExtractor (proper ontology + LLMClient)
-    → memory_graph.db for entity storage, then flips ner_status in nima.db
+    → nima.db for entity storage, then flips ner_status in nima.db
     so the enrichment worker stops re-queuing this row.
 
+    GraphRepository wraps get_unified_conn(), which requires the unified DB
+    (nima.db) so that FK references to memory_nodes resolve correctly.
+    Passing memory_graph.db instead created an orphaned schema with an empty
+    memory_nodes table, silently dropping all entity→memory links.
+
     Replaces the old _extract_and_persist_ner which:
-      - wrote entities directly to nima.db (duplicate of memory_graph.db)
       - called the LLM without the full NIMA ontology
       - set PRAGMA journal_mode=WAL mid-connection
       - swallowed mark_ner_status errors silently
@@ -1834,10 +1841,9 @@ async def _ner_via_graph_repository(memory_id: int, text: str) -> None:
     try:
         from nima_core.storage.incremental_enrichment import IncrementalEnricher
         from nima_core.cognition.ner_extractor import NERExtractor
-        from nima_core.config import NIMA_MEMORY_GRAPH_PATH
 
         enricher = IncrementalEnricher(
-            db_path=str(NIMA_MEMORY_GRAPH_PATH),
+            db_path=str(NIMA_DB_PATH),
             ner_extractor=NERExtractor(),
         )
         # _process_memory is synchronous (blocking LLM + DB) — run off event loop.
@@ -1865,6 +1871,8 @@ async def _ner_via_graph_repository(memory_id: int, text: str) -> None:
 
 async def _detect_and_tag_affect(memory_id: int, text: str) -> None:
     """Async fire-and-forget: classify text affect via Ollama and tag memory."""
+    if not NIMA_AFFECT_MODEL:
+        return  # No model configured — skip affect tagging
     try:
         from nima_core.storage.unified_db import store_memory_affective_tag
 

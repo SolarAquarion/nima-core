@@ -51,13 +51,14 @@ def run_backfill(limit: int = 10, offset: int = 0) -> dict:
     conn = sqlite3.connect(str(NIMA_DB_PATH))
     conn.row_factory = sqlite3.Row
     
-    # Get memories
+    # Get memories that haven't been successfully processed yet
     rows = conn.execute(
         """
-        SELECT id, text, who, timestamp 
-        FROM memory_nodes 
+        SELECT id, text, who, timestamp
+        FROM memory_nodes
         WHERE is_ghost = 0 AND text IS NOT NULL AND LENGTH(text) > 20
-        ORDER BY timestamp DESC
+          AND (ner_status IS NULL OR ner_status = 'pending')
+        ORDER BY id ASC
         LIMIT ? OFFSET ?
         """,
         (limit, offset),

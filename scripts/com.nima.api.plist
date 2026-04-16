@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  NIMA API Server — macOS launchd agent
+  ======================================
+  Installed by: install.sh (Section 9 — API Service)
+  Destination:  ~/Library/LaunchAgents/com.nima.api.plist
+
+  To install manually:
+    cp scripts/com.nima.api.plist ~/Library/LaunchAgents/
+    launchctl load ~/Library/LaunchAgents/com.nima.api.plist
+
+  To start/stop:
+    launchctl start com.nima.api
+    launchctl stop  com.nima.api
+
+  To unload (disable auto-start):
+    launchctl unload ~/Library/LaunchAgents/com.nima.api.plist
+
+  KeepAlive=true means launchd restarts the server automatically if it crashes.
+  ThrottleInterval prevents a crash loop from burning resources.
+-->
+<plist version="1.0">
+<dict>
+
+  <key>Label</key>
+  <string>com.nima.api</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON3__</string>
+    <string>-m</string>
+    <string>nima_core.api.server</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__NIMA_CORE_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONPATH</key>
+    <string>__NIMA_CORE_DIR__</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+
+  <!-- Restart automatically on crash -->
+  <key>KeepAlive</key>
+  <true/>
+
+  <!-- Start at login -->
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Wait 10 s before restarting after a crash to avoid tight loops -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>__NIMA_HOME__/logs/nima-api.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__NIMA_HOME__/logs/nima-api.error.log</string>
+
+</dict>
+</plist>

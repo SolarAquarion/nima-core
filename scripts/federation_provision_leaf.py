@@ -96,8 +96,8 @@ def _parse_args() -> argparse.Namespace:
         help="Skip the post-admission ingest/retrieve round-trip.",
     )
     parser.add_argument(
-        "--ollama-url", default="http://localhost:11434",
-        help="Ollama base URL (default: http://localhost:11434).",
+        "--ollama-url", default=os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434"),
+        help="Ollama base URL (env: NIMA_OLLAMA_BASE_URL, default: http://localhost:11434)",
     )
     return parser.parse_args()
 

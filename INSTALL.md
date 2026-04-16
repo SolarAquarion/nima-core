@@ -439,8 +439,8 @@ repair + enrich_and_clean pipeline above. Expected p50 on a healthy
 |----------|---------|-------------|
 | `NIMA_HOME` | `~/.nima` | Data directory override |
 | `NIMA_CORE_PATH` | `~/.openclaw/workspace/nima-core` | Path to nima-core repo |
-| `NIMA_LLM_MODEL` | `ministral-3:14b-cloud` | Default model for all jobs |
-| `NIMA_LLM_BASE_URL` | `http://localhost:11434/v1` | Default LLM endpoint |
+| `NIMA_LLM_MODEL` | — | Model for LLM-based jobs — **required**, set in `~/.nima/.env` |
+| `NIMA_LLM_BASE_URL` | — | LLM endpoint — omit to use provider default |
 | `NIMA_LLM_PROVIDER` | `openai` | Provider type (openai, anthropic, etc.) |
 | `OLLAMA_CLOUD_API_KEY` | — | API key for cloud Ollama |
 | `NIMA_EMBEDDER` | `local` | Embedding provider: `local`, `voyage`, `openai`, `ollama` |
@@ -573,7 +573,7 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 
 Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 
-> **Model selection:** Jobs read `NIMA_LLM_MODEL` and `NIMA_LLM_BASE_URL` from environment. Set in `~/.nima/.env` or shell profile. Defaults to `ministral-3:14b-cloud` at `http://localhost:11434/v1`.
+> **Model selection:** Jobs read `NIMA_LLM_MODEL`, `NIMA_LLM_API_KEY`, `NIMA_LLM_PROVIDER`, and `NIMA_LLM_BASE_URL` from the environment at runtime. **No hardcoded defaults.** Set all four in `~/.nima/.env` before enabling LLM-based jobs. If `NIMA_LLM_MODEL` is unset, LLM-dependent jobs will fail silently.
 >
 > **Python path:** Jobs reference `/usr/bin/python3` with `PYTHONPATH=$NIMA_CORE_PATH`. If you prefer using the `.venv` created by `install.sh`, replace `/usr/bin/python3` with `$NIMA_CORE_PATH/.venv/bin/python3` and remove the `PYTHONPATH` prefix — the venv already includes `nima_core`.
 
@@ -589,7 +589,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA dream consolidation. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -c \"import sys; sys.path.insert(0,'$NIMA_CORE_PATH'); from nima_core.dream_consolidation import consolidate; r=consolidate(hours=24); print(f'Dreams: {r.get(\\\"memories_in\\\",0)} memories, {r.get(\\\"patterns\\\",0)} patterns, {r.get(\\\"insights\\\",0)} insights')\". Report the results.",
+      "message": "Run NIMA dream consolidation. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -c \"import sys; sys.path.insert(0,'$NIMA_CORE_PATH'); from nima_core.dream_consolidation import consolidate; r=consolidate(hours=24); print(f'Dreams: {r.get(\\\"memories_in\\\",0)} memories, {r.get(\\\"patterns\\\",0)} patterns, {r.get(\\\"insights\\\",0)} insights')\". Report the results.",
       "timeoutSeconds": 600
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -604,7 +604,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA memory pruning. Execute: NIMA_CAPTURE_CLI=$NIMA_CORE_PATH/scripts/capture.py NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.memory_pruner --min-age 1 --live. Report the results.",
+      "message": "Run NIMA memory pruning. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY NIMA_CAPTURE_CLI=$NIMA_CORE_PATH/scripts/capture.py PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.memory_pruner --min-age 1 --live. Report the results.",
       "timeoutSeconds": 600
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -619,7 +619,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA embedding backfill. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 $NIMA_CORE_PATH/scripts/backfill_embeddings.py --batch-size 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
+      "message": "Run NIMA embedding backfill. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 $NIMA_CORE_PATH/scripts/backfill_embeddings.py --batch-size 64. If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -634,7 +634,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA delta scoring. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
+      "message": "Run NIMA delta scoring. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.delta_scorer score. If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -649,7 +649,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognition mining. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.precognition mine. If output contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report patterns generated.",
+      "message": "Run NIMA precognition mining. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.precognition mine. If output contains \\\"status\\\": \\\"no_signal\\\", output NOTHING and stop. Otherwise report patterns generated.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -664,7 +664,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA precognitive actions preparation. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.cognition.precog_actions prepare. If output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
+      "message": "Run NIMA precognitive actions preparation. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.cognition.precog_actions prepare. If output contains \\\"status\\\": \\\"no_signal\\\" or \\\"status\\\": \\\"no_predictions\\\", output NOTHING and stop. Otherwise report winning tier, recommended model, mood, and actions completed.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -679,7 +679,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.darwinism --seeds 50. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
+      "message": "Run NIMA Darwinian deduplication. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.darwinism --seeds 50. If output contains 'no_signal' or '0 clusters', output NOTHING and stop. Otherwise report clusters found and memories ghosted.",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -694,7 +694,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA lucid memory moments. Execute: NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.lucid_moments --status. If output is empty or contains 'no_signal', output NOTHING and stop.",
+      "message": "Run NIMA lucid memory moments. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.lucid_moments --status. If output is empty or contains 'no_signal', output NOTHING and stop.",
       "timeoutSeconds": 180
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -709,12 +709,13 @@ Set these in `~/.nima/.env` or your shell profile:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `NIMA_CORE_PATH` | `~/.openclaw/workspace/nima-core` | Path to nima-core repo |
-| `NIMA_LLM_MODEL` | `ministral-3:14b-cloud` | Model for all jobs |
-| `NIMA_LLM_BASE_URL` | `http://localhost:11434/v1` | LLM endpoint |
+| `NIMA_LLM_MODEL` | — | Model for LLM-based jobs — **required**, set in `~/.nima/.env` |
+| `NIMA_LLM_API_KEY` | — | API key for LLM provider — **required**, set in `~/.nima/.env` |
+| `NIMA_LLM_BASE_URL` | — | LLM endpoint — omit to use provider default |
 | `NIMA_LLM_PROVIDER` | `openai` | Provider type |
 | `OLLAMA_CLOUD_API_KEY` | — | API key (if needed) |
 
-> **Note:** The `$VARIABLE` syntax in job messages will be resolved from the environment when the cron job runs. Ensure these are set in the cron execution context (e.g., via `~/.nima/.env` sourced by the shell, or set explicitly in openclaw.json env section).
+> **Note:** The `$VARIABLE` syntax in job messages is resolved from the environment when the cron job runs. Ensure `NIMA_LLM_MODEL`, `NIMA_LLM_API_KEY`, `NIMA_LLM_PROVIDER`, and `NIMA_LLM_BASE_URL` are set in `~/.nima/.env`. OpenClaw sources this file automatically at agent startup.
 
 After editing `jobs.json`, restart the gateway: `openclaw gateway restart`
 

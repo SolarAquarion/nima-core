@@ -27,6 +27,18 @@ Usage:
 See: https://modelcontextprotocol.io/
 """
 
-from .server import NimaMCPServer, run_server
-
 __all__ = ["NimaMCPServer", "run_server"]
+
+
+def __getattr__(name: str):
+    if name in ("NimaMCPServer", "run_server"):
+        from .server import NimaMCPServer, run_server  # noqa: PLC0415
+
+        globals()["NimaMCPServer"] = NimaMCPServer
+        globals()["run_server"] = run_server
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return __all__ + list(globals().keys())

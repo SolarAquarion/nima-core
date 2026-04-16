@@ -12,6 +12,7 @@ Environment:
 
 import argparse
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,7 +27,6 @@ import json as _json
 
 from nima_core.config import (
     NIMA_DB_PATH,
-    NIMA_MEMORY_GRAPH_PATH,
     NIMA_LLM_MODEL,
     NIMA_LLM_BASE_URL,
 )
@@ -187,8 +187,8 @@ def main():
     logger.info("NIMA Memory Graph Rebuild with NER")
     logger.info("=" * 60)
     logger.info(f"Model: {NIMA_LLM_MODEL}")
-    logger.info(f"Base URL: {NIMA_LLM_BASE_URL or 'http://localhost:11434'}")
-    logger.info(f"Memory Graph: {NIMA_MEMORY_GRAPH_PATH}")
+    _OLLAMA_DEFAULT = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434")
+    logger.info(f"Base URL: {NIMA_LLM_BASE_URL or _OLLAMA_DEFAULT}")
     logger.info(f"Database: {NIMA_DB_PATH}")
     logger.info(f"Limit: {args.limit or 'all'}")
     logger.info("=" * 60)

@@ -1809,22 +1809,42 @@ def log_extraction(
     org_count: int = 0,
     location_count: int = 0,
 ) -> None:
-    """Log NER extraction attempt."""
+    """Log NER extraction attempt.
+
+    Falls back to a minimal insert (memory_id, status, timestamp) when the
+    table is missing optional columns (e.g. older deployments that haven't
+    run repair_ner_log.py yet), so a schema mismatch never fails the caller.
+    """
     now = int(time.time())
-    conn.execute(
-        """
-        INSERT INTO ner_extraction_log
-        (memory_id, text_hash, entities_found, relations_found, model_used,
-         latency_ms, timestamp, attempted_at, status, error, entities_added,
-         relations_added, confidence_avg, person_count, org_count, location_count)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            memory_id, text_hash, entities_found, relations_found, model_used,
-            latency_ms, now, now, status, error, entities_added, relations_added,
-            confidence_avg, person_count, org_count, location_count,
-        ),
-    )
+    try:
+        conn.execute(
+            """
+            INSERT INTO ner_extraction_log
+            (memory_id, text_hash, entities_found, relations_found, model_used,
+             latency_ms, timestamp, attempted_at, status, error, entities_added,
+             relations_added, confidence_avg, person_count, org_count, location_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                memory_id, text_hash, entities_found, relations_found, model_used,
+                latency_ms, now, now, status, error, entities_added, relations_added,
+                confidence_avg, person_count, org_count, location_count,
+            ),
+        )
+    except Exception as _full_err:
+        logger.debug(
+            "log_extraction full insert failed (%s); falling back to minimal log", _full_err
+        )
+        try:
+            conn.execute(
+                """
+                INSERT INTO ner_extraction_log (memory_id, status, timestamp, attempted_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (memory_id, status, now, now),
+            )
+        except Exception as _min_err:
+            logger.warning("log_extraction minimal fallback also failed: %s", _min_err)
 
 
 def mark_enriched(conn: Any, memory_id: int) -> None:

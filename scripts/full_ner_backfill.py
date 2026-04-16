@@ -46,14 +46,20 @@ def get_total_memories() -> int:
     import sqlite3
     conn = sqlite3.connect(str(NIMA_DB_PATH))
     count = conn.execute(
-        "SELECT COUNT(*) FROM memory_nodes WHERE is_ghost = 0 AND text IS NOT NULL AND LENGTH(text) > 20"
+        """SELECT COUNT(*) FROM memory_nodes
+           WHERE is_ghost = 0 AND text IS NOT NULL AND LENGTH(text) > 20
+             AND (ner_status IS NULL OR ner_status = 'pending')"""
     ).fetchone()[0]
     conn.close()
     return count
 
 
-def run_backfill_batch(batch_size: int = 100, offset: int = 0) -> dict:
-    """Run NER backfill on a batch of memories."""
+def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
+    """Run NER backfill on a batch of memories using cursor-based pagination.
+
+    Returns (stats dict, last_seen_id). Pass last_seen_id as last_id on the
+    next call. Returns last_id unchanged when no eligible rows remain.
+    """
     import hashlib
     import sqlite3
     from nima_core.cognition.ner_extractor import NERExtractor
@@ -62,39 +68,43 @@ def run_backfill_batch(batch_size: int = 100, offset: int = 0) -> dict:
         upsert_entity, upsert_edge, link_memory_to_entity,
         log_extraction, mark_enriched,
     )
-    
+
     stats = {
         "processed": 0,
         "entities_found": 0,
         "relations_found": 0,
         "failed": 0,
     }
-    
+
     extractor = NERExtractor()
     conn = sqlite3.connect(str(NIMA_DB_PATH))
     conn.row_factory = sqlite3.Row
-    
+
     rows = conn.execute(
         """
-        SELECT id, text, who, timestamp 
-        FROM memory_nodes 
-        WHERE is_ghost = 0 AND text IS NOT NULL AND LENGTH(text) > 20
-        ORDER BY timestamp DESC
-        LIMIT ? OFFSET ?
+        SELECT id, text, who, timestamp
+        FROM memory_nodes
+        WHERE id > ?
+          AND is_ghost = 0 AND text IS NOT NULL AND LENGTH(text) > 20
+          AND (ner_status IS NULL OR ner_status = 'pending')
+        ORDER BY id ASC
+        LIMIT ?
         """,
-        (batch_size, offset),
+        (last_id, batch_size),
     ).fetchall()
-    
+
     if not rows:
         conn.close()
-        return stats
-    
-    logger.info(f"Processing batch of {len(rows)} memories (offset: {offset})...")
-    
+        return stats, last_id
+
+    logger.info(f"Processing batch of {len(rows)} memories (after id: {last_id})...")
+    last_seen_id = last_id
+
     for i, row in enumerate(rows):
         memory_id = row["id"]
         text = row["text"]
-        
+        last_seen_id = memory_id
+
         try:
             start = time.perf_counter()
             result = extractor.extract(text, NIMA_ONTOLOGY)
@@ -133,6 +143,10 @@ def run_backfill_batch(batch_size: int = 100, offset: int = 0) -> dict:
                     latency_ms=latency_ms,
                     status="success",
                 )
+                conn.execute(
+                    "UPDATE memory_nodes SET ner_status = 'success' WHERE id = ?",
+                    (memory_id,),
+                )
                 mark_enriched(conn, memory_id)
 
             stats["processed"] += 1
@@ -145,30 +159,38 @@ def run_backfill_batch(batch_size: int = 100, offset: int = 0) -> dict:
         except Exception as e:
             stats["failed"] += 1
             logger.error(f"  Memory {memory_id} failed: {e}")
-    
+            try:
+                conn.execute(
+                    "UPDATE memory_nodes SET ner_status = 'error' WHERE id = ?",
+                    (memory_id,),
+                )
+                conn.commit()
+            except Exception:
+                pass
+
     conn.close()
-    return stats
+    return stats, last_seen_id
 
 
 def main():
     parser = argparse.ArgumentParser(description="Full NER Backfill")
     parser.add_argument("--batch-size", "-b", type=int, default=100, help="Batch size")
-    parser.add_argument("--offset", "-o", type=int, default=0, help="Starting offset")
-    parser.add_argument("--limit", "-l", type=int, default=None, help="Max total memories")
+    parser.add_argument("--after-id", type=int, default=0, help="Start after this memory ID (cursor)")
+    parser.add_argument("--limit", "-l", type=int, default=None, help="Max total memories to process")
     args = parser.parse_args()
 
     total_memories = get_total_memories()
     target_memories = min(args.limit or total_memories, total_memories)
-    
+
     logger.info("=" * 70)
     logger.info("FULL NER BACKFILL - OVERNIGHT BATCH")
     logger.info("=" * 70)
     logger.info(f"Model: {NIMA_LLM_MODEL}")
     logger.info(f"Database: {NIMA_DB_PATH}")
-    logger.info(f"Total memories: {total_memories}")
+    logger.info(f"Eligible memories (pending/null): {total_memories}")
     logger.info(f"Target: {target_memories}")
     logger.info(f"Batch size: {args.batch_size}")
-    logger.info(f"Starting offset: {args.offset}")
+    logger.info(f"Starting after id: {args.after_id}")
     logger.info("=" * 70)
 
     total_stats = {
@@ -177,37 +199,37 @@ def main():
         "relations_found": 0,
         "failed": 0,
     }
-    
+
     start_time = time.time()
     batch_num = 0
-    current_offset = args.offset
-    
-    while current_offset < target_memories:
+    last_id = args.after_id
+
+    while True:
+        if args.limit and total_stats["processed"] >= target_memories:
+            break
+
         batch_num += 1
-        remaining = target_memories - current_offset
-        batch_size = min(args.batch_size, remaining)
-        
-        logger.info(f"\n--- Batch {batch_num} (offset: {current_offset}, size: {batch_size}) ---")
-        
+        logger.info(f"\n--- Batch {batch_num} (after id: {last_id}) ---")
+
         batch_start = time.time()
-        stats = run_backfill_batch(batch_size=batch_size, offset=current_offset)
+        stats, last_id = run_backfill_batch(batch_size=args.batch_size, last_id=last_id)
         batch_elapsed = time.time() - batch_start
-        
+
+        if stats["processed"] == 0:
+            break  # no more eligible memories
+
         # Accumulate stats
         for key in total_stats:
             total_stats[key] += stats[key]
-        
+
         # Progress report
         elapsed = time.time() - start_time
-        progress = (current_offset + stats["processed"]) / target_memories * 100
         avg_time_per_mem = elapsed / max(total_stats["processed"], 1)
-        eta_seconds = avg_time_per_mem * (target_memories - current_offset - stats["processed"])
-        
+        eta_seconds = avg_time_per_mem * max(target_memories - total_stats["processed"], 0)
+
         logger.info(f"Batch {batch_num} complete: {stats['processed']} processed, {stats['entities_found']} entities, {stats['relations_found']} relations ({batch_elapsed:.1f}s)")
-        logger.info(f"Progress: {progress:.1f}% | Total: {total_stats['processed']} memories | ETA: {eta_seconds/3600:.1f} hours")
-        
-        current_offset += batch_size
-        
+        logger.info(f"Total: {total_stats['processed']}/{target_memories} | ETA: {eta_seconds/3600:.1f} hours")
+
         # Small delay between batches to avoid overwhelming the system
         time.sleep(2)
     
