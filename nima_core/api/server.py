@@ -50,6 +50,7 @@ from nima_core.config import (  # noqa: E402
     NIMA_API_HOST,
     NIMA_API_PORT,
     NIMA_DB_PATH,
+    NIMA_ENRICHMENT_WORKER_ENABLED,
     NIMA_HOME,
     NIMA_LOG_LEVEL,
     NIMA_OLLAMA_BASE_URL,
@@ -197,7 +198,7 @@ async def _nima_lifespan(app: FastAPI):
     # when running short-lived integration tests or a read-only debug
     # instance).
     worker_task: Optional[asyncio.Task] = None
-    if _enrichment_worker_enabled():
+    if NIMA_ENRICHMENT_WORKER_ENABLED:
         worker_task = _track_task(_enrichment_worker_loop())
         logger.info("NIMA startup: enrichment worker started")
     else:
@@ -1645,20 +1646,6 @@ _ENRICHMENT_WORKER_BATCH_SIZE = _safe_env_int("NIMA_ENRICHMENT_BATCH", 10)
 _ENRICHMENT_WORKER_MAX_CONSEC_FAILURES = 3
 # Maximum backoff sleep between enrichment worker iterations (10 minutes).
 _ENRICHMENT_WORKER_BACKOFF_MAX = 600
-
-
-def _enrichment_worker_enabled() -> bool:
-    """Whether the enrichment worker should run on startup.
-
-    Defaults to enabled. Set NIMA_ENRICHMENT_WORKER_ENABLED=0 (or "false"
-    / "no" / "off") to skip it — useful for short-lived tests and
-    read-only debug runs where an immediate backlog scan would add
-    unwanted LLM traffic.
-    """
-    raw = os.environ.get("NIMA_ENRICHMENT_WORKER_ENABLED", "1").strip().lower()
-    # Empty string is treated as "not explicitly disabled" and falls through
-    # to the enabled default, matching the behavior when the var is unset.
-    return raw not in ("0", "false", "no", "off")
 
 
 # PR #257 review (sourcery nitpick): tighten the parameter type.

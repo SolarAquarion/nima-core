@@ -103,7 +103,7 @@ import numpy as np  # noqa: E402
 
 from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder  # noqa: E402
 from nima_core.cognition.emotion_detection import detect_affect_from_text  # noqa: E402
-from nima_core.config import NIMA_DB_PATH, NER_ENABLED, RRF_ENTITY_WEIGHT  # noqa: E402
+from nima_core.config import NIMA_DB_PATH, NIMA_EMBEDDING_CACHE, NER_ENABLED, RRF_ENTITY_WEIGHT  # noqa: E402
 from nima_core.embeddings import embed  # noqa: E402
 from nima_core.cognition.graph_retriever import GraphRetriever  # noqa: E402
 from nima_core.cognition.keyword_retriever import KeywordRetriever  # noqa: E402
@@ -703,7 +703,7 @@ class RRFRetriever:
         # <10 ms including the namespace mask and optional spatial
         # pre-filter — an order of magnitude faster than vec0.
         # Set NIMA_EMBEDDING_CACHE=0 to skip for debugging.
-        if os.environ.get("NIMA_EMBEDDING_CACHE", "1") != "0":
+        if NIMA_EMBEDDING_CACHE:
             try:
                 cache = get_embedding_cache(self._db_path)
                 hits = cache.top_k(

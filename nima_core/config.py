@@ -82,6 +82,17 @@ def _get_env_float(key: str, default: float) -> float:
         return default
 
 
+def _get_env_bool(key: str, default: bool = False) -> bool:
+    """Return *key* from the environment as ``bool``.
+
+    Accepts ``1 / true / yes / on`` (case-insensitive) as *True* and anything
+    else as *False*, mirroring the semantics used throughout NIMA feature flags.
+    Falls back to *default* when the variable is unset.
+    """
+    raw_default = "1" if default else "0"
+    return os.environ.get(key, raw_default).strip().lower() in {"1", "true", "yes", "on"}
+
+
 # ── Core paths ────────────────────────────────────────────────────────────────
 
 
@@ -171,9 +182,9 @@ NIMA_API_PORT: int = _get_env_int("NIMA_API_PORT", 8766)
 NIMA_API_HOST: str = os.environ.get("NIMA_API_HOST", "127.0.0.1")
 
 # ── NER / memory graph ──────────────────────────────────────────────────
-NER_ENABLED: bool = os.environ.get("NER_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
+NER_ENABLED: bool = _get_env_bool("NER_ENABLED", True)
 NIMA_NER_BACKFILL_LIMIT: int = _get_env_int("NIMA_NER_BACKFILL_LIMIT", 50)
-NIMA_NER_BACKFILL_ENABLED: bool = os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
+NIMA_NER_BACKFILL_ENABLED: bool = _get_env_bool("NIMA_NER_BACKFILL_ENABLED", True)
 def _get_entity_lifecycle_min_count() -> Optional[int]:
     raw = os.environ.get("ENTITY_LIFECYCLE_MIN_COUNT")
     if not raw:
@@ -212,15 +223,13 @@ DELTA_BATCH_SIZE: int = _get_env_int("DELTA_BATCH_SIZE", 500)
 DELTA_DRY_RUN: bool = os.environ.get("DELTA_DRY_RUN", "0").strip() == "1"
 
 # ── Affect modulation ────────────────────────────────────────────────────────
-AFFECT_MODULATION_ENABLED: bool = (
-    os.environ.get("AFFECT_MODULATION_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
-)
+AFFECT_MODULATION_ENABLED: bool = _get_env_bool("AFFECT_MODULATION_ENABLED", True)
 
 # ── Session key ──────────────────────────────────────────────────────────
 OPENCLAW_SESSION_KEY: str = os.environ.get("OPENCLAW_SESSION_KEY", "cron")
 
 # ── SOMNI consolidation (uncertainty-gated dream engine) ─────────────────
-SOMNI_ENABLED: bool = os.environ.get("SOMNI_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
+SOMNI_ENABLED: bool = _get_env_bool("SOMNI_ENABLED", True)
 SOMNI_CONSOLIDATION_PERCENTILE: float = _get_env_float("SOMNI_CONSOLIDATION_PERCENTILE", 0.30)
 SOMNI_SLEEP_LEARNING_RATE: float = _get_env_float("SOMNI_SLEEP_LEARNING_RATE", 0.03)
 SOMNI_NOISE_STD: float = _get_env_float("SOMNI_NOISE_STD", 0.02)
@@ -263,9 +272,7 @@ NIMA_FEDERATION_KEY_PATH: str = os.path.expanduser(os.environ.get(
 # Enabled: master switch. Threshold: cosine similarity above which two
 # rows collapse. Window multiplier: fetch top_k * N so the post-dedup
 # trim still returns top_k results even under heavy collision.
-NIMA_FEDERATION_DEDUP_ENABLED: bool = (
-    os.environ.get("NIMA_FEDERATION_DEDUP_ENABLED", "1").strip() == "1"
-)
+NIMA_FEDERATION_DEDUP_ENABLED: bool = _get_env_bool("NIMA_FEDERATION_DEDUP_ENABLED", True)
 NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD: float = _get_env_float(
     "NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD", 0.92
 )
@@ -279,18 +286,11 @@ NIMA_GATEWAY_ID: str = os.environ.get("NIMA_GATEWAY_ID", "")
 DEEPINFRA_API_KEY: str = os.environ.get("DEEPINFRA_API_KEY", "")
 
 # ── API server (extended) ─────────────────────────────────────────────────────
-NIMA_REQUIRE_OLLAMA: bool = os.environ.get("NIMA_REQUIRE_OLLAMA", "0").strip() == "1"
+NIMA_REQUIRE_OLLAMA: bool = _get_env_bool("NIMA_REQUIRE_OLLAMA", False)
 NIMA_DB_HEALTH_INTERVAL_SEC: int = _get_env_int("NIMA_DB_HEALTH_INTERVAL_SEC", 300)
-NIMA_ENRICHMENT_WORKER_ENABLED: bool = (
-    os.environ.get("NIMA_ENRICHMENT_WORKER_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
-)
-NIMA_EMBEDDING_CACHE: bool = (
-    os.environ.get("NIMA_EMBEDDING_CACHE", "1").strip().lower() in {"1", "true", "yes", "on"}
-)
+NIMA_ENRICHMENT_WORKER_ENABLED: bool = _get_env_bool("NIMA_ENRICHMENT_WORKER_ENABLED", True)
+NIMA_EMBEDDING_CACHE: bool = _get_env_bool("NIMA_EMBEDDING_CACHE", True)
 
 # ── Monitoring ────────────────────────────────────────────────────────────────
 NIMA_MONITOR_BOT_TOKEN: str = os.environ.get("NIMA_MONITOR_BOT_TOKEN", "")
 NIMA_MONITOR_CHAT_ID: str = os.environ.get("NIMA_MONITOR_CHAT_ID", "")
-
-# ── Misc / advanced ───────────────────────────────────────────────────────────
-NIMA_OMNICODER_URL: str = os.environ.get("NIMA_OMNICODER_URL", "")
