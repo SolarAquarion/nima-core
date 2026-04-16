@@ -116,8 +116,8 @@ def test_ner_extractor_extracts_with_mock_llm_response():
     # source/target so downstream dedup/equality checks are case-insensitive.
     # Ground-truth corpora use lowercase names, so the extractor mirrors that.
     assert result["entities"] == [
-        {"name": "nova", "type": "Agent", "attributes": {"agent_type": "orchestrator"}},
-        {"name": "nima", "type": "Project", "attributes": {"status": "active"}},
+        {"name": "nova", "type": "Agent", "attributes": {"agent_type": "orchestrator"}, "confidence": 1.0},
+        {"name": "nima", "type": "Project", "attributes": {"status": "active"}, "confidence": 1.0},
     ]
     assert result["relations"] == [
         {
@@ -125,6 +125,7 @@ def test_ner_extractor_extracts_with_mock_llm_response():
             "target": "nima",
             "type": "WORKS_ON",
             "fact": "Nova works on NIMA.",
+            "confidence": 1.0,
         }
     ]
     llm.chat_json.assert_called_once()

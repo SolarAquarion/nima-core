@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from nima_core.cognition.rrf_retriever import reciprocal_rank_fusion
 

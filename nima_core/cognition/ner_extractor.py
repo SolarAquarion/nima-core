@@ -11,7 +11,7 @@ from importlib import import_module
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
-from nima_core.cognition.ner_prompts import SYSTEM_PROMPT, USER_PROMPT
+from nima_core.cognition.ner_prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_WITH_CONFIDENCE, USER_PROMPT
 
 logger = logging.getLogger("mirofish.ner_extractor")
 
@@ -20,7 +20,7 @@ __all__ = [
     "NERRelation",
     "NERExtractionResult",
     "NERExtractor",
-    "KnowledgeMiner",
+    "KnowledgeMiner",  # noqa: F822 — provided via __getattr__
 ]
 
 
@@ -119,6 +119,81 @@ class NERExtractor:
         )
         return {"entities": [], "relations": []}
 
+    def extract_with_confidence(
+        self,
+        text: str,
+        ontology: Dict[str, Any],
+        model: Optional[str] = None,
+        min_confidence: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Extract entities and relations with per-item confidence scores.
+
+        Uses SYSTEM_PROMPT_WITH_CONFIDENCE so the LLM emits a confidence
+        field (0.0–1.0) on every entity and relation.  Items below
+        *min_confidence* are dropped before returning.
+
+        Args:
+            text: Input text chunk.
+            ontology: Dict with 'entity_types' and 'relation_types'.
+            model: Optional model override.
+            min_confidence: Drop items whose confidence < this threshold.
+
+        Returns:
+            Same shape as extract() but each item carries a 'confidence' key.
+        """
+        if not text or not text.strip():
+            return {"entities": [], "relations": []}
+
+        ontology_desc = self._format_ontology(ontology)
+        system_msg = SYSTEM_PROMPT_WITH_CONFIDENCE.format(ontology_description=ontology_desc)
+        user_msg = USER_PROMPT.format(text=text.strip())
+
+        messages = [
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": user_msg},
+        ]
+
+        last_error = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                result = self.llm.chat_json(
+                    messages=messages,
+                    temperature=0.1,
+                    max_tokens=4096,
+                    model=model,
+                )
+                cleaned = self._validate_and_clean(result, ontology)
+
+                if min_confidence > 0.0:
+                    cleaned["entities"] = [
+                        e for e in cleaned["entities"]
+                        if float(e.get("confidence", 1.0)) >= min_confidence
+                    ]
+                    cleaned["relations"] = [
+                        r for r in cleaned["relations"]
+                        if float(r.get("confidence", 1.0)) >= min_confidence
+                    ]
+
+                return cleaned
+
+            except ValueError as e:
+                last_error = e
+                logger.warning(
+                    "extract_with_confidence failed (attempt %d): invalid JSON — %s",
+                    attempt + 1, e,
+                )
+            except Exception as e:
+                last_error = e
+                logger.error("extract_with_confidence error: %s", e)
+                if attempt >= self.max_retries:
+                    break
+
+        logger.error(
+            "extract_with_confidence failed after %d attempts: %s",
+            self.max_retries + 1, last_error,
+        )
+        return {"entities": [], "relations": []}
+
     def _format_ontology(self, ontology: Dict[str, Any]) -> str:
         """Format ontology dict into readable text for the LLM prompt."""
         parts = []
@@ -212,11 +287,17 @@ class NERExtractor:
                 continue
             seen_names.add(name_lower)
 
+            if valid_entity_types and etype not in valid_entity_types:
+                logger.warning(
+                    "Unknown entity type %r for %r — keeping as-is", etype, name
+                )
+
             cleaned_entities.append(
                 {
                     "name": name_lower,  # LOWERCASE to match ground truth
                     "type": etype,
                     "attributes": entity.get("attributes", {}),
+                    "confidence": entity.get("confidence", 1.0),
                 }
             )
 
@@ -251,12 +332,19 @@ class NERExtractor:
                 )
                 entity_names_lower.add(target_lower)
 
+            if valid_relation_types and rtype not in valid_relation_types:
+                logger.warning(
+                    "Unknown relation type %r between %r and %r — keeping as-is",
+                    rtype, source_lower, target_lower,
+                )
+
             cleaned_relations.append(
                 {
                     "source": source_lower,
                     "target": target_lower,
                     "type": rtype,  # UPPERCASE
                     "fact": fact or f"{source_lower} {rtype} {target_lower}",
+                    "confidence": relation.get("confidence", 1.0),
                 }
             )
 

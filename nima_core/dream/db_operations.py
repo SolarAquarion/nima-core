@@ -20,7 +20,7 @@ import sqlite3
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from nima_core.config import NIMA_DREAM_MAX_MEMORIES
 
@@ -166,7 +166,8 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     try:
         rows = conn.execute("""
             SELECT id, text, summary, who, timestamp,
-                   fe_score AS importance, layer, themes, memory_type
+                   fe_score AS importance, layer, themes, memory_type,
+                   embedding, dominant_emotion, affect_json
             FROM memory_nodes
             WHERE CAST(timestamp AS INTEGER) >= ?
               AND COALESCE(fe_score, 0) >= ?
@@ -183,7 +184,8 @@ def load_memories(conn: sqlite3.Connection, hours: int) -> List[Dict]:
     try:
         rows = conn.execute("""
             SELECT id, text, summary, who, timestamp, importance,
-                   layer, themes, memory_type
+                   layer, themes, memory_type,
+                   embedding, dominant_emotion, affect_json
             FROM memories
             WHERE timestamp >= ?
               AND importance >= ?

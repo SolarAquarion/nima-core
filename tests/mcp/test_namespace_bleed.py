@@ -19,7 +19,6 @@ the namespace enforcement.
 
 from __future__ import annotations
 
-import os
 import struct
 import time
 from dataclasses import dataclass

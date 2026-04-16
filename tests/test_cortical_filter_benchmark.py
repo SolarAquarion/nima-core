@@ -22,7 +22,6 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-import pytest
 
 from nima_core.storage.unified_db import get_unified_conn
 
@@ -295,7 +294,7 @@ def test_cortical_filter_recall_benchmark():
     try:
         # Populate with synthetic data
         ground_truth = populate_synthetic_memory(db_path)
-        total_memories = sum(len(ids) for ids in ground_truth.values())
+        _total_memories = sum(len(ids) for ids in ground_truth.values())
 
         # Create retriever
         retriever = RRFRetriever(graph_db=db_path)
@@ -414,7 +413,7 @@ def test_cortical_filter_recall_benchmark():
 
         if improvement_pct > 0:
             print(f"\n✓ Cortical filter improved recall by {improvement_pct:.1f}%")
-            print(f"  (MemPalace benchmark target: ~34%)")
+            print("  (MemPalace benchmark target: ~34%)")
         else:
             print("\n⚠ No improvement observed (expected ~34% based on MemPalace)")
             print("  This may be due to small synthetic dataset or implementation issues")

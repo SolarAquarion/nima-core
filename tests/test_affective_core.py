@@ -12,11 +12,10 @@ Author: NIMA Core Team
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -31,7 +30,6 @@ from nima_core.cognition.hebbian_tuner import (
     get_tuned_learning_rate,
 )
 from nima_core.storage.unified_db import (
-    _db_path,
     get_unified_conn,
     get_entity_affective_profile,
     get_memory_affective_tag,
@@ -416,7 +414,7 @@ class TestHebbianLearning:
         conn.commit()
 
         profile1 = get_entity_affective_profile(conn, 2)
-        sig1 = profile1["affect_signature"]
+        _sig1 = profile1["affect_signature"]
 
         # Second interaction with different affect
         update_entity_affective_profile(

@@ -5,35 +5,26 @@ Extracted from memory_graph.py to separate concerns:
 - Schema/bootstrap
 - Atomic upsert operations
 - Transaction management
+
+This module is the single source of truth for all graph writes (entities,
+edges, knowledge_relations, memory_entities). All SQL runs directly against
+get_unified_conn() — no delegation to removed unified_db module-level helpers.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-import os
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from nima_core.storage.unified_db import (
-    clear_graph as clear_unified_graph,
-    get_connected_entities as get_unified_connected_entities,
-    get_graph_entity,
-    get_graph_stats,
-    get_unified_conn,
-    get_unenriched_memory_entities,
-    link_memory_to_entity as link_unified_memory_to_entity,
-    log_extraction as log_unified_extraction,
-    mark_enriched as mark_unified_enriched,
-    upsert_edge as upsert_unified_edge,
-    upsert_entity as upsert_unified_entity,
-)
+from nima_core.config import NIMA_DB_PATH as _NIMA_DB_PATH
+from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger("nima.graph_repository")
 
-_NIMA_HOME = Path(os.environ.get("NIMA_HOME", Path.home() / ".nima"))
-DB_PATH = str(
-    Path(os.environ.get("NIMA_DB_PATH", str(_NIMA_HOME / "memory" / "nima.db")))
-)
+DB_PATH = str(_NIMA_DB_PATH)
 
 
 class GraphRepository:
@@ -42,6 +33,25 @@ class GraphRepository:
 
     def get_conn(self) -> Any:
         return get_unified_conn(self.db_path)
+
+    # ------------------------------------------------------------------
+    # Entity operations
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_entity_name(name: str, entity_type: str) -> str:
+        """Normalize entity name to prevent near-duplicate storage.
+
+        For Person entities: replace underscores/hyphens between word chars
+        with spaces, collapse runs of whitespace.
+        For all types: lowercase and strip.
+        """
+        import re as _re
+        name = name.lower().strip()
+        if entity_type == "Person":
+            name = _re.sub(r"(?<=[a-z0-9])[_\-](?=[a-z0-9])", " ", name)
+            name = _re.sub(r"\s+", " ", name).strip()
+        return name
 
     def upsert_entity(
         self,
@@ -52,36 +62,158 @@ class GraphRepository:
         idempotent_key: Optional[str] = None,
         conn: Any | None = None,
     ) -> Tuple[int, bool]:
-        return upsert_unified_entity(
+        """INSERT OR IGNORE entity; return (entity_id, created: bool)."""
+        name = self._normalize_entity_name(name, entity_type)
+        own_conn = conn is None
+        if own_conn:
+            conn = get_unified_conn(self.db_path)
+        try:
+            now_ts = int(time.time())
+            attrs_json = json.dumps(attributes) if attributes else None
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO entities "
+                "(name, type, attributes, first_seen, last_seen, occurrence_count) "
+                "VALUES (?, ?, ?, ?, ?, 1)",
+                (name, entity_type, attrs_json, now_ts, now_ts),
+            )
+            if cur.lastrowid and cur.rowcount > 0:
+                if own_conn:
+                    conn.commit()
+                return (cur.lastrowid, True)
+            # Row already existed — look it up and bump occurrence_count
+            row = conn.execute(
+                "SELECT id FROM entities WHERE name=? AND type=?", (name, entity_type)
+            ).fetchone()
+            if row:
+                conn.execute(
+                    "UPDATE entities SET occurrence_count=occurrence_count+1, last_seen=? WHERE id=?",
+                    (now_ts, row[0]),
+                )
+                if own_conn:
+                    conn.commit()
+                return (row[0], False)
+            if own_conn:
+                conn.commit()
+            return (0, False)
+        finally:
+            if own_conn:
+                conn.close()
+
+    def upsert_entity_with_confidence(
+        self,
+        name: str,
+        entity_type: str,
+        confidence: Optional[float] = None,
+        attributes: Optional[Dict[str, Any]] = None,
+        conn: Any | None = None,
+    ) -> int:
+        """Upsert entity storing confidence in attributes JSON. Returns entity_id."""
+        merged_attrs = dict(attributes or {})
+        if confidence is not None:
+            merged_attrs["confidence"] = float(confidence)
+        entity_id, _ = self.upsert_entity(
             name=name,
             entity_type=entity_type,
-            extraction_method=extraction_method,
-            attributes=attributes,
-            idempotent_key=idempotent_key,
+            attributes=merged_attrs if merged_attrs else None,
             conn=conn,
-            db_path=self.db_path,
         )
+        return entity_id
 
-    def _normalize_entity_type(self, entity_type: str) -> str:
-        type_map = {
-            "person": "person",
-            "Person": "person",
-            "people": "person",
-            "agent": "person",
-            "Agent": "person",
-            "topic": "topic",
-            "Topic": "topic",
-            "concept": "topic",
-            "Concept": "topic",
-            "project": "topic",
-            "Project": "topic",
-            "emotion": "emotion",
-            "Emotion": "emotion",
-            "feeling": "emotion",
-            "event": "event",
-            "Event": "event",
-        }
-        return type_map.get(entity_type, entity_type.lower())
+    def get_entity(
+        self, name: str, entity_type: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        conn = get_unified_conn(self.db_path)
+        try:
+            if entity_type:
+                row = conn.execute(
+                    "SELECT id, name, type, attributes, first_seen, last_seen, occurrence_count "
+                    "FROM entities WHERE name=? AND type=? LIMIT 1",
+                    (name, entity_type),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id, name, type, attributes, first_seen, last_seen, occurrence_count "
+                    "FROM entities WHERE name=? ORDER BY last_seen DESC LIMIT 1",
+                    (name,),
+                ).fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0], "name": row[1], "type": row[2],
+                "attributes": row[3], "first_seen": row[4],
+                "last_seen": row[5], "occurrence_count": row[6],
+            }
+        finally:
+            conn.close()
+
+    def get_graph_entity(
+        self, name: str, entity_type: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Alias for get_entity — used by incremental_enrichment."""
+        return self.get_entity(name=name, entity_type=entity_type)
+
+    def get_memory_text(self, memory_id: int) -> Optional[str]:
+        """Return the text field of a memory_nodes row, or None."""
+        conn = get_unified_conn(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT text FROM memory_nodes WHERE id=?", (memory_id,)
+            ).fetchone()
+            return row[0] if row else None
+        finally:
+            conn.close()
+
+    def get_connected_entities(
+        self, entity_name: str, limit: int = 15
+    ) -> List[Dict[str, Any]]:
+        conn = get_unified_conn(self.db_path)
+        try:
+            rows = conn.execute(
+                """SELECT e2.id, e2.name, e2.type, ed.relationship
+                   FROM entities e1
+                   JOIN edges ed ON ed.source_id=e1.id
+                   JOIN entities e2 ON e2.id=ed.target_id
+                   WHERE e1.name=?
+                   UNION
+                   SELECT e2.id, e2.name, e2.type, ed.relationship
+                   FROM entities e1
+                   JOIN edges ed ON ed.target_id=e1.id
+                   JOIN entities e2 ON e2.id=ed.source_id
+                   WHERE e1.name=?
+                   LIMIT ?""",
+                (entity_name, entity_name, limit),
+            ).fetchall()
+            return [
+                {"id": r[0], "name": r[1], "type": r[2], "relationship": r[3]}
+                for r in rows
+            ]
+        finally:
+            conn.close()
+
+    def get_unenriched_memory_entities(self, limit: int = 50) -> List[Tuple[int, int]]:
+        conn = get_unified_conn(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT memory_id, entity_id FROM memory_entities "
+                "WHERE enriched_at IS NULL LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [(r[0], r[1]) for r in rows]
+        finally:
+            conn.close()
+
+    def get_stats(self) -> Dict[str, int]:
+        conn = get_unified_conn(self.db_path)
+        try:
+            entity_count = conn.execute("SELECT COUNT(1) FROM entities").fetchone()[0]
+            edge_count = conn.execute("SELECT COUNT(1) FROM edges").fetchone()[0]
+            return {"entity_count": entity_count, "edge_count": edge_count}
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Edge operations
+    # ------------------------------------------------------------------
 
     def upsert_edge(
         self,
@@ -93,16 +225,31 @@ class GraphRepository:
         ner_source: Any = False,
         conn: Any | None = None,
     ) -> bool:
-        return upsert_unified_edge(
-            source_id=source_id,
-            target_id=target_id,
-            relationship=relationship,
-            fact=fact,
-            directed=directed,
-            ner_source=ner_source,
-            conn=conn,
-            db_path=self.db_path,
-        )
+        """INSERT OR IGNORE edge. Returns True if a new row was inserted."""
+        own_conn = conn is None
+        if own_conn:
+            conn = get_unified_conn(self.db_path)
+        try:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO edges "
+                "(source_id, target_id, relationship, fact, directed, ner_source) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    source_id, target_id, relationship, fact,
+                    int(directed), int(bool(ner_source)),
+                ),
+            )
+            inserted = cur.rowcount > 0
+            if own_conn:
+                conn.commit()
+            return inserted
+        finally:
+            if own_conn:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # Memory–entity link operations
+    # ------------------------------------------------------------------
 
     def link_memory_to_entity(
         self,
@@ -111,23 +258,58 @@ class GraphRepository:
         role: str,
         conn: Any | None = None,
     ) -> bool:
-        return link_unified_memory_to_entity(
-            memory_id=memory_id,
-            entity_id=entity_id,
-            role=role,
-            conn=conn,
-            db_path=self.db_path,
-        )
+        own_conn = conn is None
+        if own_conn:
+            conn = get_unified_conn(self.db_path)
+        try:
+            now_ts = int(time.time())
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO memory_entities "
+                "(memory_id, entity_id, role, extracted_at) VALUES (?, ?, ?, ?)",
+                (memory_id, entity_id, role, now_ts),
+            )
+            if own_conn:
+                conn.commit()
+            return cur.rowcount > 0
+        finally:
+            if own_conn:
+                conn.close()
 
     def mark_enriched(
         self, memory_id: int, entity_id: int, conn: Any | None = None
     ) -> bool:
-        return mark_unified_enriched(
-            memory_id=memory_id,
-            entity_id=entity_id,
-            conn=conn,
-            db_path=self.db_path,
-        )
+        import datetime
+        own_conn = conn is None
+        if own_conn:
+            conn = get_unified_conn(self.db_path)
+        try:
+            now_iso = datetime.datetime.utcnow().isoformat()
+            cur = conn.execute(
+                "UPDATE memory_entities SET enriched_at=? WHERE memory_id=? AND entity_id=?",
+                (now_iso, memory_id, entity_id),
+            )
+            if own_conn:
+                conn.commit()
+            return cur.rowcount > 0
+        finally:
+            if own_conn:
+                conn.close()
+
+    def mark_ner_status(self, memory_id: int, status: str) -> None:
+        """Set ner_status on a memory_nodes row. status ∈ {'pending', 'enriched', 'error'}."""
+        conn = get_unified_conn(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE memory_nodes SET ner_status=? WHERE id=?",
+                (status, memory_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Extraction logging
+    # ------------------------------------------------------------------
 
     def log_extraction(
         self,
@@ -147,48 +329,42 @@ class GraphRepository:
         location_count: int = 0,
         conn: Any | None = None,
     ) -> None:
-        log_unified_extraction(
-            memory_id=memory_id,
-            text_hash=text_hash,
-            entities_found=entities_found,
-            relations_found=relations_found,
-            model_used=model_used,
-            latency_ms=latency_ms,
-            status=status,
-            error=error,
-            entities_added=entities_added,
-            relations_added=relations_added,
-            confidence_avg=confidence_avg,
-            person_count=person_count,
-            org_count=org_count,
-            location_count=location_count,
-            conn=conn,
-            db_path=self.db_path,
-        )
+        own_conn = conn is None
+        if own_conn:
+            conn = get_unified_conn(self.db_path)
+        try:
+            now_ts = int(time.time())
+            conn.execute(
+                "INSERT INTO ner_extraction_log "
+                "(memory_id, text_hash, entities_found, relations_found, model_used, "
+                "latency_ms, timestamp, attempted_at, status, error, entities_added, relations_added) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    memory_id, text_hash, entities_found, relations_found, model_used,
+                    latency_ms, now_ts, now_ts, status, error, entities_added, relations_added,
+                ),
+            )
+            if own_conn:
+                conn.commit()
+        finally:
+            if own_conn:
+                conn.close()
 
-    def get_entity(
-        self, name: str, entity_type: Optional[str] = None
-    ) -> Optional[Dict[str, Any]]:
-        return get_graph_entity(
-            name=name,
-            entity_type=entity_type,
-            db_path=self.db_path,
-        )
-
-    def get_connected_entities(
-        self, entity_name: str, limit: int = 15
-    ) -> List[Dict[str, Any]]:
-        return get_unified_connected_entities(
-            entity_name=entity_name,
-            limit=limit,
-            db_path=self.db_path,
-        )
-
-    def get_unenriched_memory_entities(self, limit: int = 50) -> List[Tuple[int, int]]:
-        return get_unenriched_memory_entities(limit=limit, db_path=self.db_path)
-
-    def get_stats(self) -> Dict[str, int]:
-        return get_graph_stats(db_path=self.db_path)
+    # ------------------------------------------------------------------
+    # Graph maintenance
+    # ------------------------------------------------------------------
 
     def clear_graph(self, conn: Any | None = None) -> None:
-        clear_unified_graph(conn=conn, db_path=self.db_path)
+        own_conn = conn is None
+        if own_conn:
+            conn = get_unified_conn(self.db_path)
+        try:
+            conn.execute("DELETE FROM edges")
+            conn.execute("DELETE FROM knowledge_relations")
+            conn.execute("DELETE FROM memory_entities")
+            conn.execute("DELETE FROM entities")
+            if own_conn:
+                conn.commit()
+        finally:
+            if own_conn:
+                conn.close()

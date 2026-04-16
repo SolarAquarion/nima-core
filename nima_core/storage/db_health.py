@@ -349,6 +349,10 @@ def detect_concurrent_writers(path: "Path | str") -> bool:
             if "locked" in msg or "busy" in msg:
                 return True
             return False
+        except sqlite3.DatabaseError:
+            # DB is malformed — can't determine lock state; return False so
+            # the caller continues and the real error surfaces elsewhere.
+            return False
     finally:
         conn.close()
 

@@ -76,7 +76,14 @@ class MigrationExecutor:
             alter_info = helpers.is_alter_table_add_column(statement)
             if alter_info:
                 table_name, column_name = alter_info
+                if not helpers.table_exists(table_name):
+                    continue
                 if helpers.column_exists(table_name, column_name):
+                    continue
+            else:
+                # Skip CREATE INDEX ON <table> when the table doesn't exist
+                idx_table = helpers.get_create_index_table(statement)
+                if idx_table and not helpers.table_exists(idx_table):
                     continue
 
             conn.execute(statement)
@@ -91,7 +98,7 @@ class MigrationExecutor:
         """Record migration in schema_version table."""
         conn.execute(
             """
-            INSERT INTO schema_version
+            INSERT OR REPLACE INTO schema_version
             (version, name, description, checksum, applied_at, execution_time_ms, success)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,

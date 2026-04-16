@@ -38,7 +38,6 @@ Co-Authored-By: Nova <nova@nova.ai>
 from __future__ import annotations
 
 import logging
-import os
 import sqlite3
 import time
 from dataclasses import dataclass, field

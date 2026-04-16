@@ -19,7 +19,6 @@ Date: 2026-03-27
 
 import sqlite3
 import threading
-import queue
 import logging
 from pathlib import Path
 from typing import List, Optional, Set
@@ -140,11 +139,7 @@ class KeywordRetriever:
         body with ``guard_db_errors`` without dragging the preflight
         validation into the decorator.
         """
-        conn: Optional[sqlite3.Connection] = None
         try:
-            conn = sqlite3.connect(str(self._db_path), timeout=10.0)
-            cursor = conn.cursor()
-
             # Two-step query: FTS5 MATCH first (~1 ms on 30k rows),
             # then namespace post-filter on the narrow result set.
             # The single-statement JOIN against memory_nodes was

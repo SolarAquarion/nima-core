@@ -10,8 +10,6 @@ Tests for the refactored precognition package:
 from __future__ import annotations
 
 import pytest
-from unittest.mock import Mock, patch
-from typing import Any, Dict, List
 
 from nima_core.precognition.context_generator import ContextGenerator
 from nima_core.precognition.circuit_breaker import CircuitBreaker, CircuitState
@@ -94,7 +92,7 @@ class TestContextGenerator:
 
         # Should only include top 3
         lines = result.split("\n")
-        bullet_lines = [l for l in lines if l.startswith("•")]
+        bullet_lines = [line for line in lines if line.startswith("•")]
         assert len(bullet_lines) == 3
 
     def test_inject_with_fallback(self):
@@ -175,7 +173,7 @@ class TestCircuitBreaker:
         cb.state = CircuitState.HALF_OPEN
         cb.failure_count = 5
 
-        result = cb.call(lambda: "success")
+        _result = cb.call(lambda: "success")
 
         assert cb.state == CircuitState.CLOSED
         assert cb.failure_count == 0

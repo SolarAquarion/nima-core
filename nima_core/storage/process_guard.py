@@ -103,7 +103,6 @@ def _signal_handler(signum, frame):
     logger.info("Gateway received signal %d, cleaning up...", signum)
     release_gateway_lock()
     # MUST exit to prevent second writer
-    import sys
     sys.exit(0)
 
 

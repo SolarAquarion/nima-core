@@ -6,7 +6,6 @@ import os
 import tempfile
 from pathlib import Path
 
-import pytest
 
 
 def _get_columns(conn, table: str) -> list[str]:
@@ -33,7 +32,7 @@ def test_hebbian_edges_schema_matches():
         # Schema from hebbian_updater
         from nima_core.storage.hebbian_updater import HebbianGraphUpdater
 
-        updater = HebbianGraphUpdater(db_path=path2)
+        _updater = HebbianGraphUpdater(db_path=path2)
         import sqlite3
 
         conn2 = sqlite3.connect(path2)

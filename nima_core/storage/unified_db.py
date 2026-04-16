@@ -17,8 +17,8 @@ from typing import Any, Dict, List, Optional, Set
 # load eliminates the race without touching the query hot path.
 _EXTENSION_LOAD_LOCK = threading.Lock()
 
-import logging
-import sqlite3 as _stdlib_sqlite3
+import logging  # noqa: E402
+import sqlite3 as _stdlib_sqlite3  # noqa: E402
 
 # Per-path "schema already initialized" cache.
 #
@@ -73,8 +73,8 @@ except ImportError:
     sqlite_vec = None  # type: ignore[assignment]
     _HAS_SQLITE_VEC = False
 
-from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH
-from nima_core.storage.db_health import (
+from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH  # noqa: E402
+from nima_core.storage.db_health import (  # noqa: E402
     apply_safety_pragmas,
     run_integrity_check,
     set_db_health,
@@ -184,6 +184,74 @@ def _migrate_federation_unique_index(conn: Any) -> None:
         _log.warning("federation unique index migration failed: %s", exc)
 
 
+class _CheckpointOnCloseConn:
+    """Thin wrapper around a sqlean connection that runs
+    ``PRAGMA wal_checkpoint(PASSIVE)`` before ``close()``.
+
+    When a sqlean+sqlite_vec connection closes it may checkpoint WAL
+    pages written by sqlite_vec's shadow tables. Those pages use
+    sqlite_vec's internal format which stdlib ``sqlite3`` cannot
+    interpret, causing subsequent ``PRAGMA quick_check`` or plain
+    queries via stdlib to raise ``disk I/O error`` or
+    ``database disk image is malformed``.
+
+    A passive checkpoint flushes completed WAL frames back into the
+    main DB file in standard SQLite page format before the connection
+    is handed back to the OS, keeping the file readable by stdlib.
+    """
+
+    __slots__ = ("_conn",)
+
+    def __init__(self, conn: Any) -> None:
+        object.__setattr__(self, "_conn", conn)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_conn"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "_conn":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_conn"), name, value)
+
+    def close(self) -> None:
+        conn = object.__getattribute__(self, "_conn")
+        # Disable mmap before checkpointing. sqlean connections set
+        # mmap_size=256MB via SAFETY_PRAGMAS; when a checkpoint invalidates
+        # mmap-backed WAL pages on macOS, subsequent stdlib sqlite3 reads
+        # of those pages can return SQLITE_IOERR (EIO). Resetting mmap_size
+        # to 0 ensures the checkpoint writes use pread/pwrite only.
+        try:
+            conn.execute("PRAGMA mmap_size=0")
+        except Exception:
+            pass
+        # Switch from WAL back to DELETE journal mode. This is the most
+        # reliable way to clear the WAL — SQLite checkpoints all frames
+        # into the main DB file and removes the WAL and SHM sidecar files
+        # as part of the journal_mode transition. After this, stdlib
+        # sqlite3 readers will not encounter any sqlite_vec shadow-table
+        # WAL frames they cannot interpret.
+        #
+        # We then immediately switch back to WAL so the next connection
+        # that opens the DB finds it in the expected WAL mode. If the
+        # DELETE→WAL round-trip fails for any reason (e.g. active readers
+        # holding a shared lock that prevents journal mode change), fall
+        # back to a TRUNCATE checkpoint which zeroes the WAL file.
+        _wal_cleared = False
+        try:
+            conn.execute("PRAGMA journal_mode=DELETE")
+            conn.execute("PRAGMA journal_mode=WAL")
+            _wal_cleared = True
+        except Exception:
+            pass
+        if not _wal_cleared:
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                pass
+        conn.close()
+
+
 def get_unified_conn(db_path: str | Path | None = None) -> Any:
     """Return a database connection with NIMA extensions loaded when available.
 
@@ -206,7 +274,7 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
         # time (see top of file). Do NOT call it here — it races
         # with in-flight FTS5 queries on other threads.
         connect = getattr(sqlean, "connect")
-        conn = connect(str(path))
+        conn = _CheckpointOnCloseConn(connect(str(path)))
     else:
         _log.warning(
             "sqlean not available — falling back to stdlib sqlite3 "
@@ -275,6 +343,7 @@ _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("workspace_path", "TEXT"),
     ("core_fact", "TEXT"),
     ("extraction_status", "TEXT DEFAULT 'pending'"),
+    ("ner_status", "TEXT DEFAULT 'pending'"),
     ("topic", "TEXT"),
     ("affect_signal", "TEXT"),
     ("importance_hint", "REAL"),
@@ -345,7 +414,7 @@ def _migrate_edges_columns(conn: Any) -> None:
         try:
             sql = "ALTER TABLE memory_edges ADD COLUMN " + col_name + " " + column_sql  # sourcery skip: avoid-sql-string-concat
             conn.execute(sql)  # sourcery skip: avoid-sql-string-concat
-        except sqlite3.OperationalError:
+        except _stdlib_sqlite3.OperationalError:
             pass  # Column already exists or other benign schema error
     conn.commit()
 
@@ -381,6 +450,7 @@ def _create_schema(conn: Any) -> None:
             workspace_path TEXT,  -- NIMA 2.0: Project/workspace location
             core_fact TEXT,       -- Distilled one-sentence fact
             extraction_status TEXT DEFAULT 'pending',
+            ner_status TEXT DEFAULT 'pending',
             topic TEXT,
             affect_signal TEXT,
             importance_hint REAL,

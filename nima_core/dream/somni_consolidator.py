@@ -26,7 +26,6 @@ from typing import Any, Dict, List, Optional
 
 from nima_core.config import (
     SOMNI_CONSOLIDATION_PERCENTILE,
-    SOMNI_DREAM_RATIO,
     SOMNI_MAX_DREAM_MEMORIES,
     SOMNI_MIN_CLUSTER_SIZE,
     SOMNI_NOISE_STD,
@@ -56,7 +55,6 @@ class SOMNIConsolidator:
 
         # Config
         self.sleep_learning_rate = SOMNI_SLEEP_LEARNING_RATE
-        self.dream_ratio = SOMNI_DREAM_RATIO
         self.noise_std = SOMNI_NOISE_STD
         self.sleep_epochs = SOMNI_SLEEP_EPOCHS
         self.consolidation_percentile = SOMNI_CONSOLIDATION_PERCENTILE
@@ -238,7 +236,7 @@ class SOMNIConsolidator:
             # Re-embed if stale (no embedding or empty)
             if not mem.get("embedding"):
                 try:
-                    from nima_core.embeddings import embed, EMBEDDING_MODEL
+                    from nima_core.embeddings import embed
 
                     new_emb = embed(mem.get("text", "") or mem.get("summary", "") or "")
                     if new_emb and any(v != 0.0 for v in new_emb):

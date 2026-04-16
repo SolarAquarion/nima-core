@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import sqlite3
 import struct
@@ -116,7 +115,6 @@ def test_somni_config_params_exist():
         "SOMNI_ENABLED",
         "SOMNI_CONSOLIDATION_PERCENTILE",
         "SOMNI_SLEEP_LEARNING_RATE",
-        "SOMNI_DREAM_RATIO",
         "SOMNI_NOISE_STD",
         "SOMNI_SLEEP_EPOCHS",
         "SOMNI_K_NEIGHBORS",

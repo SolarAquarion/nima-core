@@ -2,7 +2,6 @@
 
 import logging
 import sys
-from pathlib import Path
 from threading import Lock
 
 from nima_core.config import NIMA_DATA_DIR, NIMA_LOG_LEVEL

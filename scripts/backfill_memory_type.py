@@ -21,8 +21,8 @@ _repo_root = Path(__file__).parent.parent
 if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
-from nima_core.cognition.memory_kernel_extractor import infer_memory_type, classify_cortex
-from nima_core.config import NIMA_DB_PATH
+from nima_core.cognition.memory_kernel_extractor import infer_memory_type, classify_cortex  # noqa: E402
+from nima_core.config import NIMA_DB_PATH  # noqa: E402
 
 
 def backfill_memory_types(db_path: str, dry_run: bool = False, verbose: bool = False) -> dict:

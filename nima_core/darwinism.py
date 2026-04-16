@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
 from pathlib import Path
 from typing import Dict, List, Optional, Set
@@ -40,8 +39,8 @@ from nima_core.config import (  # noqa: E402
     NIMA_DB_PATH,
     OPENCLAW_CONFIG,
 )
-from nima_core.llm_config import resolve_llm_config
-from nima_core.storage.unified_db import (
+from nima_core.llm_config import resolve_llm_config  # noqa: E402
+from nima_core.storage.unified_db import (  # noqa: E402
     fetch_candidate_memories,
     get_unified_conn,
     ghost_memories,
@@ -316,7 +315,7 @@ class DarwinianEngine:
                         "  [DRY RUN] Ghost %d: %s...", loser["id"], loser["text"][:60]
                     )
                 # Track ghosted IDs in dry-run too for consistent behavior
-                already_ghosted_in_cluster.update(l["id"] for l in losers)
+                already_ghosted_in_cluster.update(loser["id"] for loser in losers)
                 continue
 
             # Absorb 20% of each loser's strength

@@ -7,7 +7,6 @@ about.
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from nima_core.federation.dedup import collapse_near_duplicates
 from nima_core.federation.hub_endpoints import RetrieveResult

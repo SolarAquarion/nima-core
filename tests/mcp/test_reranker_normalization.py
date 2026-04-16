@@ -8,7 +8,6 @@ contract of `CrossEncoderReranker.normalize_scores` and
 
 from __future__ import annotations
 
-import pytest
 
 from nima_core.cognition.reranker import CrossEncoderReranker
 

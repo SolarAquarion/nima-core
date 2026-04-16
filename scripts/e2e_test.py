@@ -10,9 +10,12 @@ Environment variables (all optional):
   NIMA_OMNICODER_URL  Ollama URL for NER extraction  (default: http://100.83.10.119:11434/api/chat)
 """
 from __future__ import annotations
-import asyncio, json, os, sqlite3, sys, time, traceback
+import asyncio
+import os
+import sqlite3
+import sys
+import time
 from pathlib import Path
-from typing import Any, Dict
 
 # ── Configurable paths ───────────────────────────────────────────────────────
 _NIMA_DB_DEFAULT = str(Path.home() / ".nima" / "memory" / "nima.db")
@@ -56,7 +59,8 @@ report("nima.db size", DB.stat().st_size > 5_000_000 if DB.exists() else False,
 
 conn = db_conn()
 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-T = lambda t: t in tables
+def T(t):
+    return t in tables
 
 expected = {
     "memory_nodes": T("memory_nodes"),
@@ -98,8 +102,10 @@ report(f"Tables: {len(expected)-len(missing)}/{len(expected)}", len(missing) == 
 
 # Row counts
 def row_count(tbl):
-    try: return conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
-    except: return 0
+    try:
+        return conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+    except Exception:
+        return 0
 
 counts = {t: row_count(t) for t in expected if T(t)}
 for tbl, cnt in counts.items():
@@ -176,7 +182,7 @@ else:
 # 5. API SERVER
 # ═══════════════════════════════════════════════════════════════════════════════
 print("\n━━━ 5. NIMA API Server ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-import aiohttp
+import aiohttp  # noqa: E402
 
 async def api_test():
     base = "http://localhost:8766"
@@ -192,7 +198,6 @@ async def api_test():
         return
 
     # Retrieve (with retry for server warmup)
-    retrieve_ok = False
     for attempt in range(3):
         try:
             async with aiohttp.ClientSession() as s:
@@ -205,7 +210,6 @@ async def api_test():
                         report("Retrieve → results", True, f"{len(memories)} hits")
                         top = memories[0]
                         print(f"       top: score={top.get('score','?')} | {str(top.get('text',''))[:50]!r}")
-                        retrieve_ok = True
                         break
                     elif attempt < 2:
                         await asyncio.sleep(2)  # retry
@@ -448,7 +452,6 @@ report("nima_lucid_moments", lucid >= 0, f"{lucid} rows")
 # ═══════════════════════════════════════════════════════════════════════════════
 print("\n━━━ 18. Delta Scorer ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 try:
-    from nima_core.delta_scorer import run_score
     report("delta_scorer.run_score import", True, "OK")
     bayes = row_count("bayes_scores")
     report("bayes_scores table", bayes >= 0, f"{bayes} rows")

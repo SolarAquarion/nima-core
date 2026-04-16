@@ -360,9 +360,6 @@ class NimaPrecognition:
 
     def run_v2_pipeline(self) -> Dict[str, Any]:
         """Run the V2 algorithmic pipeline: miners -> predictors -> RRF -> store."""
-        from .scoring import rrf_aggregate
-        from .predictors import PredictionResult
-        from .miners import MinerResult
 
         stats: Dict[str, Any] = {"timings_ms": {}}
         pipeline_start = time.time()
@@ -493,6 +490,16 @@ class NimaPrecognition:
             stats["timings_ms"]["cascade"] = round((time.time() - t0) * 1000, 1)
         except Exception as exc:
             logger.error("CascadePredictor failed: %s", exc)
+
+        # 5b. Seed hebbian_edges if below readiness threshold (idempotent)
+        try:
+            cur = conn.execute("SELECT COUNT(*) FROM hebbian_edges").fetchone()[0]
+            if cur < 100:
+                from .hebbian_seeder import seed_hebbian_from_entity_cooccurrence
+                seed_stats = seed_hebbian_from_entity_cooccurrence(conn)
+                stats["hebbian_seed"] = seed_stats
+        except Exception as exc:
+            logger.warning("hebbian seeding failed (non-fatal): %s", exc)
 
         # 6. HebbianSpreader (readiness-gated)
         try:

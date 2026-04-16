@@ -65,10 +65,10 @@ def group_into_sessions(
     return sessions
 
 
-from nima_core.precognition.miners.temporal_markov import TemporalMarkov
-from nima_core.precognition.miners.sequence_ngram import SequenceNGram
-from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle
-from nima_core.precognition.miners.affect_dynamics import AffectDynamics
+from nima_core.precognition.miners.temporal_markov import TemporalMarkov  # noqa: E402
+from nima_core.precognition.miners.sequence_ngram import SequenceNGram  # noqa: E402
+from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle  # noqa: E402
+from nima_core.precognition.miners.affect_dynamics import AffectDynamics  # noqa: E402
 
 __all__ = [
     "MinerResult",

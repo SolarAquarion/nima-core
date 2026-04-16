@@ -320,7 +320,9 @@ def test_apply_pulled_memories_inserts_and_dedups(tmp_path: Path) -> None:
 
 def test_token_needs_refresh_handles_edge_cases() -> None:
     """_token_needs_refresh is conservative: True only for decodable near-expiry."""
-    import base64, json, time as _t
+    import base64
+    import json
+    import time as _t
 
     # None / empty / malformed / exp-less tokens all return False —
     # proactive refresh is an optimization, the reactive 401 path

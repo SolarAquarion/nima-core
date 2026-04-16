@@ -390,13 +390,30 @@ class PrecognitionStorage:
         )
         # Update hit/miss counts on the prediction itself
         if outcome == "hit":
+            # hit/miss wins over prior terminal states — no pending guard intentional
             conn.execute(
                 "UPDATE precognitions SET hit_count = COALESCE(hit_count, 0) + 1, status = 'hit' WHERE id = ?",
                 (prediction_id,),
             )
         elif outcome == "miss":
+            # hit/miss wins over prior terminal states — no pending guard intentional
             conn.execute(
                 "UPDATE precognitions SET miss_count = COALESCE(miss_count, 0) + 1, status = 'miss' WHERE id = ?",
+                (prediction_id,),
+            )
+        elif outcome == "evaluated":
+            conn.execute(
+                "UPDATE precognitions SET status = 'evaluated' WHERE id = ? AND status = 'pending'",
+                (prediction_id,),
+            )
+        elif outcome == "expired":
+            conn.execute(
+                "UPDATE precognitions SET status = 'expired' WHERE id = ? AND status = 'pending'",
+                (prediction_id,),
+            )
+        elif outcome == "resolved":
+            conn.execute(
+                "UPDATE precognitions SET status = 'resolved' WHERE id = ? AND status = 'pending'",
                 (prediction_id,),
             )
         conn.commit()

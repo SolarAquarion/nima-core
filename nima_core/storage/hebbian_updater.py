@@ -26,6 +26,7 @@ Usage:
 """
 
 import sqlite3
+import threading
 import time
 import os
 import logging
@@ -36,6 +37,13 @@ from typing import Dict, List, Set, Tuple
 from nima_core.connection_pool import get_pool
 
 logger = logging.getLogger(__name__)
+
+# Per-path once-guard for schema initialisation.  Mirrors the pattern used in
+# unified_db.py (_SCHEMA_INIT_LOCK / _SCHEMA_INITIALIZED_PATHS) to prevent the
+# WAL-state corruption that occurs when two threads race to initialise the same
+# temp DB during test setup.
+_HEBBIAN_INIT_LOCK = threading.Lock()
+_HEBBIAN_INITIALIZED: set = set()
 
 
 class HebbianGraphUpdater:
@@ -93,28 +101,37 @@ class HebbianGraphUpdater:
     # ------------------------------------------------------------------
 
     def _init_schema(self) -> None:
-        """Create the ``hebbian_edges`` table and indexes if absent."""
-        with get_pool(self.db_path).get_connection() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS hebbian_edges (
-                    node_a         INTEGER NOT NULL,
-                    node_b         INTEGER NOT NULL,
-                    weight         REAL    NOT NULL DEFAULT 0.0,
-                    co_activations INTEGER NOT NULL DEFAULT 0,
-                    last_updated   INTEGER,
-                    PRIMARY KEY (node_a, node_b)
-                )
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_hebb_a
-                ON hebbian_edges (node_a)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_hebb_b
-                ON hebbian_edges (node_b)
-            """)
-            conn.commit()
+        """Create the ``hebbian_edges`` table and indexes if absent.
+
+        Protected by a module-level lock and a per-path initialized set so that
+        concurrent callers on the same DB path (e.g. during test fixture setup)
+        never race to write the WAL simultaneously, which would corrupt the DB.
+        """
+        with _HEBBIAN_INIT_LOCK:
+            if self.db_path in _HEBBIAN_INITIALIZED:
+                return
+            with get_pool(self.db_path).get_connection() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS hebbian_edges (
+                        node_a         INTEGER NOT NULL,
+                        node_b         INTEGER NOT NULL,
+                        weight         REAL    NOT NULL DEFAULT 0.0,
+                        co_activations INTEGER NOT NULL DEFAULT 0,
+                        last_updated   INTEGER,
+                        PRIMARY KEY (node_a, node_b)
+                    )
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_hebb_a
+                    ON hebbian_edges (node_a)
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_hebb_b
+                    ON hebbian_edges (node_b)
+                """)
+                conn.commit()
+            _HEBBIAN_INITIALIZED.add(self.db_path)
 
     @staticmethod
     def _ordered(a: int, b: int) -> Tuple[int, int]:

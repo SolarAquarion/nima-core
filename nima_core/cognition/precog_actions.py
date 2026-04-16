@@ -670,8 +670,33 @@ def assess_prepare_readiness() -> Dict[str, Any]:
 
 # ─── Core API ────────────────────────────────────────────────────────────────
 
+# Module-level schema probe cache — invalidated when the DB file's mtime changes.
+# Mtime changes on any write (including live migrations), so we re-probe exactly
+# when needed without adding per-call overhead beyond one stat() syscall.
+_PRECOG_HAS_SOURCES: Optional[bool] = None
+_PRECOG_DB_MTIME: float = 0.0
+
+
+def _precog_schema_has_source_predictors(conn) -> bool:
+    """Cached PRAGMA table_info probe — re-probes when DB mtime changes (e.g. live migration)."""
+    global _PRECOG_HAS_SOURCES, _PRECOG_DB_MTIME
+    try:
+        mtime = PRECOG_DB.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    if _PRECOG_HAS_SOURCES is None or mtime != _PRECOG_DB_MTIME:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(precognitions)").fetchall()}
+        _PRECOG_HAS_SOURCES = "source_predictors" in cols
+        _PRECOG_DB_MTIME = mtime
+    return _PRECOG_HAS_SOURCES
+
+
 def get_active_precognitions() -> List[Dict]:
-    """Read active precognitions from SQLite."""
+    """Read active precognitions from SQLite.
+
+    Returns id and source_predictors on V2-schema DBs via a cached PRAGMA
+    table_info probe. Falls back to the pre-V2 SELECT on legacy DBs.
+    """
     if not PRECOG_DB.exists():
         return []
 
@@ -679,13 +704,26 @@ def get_active_precognitions() -> List[Dict]:
     try:
         with sqlite3.connect(str(PRECOG_DB)) as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute("""
-                SELECT what AS prediction_text, confidence, when_predicted, who AS participants
-                FROM precognitions
-                WHERE status = 'active' OR status = 'pending'
-                ORDER BY confidence DESC
-                LIMIT 5
-            """).fetchall()
+            if _precog_schema_has_source_predictors(conn):
+                sql = """
+                    SELECT id, what AS prediction_text, confidence, when_predicted,
+                           who AS participants, source_predictors
+                    FROM precognitions
+                    WHERE status = 'active' OR status = 'pending'
+                    ORDER BY confidence DESC
+                    LIMIT 5
+                """
+            else:
+                # Fallback for pre-V2-migration DBs — no id, no source_predictors
+                sql = """
+                    SELECT what AS prediction_text, confidence, when_predicted,
+                           who AS participants
+                    FROM precognitions
+                    WHERE status = 'active' OR status = 'pending'
+                    ORDER BY confidence DESC
+                    LIMIT 5
+                """
+            rows = conn.execute(sql).fetchall()
             return [dict(r) for r in rows]
     except sqlite3.Error as e:
         logger.warning("Precognitions query failed (table may not exist yet): %s", e)

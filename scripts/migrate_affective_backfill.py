@@ -92,18 +92,18 @@ def get_untagged_memories(
 
     if since:
         since_ts = int(datetime.fromisoformat(since).timestamp() * 1000)
-        query += f" AND mn.timestamp >= ?"
+        query += " AND mn.timestamp >= ?"
         params.append(since_ts)
 
     if until:
         until_ts = int(datetime.fromisoformat(until).timestamp() * 1000)
-        query += f" AND mn.timestamp <= ?"
+        query += " AND mn.timestamp <= ?"
         params.append(until_ts)
 
     query += " ORDER BY mn.timestamp DESC"
 
     if limit:
-        query += f" LIMIT ?"
+        query += " LIMIT ?"
         params.append(limit)
 
     rows = conn.execute(query, params).fetchall()

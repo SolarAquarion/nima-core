@@ -14,13 +14,12 @@ Co-Authored-By: Nova <nova@nova.ai>
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +321,6 @@ class TestFilterByToolName(unittest.TestCase):
         conn.commit()
         conn.close()
 
-        import sys
         import nima_core.api.server as srv
 
         original = srv.NIMA_DB_PATH

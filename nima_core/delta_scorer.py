@@ -21,10 +21,8 @@ Env vars (all optional, sensible defaults):
   DELTA_DRY_RUN       — "1" to report changes without writing (default: 0)
 """
 
-import os
 import sys
 import time
-import logging
 import argparse
 import sqlite3
 from pathlib import Path
@@ -131,7 +129,6 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
         for row in rows:
             nid = row[0]
             strength = row[1] or 1.0
-            decay_r = row[2] or DECAY_RATE
             last_acc = row[3] or NOW_TS
 
             # Use recall columns if available, otherwise default to 0

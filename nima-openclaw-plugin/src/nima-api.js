@@ -152,13 +152,13 @@ export function createNimaApi(config = {}) {
    * Returns [] gracefully if circuit is open or API is unreachable.
    *
    * @param {{ query: string, topK?: number, types?: string[], method?: string, userId?: string }} params
-   * @returns {Promise<import('./formatter.js').RawMemory[]>}
+   * @returns {Promise<{ memories: import('./formatter.js').RawMemory[], degraded: boolean }>}
    */
-  async function retrieve({ query, topK, types, method, userId } = {}) {
+  async function retrieve({ query, topK, types, method, userId, currentAffect, affectWeight } = {}) {
     const degraded = retrieveBreaker.check();
     if (degraded) {
-      console.warn(`[nima-api] /retrieve degraded (circuit open, retry in ${Math.round(degraded.retryAfterMs / 1000)}s) — returning empty`);
-      return [];
+      console.warn(`[nima-api] /retrieve degraded (circuit open, retry in ${Math.round(degraded.retryAfterMs / 1000)}s)`);
+      return { memories: [], degraded: true };
     }
 
     try {
@@ -168,6 +168,7 @@ export function createNimaApi(config = {}) {
         types: types ?? defaultTypes,
         method: method ?? defaultMethod,
         userId: userId ?? defaultUserId,
+        ...(currentAffect != null && { currentAffect, affectWeight }),
       };
 
       const res = await fetchWithRetry(`${baseUrl}/retrieve`, {
@@ -179,18 +180,18 @@ export function createNimaApi(config = {}) {
       if (!res.ok) {
         const text = await res.text().catch(() => "");
         console.error(`[nima-api] /retrieve ${res.status}: ${text.slice(0, 200)}`);
-        return [];
+        return { memories: [], degraded: false };
       }
 
       const data = await res.json();
-      return data.memories ?? [];
+      return { memories: data.memories ?? [], degraded: false };
     } catch (err) {
       if (err.degraded) {
-        return [];
+        return { memories: [], degraded: true };
       }
       console.error(`[nima-api] /retrieve fetch error: ${err.message}`);
       retrieveBreaker.recordFailure();
-      return [];
+      return { memories: [], degraded: false };
     }
   }
 
@@ -295,5 +296,70 @@ export function createNimaApi(config = {}) {
     }
   }
 
-  return { retrieve, memorize, getProfile, health };
+  const precognitionsBreaker = getBreaker(`precognitions:${baseUrl}`);
+  const precognitionsPrepareBreaker = getBreaker(`precognitions-prepare:${baseUrl}`);
+
+  /**
+   * Fire-and-forget refresh of PREP_DIR/latest.json on the server side.
+   * Caller should not await for latency — use .catch(noop) at the call site.
+   *
+   * @returns {Promise<{ status: string }>}
+   */
+  async function preparePrecognitions() {
+    const degraded = precognitionsPrepareBreaker.check();
+    if (degraded) return { status: "degraded" };
+    try {
+      const res = await fetchWithRetry(
+        `${baseUrl}/precognitions/prepare`,
+        { method: "POST", headers },
+        precognitionsPrepareBreaker,
+      );
+      if (!res.ok) return { status: "error" };
+      return await res.json();
+    } catch (err) {
+      if (err.degraded) return { status: "degraded" };
+      precognitionsPrepareBreaker.recordFailure();
+      return { status: "error" };
+    }
+  }
+
+  /**
+   * Fetch current precognitions (compact + rich + raw) from the API.
+   * Call preparePrecognitions() fire-and-forget before this to ensure freshness.
+   *
+   * @param {{ topK?: number }} options
+   * @returns {Promise<{ compact: string|null, rich: string|null, precognitions: object[], count: number, degraded: boolean }>}
+   */
+  async function getPrecognitions({ topK = 5 } = {}) {
+    const degraded = precognitionsBreaker.check();
+    if (degraded) {
+      return { compact: null, rich: null, precognitions: [], count: 0, degraded: true };
+    }
+    try {
+      const res = await fetchWithRetry(
+        `${baseUrl}/precognitions?top_k=${encodeURIComponent(topK)}`,
+        { method: "GET", headers },
+        precognitionsBreaker,
+      );
+      if (!res.ok) {
+        return { compact: null, rich: null, precognitions: [], count: 0, degraded: false };
+      }
+      const data = await res.json();
+      return {
+        compact: data.compact ?? null,
+        rich: data.rich ?? null,
+        precognitions: data.precognitions ?? [],
+        count: data.count ?? 0,
+        oldestPredictionAgeSec: data.oldest_prediction_age_sec ?? null,
+        degraded: false,
+      };
+    } catch (err) {
+      if (err.degraded) return { compact: null, rich: null, precognitions: [], count: 0, degraded: true };
+      console.error(`[nima-api] /precognitions fetch error: ${err.message}`);
+      precognitionsBreaker.recordFailure();
+      return { compact: null, rich: null, precognitions: [], count: 0, degraded: false };
+    }
+  }
+
+  return { retrieve, memorize, getProfile, health, getPrecognitions, preparePrecognitions };
 }

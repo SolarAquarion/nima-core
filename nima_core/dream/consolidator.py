@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter, deque
-from typing import Dict, List, Optional, Union
+from typing import Callable, Dict, List, Optional, Union
 
 from nima_core.config import (
     NIMA_BOT_NAME,
@@ -160,6 +160,7 @@ class DreamConsolidator:
         self.patterns:   deque = deque(maxlen=MAX_PATTERNS)
         self.dream_log:  deque = deque(maxlen=MAX_DREAM_LOG)
         self._knowledge_miner = None
+        self._somni_fallback: Optional[Callable] = None
 
         self._lock = threading.Lock()
         self._load_state()
@@ -615,6 +616,12 @@ class DreamConsolidator:
                 # Reset so future runs can re-attempt SOMNI
                 self._somni_fallback = False
 
+        # Ensure fallback flag is clear on the linear path so the next
+        # call can re-attempt SOMNI (handles the case where _somni_fallback
+        # was set True by SOMNIConsolidator and we arrived here directly
+        # without going through the try/finally reset above).
+        self._somni_fallback = False
+
         if not self.db_path.exists():
             summary = f"Database not found: {self.db_path}"
             if self.dry_run:
@@ -706,6 +713,64 @@ class DreamConsolidator:
             ) | {"ner_backfill": ner_backfill}
         finally:
             conn.close()
+
+    def consolidate(self, memories: List[Dict], verbose: bool = False) -> Dict:
+        """
+        Run dream consolidation on an explicitly provided memory list.
+
+        Unlike :meth:`run`, this method bypasses database loading so it can
+        be called in tests and pipelines that supply memories directly.
+
+        Args:
+            memories: List of memory dicts (must have 'id', 'text'/'summary').
+            verbose: If True, log progress messages.
+
+        Returns:
+            Dict with: memories_in, patterns, insights, session_id,
+                       summary, top_domains, dominant_emotion, narrative,
+                       dream_vector, vsa_available, insight_details,
+                       pattern_details, dry_run, darwinism.
+        """
+        if not memories:
+            return {
+                "memories_in": 0, "patterns": 0, "insights": 0,
+                "summary": "No memories to consolidate.",
+                "dream_vector": None,
+                "dry_run": self.dry_run,
+            }
+
+        session_id = hashlib.sha256(f"{self.bot_name}{_utcnow()}".encode()).hexdigest()[:12]
+        started_at = _now_str()
+
+        # VSA dream vector
+        dream_vector = self._blend_vsa_vector(memories, verbose)
+
+        # Pattern detection + insight generation
+        new_patterns, new_insights = self._detect_patterns_and_insights(memories, verbose)
+
+        # Metadata
+        top_domains     = self._compute_top_domains(memories)
+        dominant_emotion = self._compute_dominant_emotion(memories)
+
+        # Narrative (skipped in dry_run)
+        narrative = None
+        if not self.dry_run:
+            theme = top_domains[0] if top_domains else "memory"
+            narrative = generate_dream_narrative(memories, theme)
+
+        # Summary
+        summary = self._build_run_summary(
+            memories, new_patterns, new_insights,
+            top_domains, dominant_emotion, len(memories), verbose,
+        )
+
+        result = self._build_run_result(
+            session_id, memories, new_patterns, new_insights,
+            top_domains, dominant_emotion, narrative,
+            {"clusters_found": 0, "ghosted": 0}, summary,
+        )
+        result["dream_vector"] = dream_vector
+        return result
 
     # ── Query helpers ─────────────────────────────────────────────────────────
 

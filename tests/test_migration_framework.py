@@ -7,7 +7,6 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-import pytest
 
 
 def test_migration_manager_creates_schema_version_table():
@@ -40,7 +39,7 @@ def test_run_migrations_records_versions():
     os.close(fd)
 
     try:
-        from nima_core.storage.migration_manager import MigrationManager, Migration
+        from nima_core.storage.migration_manager import MigrationManager
 
         mm = MigrationManager(tmp_path)
         mm.initialize()

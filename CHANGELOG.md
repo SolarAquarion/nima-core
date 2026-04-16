@@ -5,6 +5,32 @@ All notable changes to NIMA Core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`NERExtractor.extract_with_confidence()`** — new extraction method that emits per-item confidence scores (0.0–1.0) via `SYSTEM_PROMPT_WITH_CONFIDENCE`. Items below `min_confidence` threshold are dropped before returning. Same return shape as `extract()` with an added `confidence` key per entity and relation.
+- **Write-time Person entity normalization** (`GraphRepository._normalize_entity_name()`) — underscores and hyphens between word characters are replaced with spaces for `Person` entities at upsert time (e.g. `"david_dorta"` → `"david dorta"`). Prevents near-duplicate Person entities from being stored.
+- **`scripts/ner_backfill.py`** — parallel NER backfill using `ThreadPoolExecutor` (`--workers`, default 4). LLM calls run concurrently; DB writes are serialized via a lock. Supports `--model`, `--batch`, `--limit`, and `--dry-run` flags.
+- **`scripts/normalize_person_entities.py`** — one-time Person entity near-duplicate cleanup. Phase 1 auto-merges entities whose names are identical after stripping non-alphanumeric characters (winner = highest `mention_count`). Phase 2 reports prefix/substring candidates for manual review. Phase 3 (`--purge-noise`) removes generic/pronoun entities (`you`, `me`, `i`, `user`, `family`, …).
+
+### Fixed
+
+- **Migration executor crash on schema_version re-insert** — changed `INSERT INTO schema_version` to `INSERT OR REPLACE` in `MigrationExecutor._record_migration()`. Previously, retrying a failed migration would crash with a UNIQUE constraint violation because the failed attempt had already inserted a `success=0` row.
+- **Migration executor skips missing tables** — `_execute_sql_safely()` now guards both `ALTER TABLE ADD COLUMN` and `CREATE INDEX ON <table>` statements: if the target table does not exist in the current DB, the statement is silently skipped rather than raising `OperationalError`. Fixes migration 12 (`precognition_v2_schema`) when applied to `memory_graph.db` which does not contain the `precognitions` table.
+- **`SchemaHelpers.get_create_index_table()`** — new static method parses `CREATE [UNIQUE] INDEX … ON table_name(…)` and returns the table name; used by the executor to skip index creation on non-existent tables.
+
+- **Precognition REST endpoints** — `POST /precognitions/prepare` (fire-and-forget cache refresh) and `GET /precognitions?top_k=N` replace the previous subprocess call in the OpenClaw plugin. `top_k` is bounded `Query(5, ge=1, le=50)` to prevent resource exhaustion.
+- **ContextGenerator wired into plugin** — compact format injected into `prompt.context.precognition`; rich format into `prompt.context.precognitionSystemBlock`.
+- **Hebbian seeder** (`nima_core/precognition/hebbian_seeder.py`) — derives `hebbian_edges` from memory-node entity co-occurrence. Runs in engine when `COUNT(hebbian_edges) < 100`; idempotent, batch-insert via `executemany`.
+- **`evaluated`, `expired`, `resolved` prediction outcomes** in `PrecognitionStorage.record_accuracy()` — previously only `hit`/`miss` were handled.
+- **Schema cache mtime invalidation** in `precog_actions._precog_schema_has_source_predictors()` — re-probes `PRAGMA table_info` when DB file mtime changes, covering live migrations without process restart.
+
+- OpenClaw plugin replaced subprocess `precog_actions` call with REST — eliminates Python subprocess spawn latency on every hook invocation.
+- `preparePrecognitions()` fire-and-forget now logs non-ok status via `log.debug` instead of silently swallowing stale-cache signals.
+- `/precognitions/prepare` error detail opaqued to `"prepare_failed"` — was leaking internal exception strings via HTTP response.
+- `_PRECOG_HAS_SOURCES` module cache was never invalidated after live schema migrations; now keyed on DB file mtime.
+
 ## [4.0.0] - 2026-04-04
 
 ### Breaking Changes

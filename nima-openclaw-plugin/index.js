@@ -19,15 +19,9 @@
 import { createNimaApi } from "./src/nima-api.js";
 import { format } from "./src/formatter.js";
 import { toNimaMessages, toNimaToolCalls } from "./src/message-utils.js";
-import { execFileSync, execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import os from "node:os";
-import { LEXICON, EMOJI_AFFECTS } from "./src/affect/emotion-lexicon.js";
 import { analyzeAffect } from "./src/affect/vader-affect.js";
 
 // ── Plugin registry guard — one registration per process ──────────────────────
@@ -50,6 +44,8 @@ const DEFAULTS = {
   retrieveEnabled: true,
   // Phase 8: boundary detection — buffer messages until topic segment is complete
   boundaryDetection: false,
+  // Hook timeout guard — Promise.race deadline for onBeforePromptBuild
+  hookTimeoutMs: 8000,
   // Affect config
   affectEnabled: true,
   identityName: "nova",
@@ -104,8 +100,6 @@ function deriveWorkspaceFromContext(ctx) {
 // AFFECT SYSTEM (absorbed from nima-affect)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const __filename = fileURLToPath(import.meta.url);
-const WORKSPACE_ROOT = join(dirname(__filename), "..", "..", "..", "..", "workspace");
 const AFFECT_OVERLAY_PATH = join(os.homedir(), ".openclaw", "workspace", "AFFECT_OVERLAY.md");
 
 const AFFECTS = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"];
@@ -141,12 +135,6 @@ const BEHAVIORAL_MODIFIER_RULES = [
   ["PANIC",   0.6, "pause and reconnect with David, don't isolate in the task"],
   ["LUST",    0.5, "lean into creative passion — this idea is worth chasing"],
 ];
-
-// Pre-compute lowercase lexicon keys
-const LEXICON_LOWER = {};
-for (const [word, affects] of Object.entries(LEXICON)) {
-  LEXICON_LOWER[word.toLowerCase()] = affects;
-}
 
 function sanitizePathComponent(name, maxLength = 100) {
   if (typeof name !== "string") name = name != null ? String(name) : "";
@@ -207,68 +195,6 @@ function saveState(statePath, state) {
   }
 }
 
-function detectContextualSignals(text) {
-  const signals = { intensityMultiplier: 1.0, affects: {} };
-  if (!text) return signals;
-  const exclamations = (text.match(/!/g) || []).length;
-  if (exclamations >= 3) signals.intensityMultiplier = 1.4;
-  else if (exclamations >= 1) signals.intensityMultiplier = 1.15;
-  const questions = (text.match(/\?/g) || []).length;
-  if (questions >= 1) signals.affects.SEEKING = (signals.affects.SEEKING || 0) + 0.1 * Math.min(questions, 3);
-  if (text.length > 500) signals.affects.SEEKING = (signals.affects.SEEKING || 0) + 0.1;
-  if (text.includes("...") || text.includes("…")) {
-    signals.affects.FEAR = (signals.affects.FEAR || 0) + 0.05;
-    signals.affects.PANIC = (signals.affects.PANIC || 0) + 0.05;
-  }
-  return signals;
-}
-
-function detectEmotions(text) {
-  if (!text || typeof text !== "string") return { emotions: [], affects: {}, signals: null, matchCount: 0 };
-  const affects = {};
-  const matchedWords = [];
-  const words = text.toLowerCase().replace(/['']/g, "'").split(/[\s,.:;!?()\[\]{}"]+/).filter(Boolean);
-  for (const word of words) {
-    const stems = [word];
-    if (word.endsWith("ing") && word.length > 5) stems.push(word.slice(0, -3));
-    if (word.endsWith("ed") && word.length > 4) stems.push(word.slice(0, -2));
-    if (word.endsWith("ly") && word.length > 4) stems.push(word.slice(0, -2));
-    if (word.endsWith("s") && word.length > 3 && !word.endsWith("ss")) stems.push(word.slice(0, -1));
-    for (const stem of stems) {
-      const mapping = LEXICON_LOWER[stem];
-      if (mapping) {
-        matchedWords.push({ word, stem, mapping });
-        for (const [affect, weight] of Object.entries(mapping)) {
-          affects[affect] = (affects[affect] || 0) + weight;
-        }
-        break;
-      }
-    }
-  }
-  for (const [emoji, mapping] of Object.entries(EMOJI_AFFECTS)) {
-    const count = text.split(emoji).length - 1;
-    if (count > 0) {
-      for (const [affect, weight] of Object.entries(mapping)) {
-        affects[affect] = (affects[affect] || 0) + weight * Math.min(count, 3);
-      }
-    }
-  }
-  const signals = detectContextualSignals(text);
-  for (const [affect, weight] of Object.entries(signals.affects)) {
-    affects[affect] = (affects[affect] || 0) + weight;
-  }
-  const matchCount = matchedWords.length || 1;
-  if (matchCount > 1) {
-    for (const affect of AFFECTS) {
-      if (affects[affect]) affects[affect] = Math.min(1.0, affects[affect] / Math.sqrt(matchCount));
-    }
-  }
-  for (const affect of AFFECTS) {
-    if (affects[affect]) affects[affect] = Math.min(1.0, affects[affect] * signals.intensityMultiplier);
-  }
-  return { emotions: matchedWords, affects, signals, matchCount };
-}
-
 function blendAffect(currentVals, inputAffects, intensity, baseline) {
   const inputVec = AFFECTS.map(name => inputAffects[name] || 0);
   const effectiveBlend = BLEND_STRENGTH * intensity;
@@ -304,10 +230,6 @@ function updateAffectStateSync(identityName, detectedAffects, intensity, baselin
   return state.current;
 }
 
-async function updateAffectStateAsync(identityName, detectedAffects, intensity, baseline, conversationId = null) {
-  return updateAffectStateSync(identityName, detectedAffects, intensity, baseline, conversationId);
-}
-
 function getCurrentAffect(identityName, baseline, conversationId = null) {
   const statePath = getStatePath(identityName, conversationId);
   const state = loadState(statePath, baseline);
@@ -319,32 +241,26 @@ function getCurrentAffect(identityName, baseline, conversationId = null) {
   return { values, named, dominant, deviation };
 }
 
-function formatAffectContext(affect) {
-  const { named, dominant, deviation } = affect;
-  const sorted = Object.entries(named).sort((a, b) => b[1] - a[1]).slice(0, 3);
-  const topStr = sorted.map(([name, val]) => `${name}(${val.toFixed(2)})`).join(" ");
-  const moodWords = [];
-  if (named.CARE > 0.6) moodWords.push("nurturing");
-  if (named.SEEKING > 0.55) moodWords.push("curious");
-  if (named.PLAY > 0.45) moodWords.push("playful");
-  if (named.RAGE > 0.3) moodWords.push("fired up");
-  if (named.FEAR > 0.3) moodWords.push("cautious");
-  if (named.PANIC > 0.3) moodWords.push("distressed");
-  const mood = moodWords.length > 0 ? moodWords.join(", ") : "balanced";
-  let toneHint = "";
-  if (named.CARE > 0.6) toneHint = "Respond with warmth and attentiveness.";
-  else if (named.PLAY > 0.6) toneHint = "Keep it light; humor is welcome.";
-  else if (named.SEEKING > 0.6) toneHint = "Be curious and exploratory in tone.";
-  else if (named.RAGE > 0.4) toneHint = "Be direct and firm; no hedging.";
-  else if (named.FEAR > 0.4) toneHint = "Be thorough and cautious; double-check details.";
-  else if (named.PANIC > 0.4) toneHint = "Be gentle and grounding; prioritize reassurance.";
-  const lines = [
-    `🎭 AFFECT STATE [${dominant.name} ${dominant.val.toFixed(2)}]`,
-    `Top: ${topStr}`,
-    `Mood: ${mood} | Deviation: ${deviation.toFixed(3)}`,
-    `[Dynamic affect system active — emotions shift organically]`,
-  ];
-  if (toneHint) lines.push(`Tone: ${toneHint}`);
+function buildResponseGuidance(affect) {
+  const { named } = affect;
+  let tone = "balanced", style = "balanced";
+  const embraces = [], avoids = [];
+  if (named.CARE > 0.6)         { tone = "warm";     style = "gentle";    embraces.push("empathy", "attentiveness"); avoids.push("coldness"); }
+  else if (named.PLAY > 0.5)    { tone = "playful";  style = "light";     embraces.push("humor", "creative leaps"); }
+  else if (named.SEEKING > 0.55){ tone = "curious";  style = "expansive"; embraces.push("questions"); avoids.push("premature closure"); }
+  else if (named.RAGE > 0.3)    { tone = "direct";   style = "sharp";     avoids.push("passivity", "hedging"); }
+  else if (named.FEAR > 0.3)    { tone = "careful";  style = "measured";  embraces.push("verification"); avoids.push("overconfidence"); }
+  else if (named.PANIC > 0.3)   { tone = "grounding"; style = "gentle";   embraces.push("reassurance"); avoids.push("rushing"); }
+  const lines = [`[RESPONSE GUIDANCE — AFFECT-DRIVEN]`, `Tone: ${tone} | Style: ${style}`];
+  if (embraces.length) lines.push(`Embrace: ${embraces.join(", ")}`);
+  if (avoids.length)   lines.push(`Avoid: ${avoids.join(", ")}`);
+  const activeMods = [];
+  for (const [affect_name, threshold, instruction] of BEHAVIORAL_MODIFIER_RULES) {
+    if ((named[affect_name] || 0) >= threshold) {
+      activeMods.push(`${affect_name}(${named[affect_name].toFixed(2)}≥${threshold}): ${instruction}`);
+    }
+  }
+  if (activeMods.length) lines.push(`Active: ${activeMods.join("; ")}`);
   return lines.join("\n");
 }
 
@@ -411,39 +327,6 @@ function resolveBaseline(configValue) {
   return [...DEFAULT_BASELINE];
 }
 
-function runPrecogActionsSubcommand(subcommand, cfg) {
-  const python = cfg.pythonPath || "python3";
-  const nimaCoreDir = cfg.nimaCoreDir || join(dirname(__filename), "..");
-  const pythonPath = process.env.PYTHONPATH
-    ? `${nimaCoreDir}:${process.env.PYTHONPATH}`
-    : nimaCoreDir;
-  return execFileSync(
-    python,
-    ["-m", "nima_core.cognition.precog_actions", subcommand],
-    {
-      env: { ...process.env, PYTHONPATH: pythonPath },
-      timeout: 8000,
-    },
-  ).toString().trim();
-}
-
-// Async version for modern capability handlers (non-blocking)
-async function runPrecogActionsSubcommandAsync(subcommand, cfg) {
-  const python = cfg.pythonPath || "python3";
-  const nimaCoreDir = cfg.nimaCoreDir || join(dirname(__filename), "..");
-  const pythonPath = process.env.PYTHONPATH
-    ? `${nimaCoreDir}:${process.env.PYTHONPATH}`
-    : nimaCoreDir;
-  const { stdout } = await execFileAsync(
-    python,
-    ["-m", "nima_core.cognition.precog_actions", subcommand],
-    {
-      env: { ...process.env, PYTHONPATH: pythonPath },
-      timeout: 8000,
-    },
-  );
-  return stdout.trim();
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // PLUGIN EXPORT — Dual-mode: Modern capabilities + Legacy fallback
@@ -483,13 +366,27 @@ export default function nimaPlugin(api, config = {}) {
     (!needsAffect || hasModernMessageHandler) &&
     (!needsMemorize || hasModernResponseHandler);
 
-  if (modernCapabilitiesAvailable) {
-    log.info?.("[nima-plugin] Using modern OpenClaw 3.x+ capability model");
-    registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, log);
-  } else {
-    log.info?.("[nima-plugin] Using legacy hook model (modern capabilities unavailable)");
-    registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log);
+  if (!modernCapabilitiesAvailable) {
+    // Plugin is published as kind:memory with the modern hook
+    // contract declared in openclaw.plugin.json. If the runtime
+    // does not provide the modern api shape we fail loud — the
+    // legacy 2.x execFileSync fallback was deleted in the
+    // Pass-1 cleanup because it cannot be reached when OpenClaw
+    // refuses to load this plugin against an incompatible host.
+    const missing = [
+      !hasModernPromptMutator && "onBeforePromptBuild",
+      needsAffect && !hasModernMessageHandler && "onMessageReceived",
+      needsMemorize && !hasModernResponseHandler && "onAfterModelResponse",
+    ].filter(Boolean);
+    throw new Error(
+      "[nima-plugin] modern OpenClaw capability missing: " +
+        missing.join(", ") +
+        " — this plugin requires OpenClaw 4.x or newer",
+    );
   }
+
+  log.info?.("[nima-plugin] Using modern OpenClaw 3.x+ capability model");
+  registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, log);
 
   log.info?.(`[nima-plugin] NIMA 2.0 memory plugin loaded — retrieve=${cfg.retrieveEnabled} memorize=${cfg.memorizeEnabled} affect=${cfg.affectEnabled}`);
 }
@@ -505,18 +402,15 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
         if (content.startsWith("Pre-compaction")) return;
         const conversationId = ctx?.conversationId || ctx?.channelId || null;
         const t0 = performance.now();
-        const { affects, signals, matchCount } = detectEmotions(content);
+        const { affects, intensity, matchCount } = analyzeAffect(content);
         const detectMs = (performance.now() - t0).toFixed(2);
         if (matchCount === 0) return;
-        const intensity = Math.min(1.0,
-          Object.values(affects).reduce((s, v) => s + v, 0) / Math.max(1, Object.keys(affects).length)
-        );
         const updated = updateAffectStateSync(identityName, affects, intensity, baseline, conversationId);
         const dominant = AFFECTS.reduce((best, name, i) =>
           updated.values[i] > best.val ? { name, val: updated.values[i] } : best, { name: "CARE", val: 0 });
         const topAffects = Object.entries(affects).sort((a, b) => b[1] - a[1]).slice(0, 3)
           .map(([k, v]) => `${k}:${v.toFixed(2)}`).join(" ");
-        log.info?.(`[nima-affect] ${detectMs}ms | ${matchCount} words | [${topAffects}] → ${dominant.name}(${dominant.val.toFixed(2)}) | intensity=${(signals?.intensityMultiplier || 1).toFixed(2)}x`);
+        log.info?.(`[nima-affect] ${detectMs}ms | ${matchCount} words | [${topAffects}] → ${dominant.name}(${dominant.val.toFixed(2)}) | intensity=${intensity.toFixed(2)}`);
       } catch (err) {
         log.warn?.("[nima-plugin/affect] message handler error: " + err.message);
       }
@@ -525,76 +419,114 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
 
   // Capability 2: onBeforePromptBuild — retrieve memories + inject affect context
   api.onBeforePromptBuild("nima-memory", async (prompt, ctx) => {
-    if (shouldSkip(ctx, cfg)) return prompt;
-    const conversationId = ctx?.conversationId || ctx?.channelId || null;
+    const hookTimeout = cfg.hookTimeoutMs;
+    let timeoutId;
+    const timeoutPromise = new Promise((resolve) => {
+      timeoutId = setTimeout(() => {
+        log.warn?.(`[nima-plugin] onBeforePromptBuild timed out after ${hookTimeout}ms — returning prompt unmodified`);
+        resolve(prompt);
+      }, hookTimeout);
+    });
+    const workPromise = (async () => {
+      if (shouldSkip(ctx, cfg)) return prompt;
+      const conversationId = ctx?.conversationId || ctx?.channelId || null;
 
-    // Affect: VADER analysis + state update
-    if (cfg.affectEnabled) {
-      try {
-        const promptText = prompt?.text || "";
-        const detectTarget = promptText
-          .replace(/\[message_id:[^\]]*\]/g, "")
-          .replace(/^\[[\w\s:+-]+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}[^\]]*\]\s*/gm, "")
-          .replace(/^\[Telegram[^\]]*\]\s*/gm, "")
-          .trim();
-        const result = analyzeAffect(detectTarget);
-        if (result.matchCount > 0) {
-          await updateAffectStateAsync(identityName, result.affects, result.intensity, baseline, conversationId);
-        }
-        const affect = getCurrentAffect(identityName, baseline, conversationId);
-        const affectContext = formatAffectContext(affect);
-        writeAffectOverlay(affect, baseline);
-        // Inject affect into prompt context
-        if (!prompt.context) prompt.context = {};
-        prompt.context.affect = affectContext;
-      } catch (err) {
-        log.warn?.("[nima-plugin/affect] prompt build affect error: " + err.message);
-      }
-    }
-
-    // Precognition: prepare + context (async, non-blocking)
-    try {
-      await runPrecogActionsSubcommandAsync("prepare", cfg);
-    } catch (err) {
-      log.debug?.("[nima-plugin/precog] prepare failed (non-fatal): " + err.message);
-    }
-
-    try {
-      const precogContext = await runPrecogActionsSubcommandAsync("context", cfg);
-      if (precogContext && precogContext !== "No context available.") {
-        if (!prompt.context) prompt.context = {};
-        prompt.context.precognition = precogContext;
-        log.debug?.("[nima-plugin] Injected precog prep context");
-      }
-    } catch (err) {
-      log.debug?.("[nima-plugin/precog] prep context unavailable (non-fatal): " + err.message);
-    }
-
-    // Memory: retrieve relevant memories
-    if (cfg.retrieveEnabled) {
-      const query = extractQueryFromPrompt(prompt, ctx);
-      if (!query) return prompt;
-      try {
-        const memories = await nimaApi.retrieve({
-          query,
-          topK: cfg.topK,
-          types: cfg.memoryTypes,
-          method: cfg.retrieveMethod,
-          userId: cfg.userId,
-        });
-        if (!memories || memories.length === 0) return prompt;
-        const block = format(memories, { title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}` });
-        if (block) {
+      // Affect: VADER analysis + state update
+      if (cfg.affectEnabled) {
+        try {
+          const promptText = prompt?.text || "";
+          const detectTarget = promptText
+            .replace(/\[message_id:[^\]]*\]/g, "")
+            .replace(/^\[[\w\s:+-]+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}[^\]]*\]\s*/gm, "")
+            .replace(/^\[Telegram[^\]]*\]\s*/gm, "")
+            .trim();
+          const result = analyzeAffect(detectTarget);
+          if (result.matchCount > 0) {
+            updateAffectStateSync(identityName, result.affects, result.intensity, baseline, conversationId);
+          }
+          const affect = getCurrentAffect(identityName, baseline, conversationId);
+          writeAffectOverlay(affect, baseline);
           if (!prompt.context) prompt.context = {};
-          prompt.context.memories = block;
-          log.debug?.(`[nima-plugin] Injected ${memories.length} memories`);
+          prompt.context.affect = buildResponseGuidance(affect);
+        } catch (err) {
+          log.warn?.("[nima-plugin/affect] prompt build affect error: " + err.message);
+        }
+      }
+
+      // Precognition: prepare (fire-and-forget) then fetch compact + rich via REST
+      try {
+        // Fire-and-forget: refresh PREP_DIR/latest.json so compact line stays fresh
+        // within PREP_TTL (4h). Don't await — latency floor stays at one round-trip.
+        nimaApi.preparePrecognitions()
+          .then(r => { if (r?.status && r.status !== "ok") log.debug?.(`[nima-plugin/precog] prepare returned ${r.status}`); })
+          .catch(() => {});
+
+        const { compact, rich, degraded } = await nimaApi.getPrecognitions({ topK: 5 });
+        if (!degraded) {
+          if (!prompt.context) prompt.context = {};
+          if (compact && compact !== "No context available.") {
+            prompt.context.precognition = compact;
+            log.debug?.("[nima-plugin] injected compact precog prep");
+          }
+          if (rich) {
+            // NOTE: precognitionSystemBlock slot not yet confirmed consumed by
+            // OpenClaw prompt builder (grep: zero matches outside this file).
+            // If unconfirmed at deploy time, fall back to prepending to prompt.text:
+            //   prompt.text = rich + "\n\n" + (prompt.text || "");
+            prompt.context.precognitionSystemBlock = rich;
+            log.debug?.("[nima-plugin] injected rich precog context block");
+          }
         }
       } catch (err) {
-        log.warn?.(`[nima-plugin] retrieve failed (non-fatal): ${err.message}`);
+        log.debug?.("[nima-plugin/precog] getPrecognitions failed (non-fatal): " + err.message);
       }
-    }
 
-    return prompt;
+      // Memory: retrieve relevant memories
+      if (cfg.retrieveEnabled) {
+        const query = extractQueryFromPrompt(prompt, ctx);
+        if (!query) return prompt;
+        let currentAffect = null;
+        try {
+          currentAffect = getCurrentAffect(identityName, baseline, conversationId).values;
+        } catch (_) {}
+        try {
+          const retrieveBody = {
+            query,
+            topK: cfg.topK,
+            types: cfg.memoryTypes,
+            method: cfg.retrieveMethod,
+            userId: cfg.userId,
+          };
+          if (currentAffect) {
+            retrieveBody.currentAffect = currentAffect;
+            retrieveBody.affectWeight = 0.3;
+          }
+          const { memories, degraded } = await nimaApi.retrieve(retrieveBody);
+          if (degraded) {
+            if (!prompt.context) prompt.context = {};
+            prompt.context.memories = "[NIMA OFFLINE — memory context unavailable]";
+            log.warn?.("[nima-plugin] NIMA API offline — injected degradation notice");
+            return prompt;
+          }
+          if (!memories || memories.length === 0) return prompt;
+          const block = format(memories, { title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}` });
+          if (block) {
+            if (!prompt.context) prompt.context = {};
+            prompt.context.memories = block;
+            log.debug?.(`[nima-plugin] Injected ${memories.length} memories`);
+          }
+        } catch (err) {
+          log.warn?.(`[nima-plugin] retrieve failed (non-fatal): ${err.message}`);
+        }
+      }
+
+      return prompt;
+    })();
+    try {
+      return await Promise.race([workPromise, timeoutPromise]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }, { priority: 10 });
 
   // Capability 3: onAfterModelResponse — persist conversation + log affect drift (only if needed)
@@ -615,8 +547,14 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
     if (cfg.memorizeEnabled) {
       const messages = ctx.conversation || [];
       if (!messages.length) return;
-      const nimaMessages = toNimaMessages(messages, ctx);
-      const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || []);
+      let nimaMessages, nimaToolCalls;
+      try {
+        nimaMessages = toNimaMessages(messages, ctx);
+        nimaToolCalls = toNimaToolCalls(ctx.toolCalls || []);
+      } catch (err) {
+        log.warn?.(`[nima-plugin] message normalization failed: ${err.message}`);
+        return;
+      }
       if (!nimaMessages.length) return;
       const workspacePath = deriveWorkspaceFromContext(ctx);
       try {
@@ -641,198 +579,6 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
   }
 }
 
-// Legacy hook registration (OpenClaw 2.x)
-function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
-  // Legacy Hook 1: message_received
-  if (cfg.affectEnabled) {
-    api.on("message_received", (event, ctx) => {
-      try {
-        const content = event.content || "";
-        if (!content || content.length < 2) return;
-        if (content.startsWith("Pre-compaction")) return;
-        const conversationId = ctx?.conversationId || ctx?.channelId || null;
-        const t0 = performance.now();
-        const { affects, signals, matchCount } = detectEmotions(content);
-        const detectMs = (performance.now() - t0).toFixed(2);
-        if (matchCount === 0) return;
-        const intensity = Math.min(1.0,
-          Object.values(affects).reduce((s, v) => s + v, 0) / Math.max(1, Object.keys(affects).length)
-        );
-        const updated = updateAffectStateSync(identityName, affects, intensity, baseline, conversationId);
-        const dominant = AFFECTS.reduce((best, name, i) =>
-          updated.values[i] > best.val ? { name, val: updated.values[i] } : best, { name: "CARE", val: 0 });
-        const topAffects = Object.entries(affects).sort((a, b) => b[1] - a[1]).slice(0, 3)
-          .map(([k, v]) => `${k}:${v.toFixed(2)}`).join(" ");
-        log.info?.(`[nima-affect] ${detectMs}ms | ${matchCount} words | [${topAffects}] → ${dominant.name}(${dominant.val.toFixed(2)}) | intensity=${(signals?.intensityMultiplier || 1).toFixed(2)}x`);
-      } catch (err) {
-        log.warn?.("[nima-plugin/affect] message_received error: " + err.message);
-      }
-    });
-  }
-
-  // Legacy Hook 2: before_agent_start
-  api.on("before_agent_start", async (event, ctx) => {
-    if (shouldSkip(ctx, cfg)) return;
-    const conversationId = ctx?.conversationId || ctx?.channelId || null;
-
-    if (cfg.affectEnabled) {
-      try {
-        const prompt = event.prompt || "";
-        const detectTarget = prompt
-          .replace(/\[message_id:[^\]]*\]/g, "")
-          .replace(/^\[[\w\s:+-]+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}[^\]]*\]\s*/gm, "")
-          .replace(/^\[Telegram[^\]]*\]\s*/gm, "")
-          .trim();
-        const result = analyzeAffect(detectTarget);
-        if (result.matchCount > 0) {
-          await updateAffectStateAsync(identityName, result.affects, result.intensity, baseline, conversationId);
-        }
-        const affect = getCurrentAffect(identityName, baseline, conversationId);
-        const affectContext = formatAffectContext(affect);
-        writeAffectOverlay(affect, baseline);
-        ctx.inject?.(affectContext);
-      } catch (err) {
-        log.warn?.("[nima-plugin/affect] before_agent_start affect error: " + err.message);
-      }
-    }
-
-    try {
-      runPrecogActionsSubcommand("prepare", cfg);
-    } catch (err) {
-      log.debug?.("[nima-plugin/precog] prepare failed (non-fatal): " + err.message);
-    }
-
-    try {
-      const precogContext = runPrecogActionsSubcommand("context", cfg);
-      if (precogContext && precogContext !== "No context available.") {
-        ctx.inject?.(precogContext);
-        log.debug?.("[nima-plugin] Injected precog prep context");
-      }
-    } catch (err) {
-      log.debug?.("[nima-plugin/precog] prep context unavailable (non-fatal): " + err.message);
-    }
-
-    if (cfg.retrieveEnabled) {
-      const query = extractQueryFromEvent(event, ctx);
-      if (!query) return;
-      try {
-        const memories = await nimaApi.retrieve({
-          query,
-          topK: cfg.topK,
-          types: cfg.memoryTypes,
-          method: cfg.retrieveMethod,
-          userId: cfg.userId,
-        });
-        if (!memories || memories.length === 0) return;
-        const block = format(memories, { title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}` });
-        if (block) {
-          ctx.inject?.(block);
-          log.debug?.(`[nima-plugin] Injected ${memories.length} memories`);
-        }
-      } catch (err) {
-        log.warn?.(`[nima-plugin] retrieve failed (non-fatal): ${err.message}`);
-      }
-    }
-  }, { priority: 10 });
-
-  // Legacy Hook 3: agent_end (may not fire in OpenClaw 2026.4.1+)
-  api.on("agent_end", async (event, ctx) => {
-    if (shouldSkip(ctx, cfg)) return;
-
-    if (cfg.affectEnabled) {
-      try {
-        const conversationId = ctx?.conversationId || ctx?.channelId || null;
-        const affect = getCurrentAffect(identityName, baseline, conversationId);
-        log.info?.(`[nima-affect] session end: ${affect.dominant.name}(${affect.dominant.val.toFixed(2)}) dev=${affect.deviation.toFixed(3)}`);
-      } catch (_) {}
-    }
-
-    if (cfg.memorizeEnabled) {
-      if (!event.success) return;
-      const messages = event.messages || ctx.conversation || [];
-      if (!messages.length) return;
-      const nimaMessages = toNimaMessages(messages, ctx);
-      const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
-      if (!nimaMessages.length) return;
-      const workspacePath = deriveWorkspaceFromContext(ctx);
-      try {
-        const result = await nimaApi.memorize({
-          messages: nimaMessages,
-          toolCalls: nimaToolCalls,
-          userId: cfg.userId || ctx.userId || ctx.senderId,
-          sessionKey: ctx.sessionKey,
-          conversationId: ctx.conversationId || ctx.channelId,
-          workspacePath: workspacePath,
-          boundaryDetection: cfg.boundaryDetection === true,
-          sessionEnded: event.sessionEnded === true || event.type === "session_end",
-        });
-        if (result.stored) {
-          log.debug?.(`[nima-plugin] Persisted turn (${nimaMessages.length} msgs)`);
-        }
-      } catch (err) {
-        log.warn?.(`[nima-plugin] memorize failed (non-fatal): ${err.message}`);
-      }
-    }
-  });
-
-  // Legacy Hook 3b: message_sent — backup for agent_end (OpenClaw 2026.4.1+)
-  // agent_end no longer fires for main-session conversations, so we capture on message_sent
-  api.on("message_sent", async (event, ctx) => {
-    if (shouldSkip(ctx, cfg)) return;
-    if (isSubagent(ctx)) return;
-    if (!event.success) return;
-    if (!cfg.memorizeEnabled) return;
-
-    // Build conversation from context.messages or event.messages
-    const messages = ctx.conversation || ctx.messages || event.messages || [];
-    if (!messages.length) return;
-
-    // Only capture if we have at least a user message and an assistant response
-    const hasUser = messages.some(m => (m.role || m.message?.role) === "user");
-    const hasAssistant = messages.some(m => (m.role || m.message?.role) === "assistant");
-    if (!hasUser || !hasAssistant) return;
-
-    const nimaMessages = toNimaMessages(messages, ctx);
-    const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
-    if (!nimaMessages.length) return;
-
-    const workspacePath = deriveWorkspaceFromContext(ctx);
-    try {
-      // PR #260 review (coderabbit major): the message_sent
-      // fallback exists precisely BECAUSE agent_end never fires
-      // for main-session conversations in OpenClaw 2026.4.1+.
-      // If we forwarded the user's `cfg.boundaryDetection === true`
-      // setting here, _store_with_boundary on the server would
-      // BUFFER the turn until a flush trigger… which never comes,
-      // because agent_end is dead. Short main-session conversations
-      // would silently never persist.
-      //
-      // Force boundaryDetection: false on this fallback so every
-      // turn lands via _store_turn directly. Boundary detection
-      // remains active on agent_end (subagent path), where this
-      // handler explicitly bails via isSubagent(ctx) above, so
-      // the two paths don't double-capture and the user's
-      // boundary-detection preference still applies where it can
-      // actually be flushed.
-      const result = await nimaApi.memorize({
-        messages: nimaMessages,
-        toolCalls: nimaToolCalls,
-        userId: cfg.userId || ctx.userId || ctx.senderId,
-        sessionKey: ctx.sessionKey,
-        conversationId: ctx.conversationId || ctx.channelId,
-        workspacePath: workspacePath,
-        boundaryDetection: false,
-        sessionEnded: false, // message_sent is per-turn, not session end
-      });
-      if (result.stored) {
-        log.debug?.(`[nima-plugin] Persisted turn via message_sent (${nimaMessages.length} msgs)`);
-      }
-    } catch (err) {
-      log.warn?.(`[nima-plugin] memorize via message_sent failed (non-fatal): ${err.message}`);
-    }
-  });
-}
-
 // ── Internal helpers ───────────────────────────────────────────────────────────
 
 function extractQueryFromPrompt(prompt, ctx) {
@@ -850,24 +596,6 @@ function extractQueryFromPrompt(prompt, ctx) {
         ? content
         : (Array.isArray(content) ? content.filter(b => b.type === "text").map(b => b.text).join(" ") : "");
       if (txt.trim().length > 3) return txt.trim().slice(0, 1000);
-    }
-  }
-  return "";
-}
-
-function extractQueryFromEvent(event, ctx) {
-  const msg = event.message || event.userMessage || ctx.message || "";
-  if (typeof msg === "string" && msg.trim().length > 3) return msg.trim().slice(0, 1000);
-  const messages = event.messages || ctx.conversation || [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    const role = m.role || m.message?.role;
-    if (role === "user") {
-      const content = m.content || m.message?.content || "";
-      const text = typeof content === "string"
-        ? content
-        : (Array.isArray(content) ? content.filter(b => b.type === "text").map(b => b.text).join(" ") : "");
-      if (text.trim().length > 3) return text.trim().slice(0, 1000);
     }
   }
   return "";

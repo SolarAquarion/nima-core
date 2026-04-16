@@ -157,7 +157,7 @@ def migrate_entities(
 
     src_cols = get_table_columns(src, "entities")
     has_legacy_schema = "properties_json" in src_cols and "created_at" in src_cols
-    has_canonical_schema = "first_seen" in src_cols
+    _has_canonical_schema = "first_seen" in src_cols
 
     if not has_legacy_schema:
         print("  ⚠️  Source entities table not in expected legacy format — skipping.")

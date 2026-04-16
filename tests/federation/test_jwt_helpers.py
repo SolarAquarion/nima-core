@@ -12,7 +12,6 @@ from fastapi import HTTPException
 
 from nima_core.federation.jwt import (
     RevocationList,
-    decode_jwt_unverified,
     load_or_create_ed25519_keypair,
     sign_jwt,
     verify_jwt,

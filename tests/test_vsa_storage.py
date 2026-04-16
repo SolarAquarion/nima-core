@@ -8,7 +8,6 @@ import tempfile
 import time
 from pathlib import Path
 
-import pytest
 
 
 def test_dream_vectors_store_and_query():

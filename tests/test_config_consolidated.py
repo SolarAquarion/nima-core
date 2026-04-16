@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
 
 # Files that are allowed to read os.environ directly
 _ALLOWED_FILES = {

@@ -18,7 +18,6 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List
 
-import pytest
 
 from nima_core.cognition.cortical_filter import (
     CorticalFilterEngine,
@@ -396,8 +395,8 @@ def test_overall_cortical_filter_functionality():
     regions = engine.detect_all_regions(
         "What decision did David make about auth migration?"
     )
-    print(f"1. Brain Region Detection:")
-    print(f"   Query: 'What decision did David make about auth migration?'")
+    print("1. Brain Region Detection:")
+    print("   Query: 'What decision did David make about auth migration?'")
     print(f"   Lobe:  {regions['lobe']}")
     print(f"   Region: {regions['region']}")
     print(f"   Cortex: {regions['cortex']}")
@@ -410,7 +409,7 @@ def test_overall_cortical_filter_functionality():
     sql, params = builder.build_spatial_query(
         lobe="person_David Dorta", region="admin", cortex="facts"
     )
-    print(f"2. Hippocampal Query Builder:")
+    print("2. Hippocampal Query Builder:")
     print(f"   SQL: {sql}")
     print(f"   Params: {params}")
     passed = bool(sql and len(params) == 3)
@@ -419,8 +418,8 @@ def test_overall_cortical_filter_functionality():
 
     # Test 3: Thalamic Routing
     sql, params = thalamic_route("Deployment issue fixed by Nova")
-    print(f"3. Thalamic Routing:")
-    print(f"   Query: 'Deployment issue fixed by Nova'")
+    print("3. Thalamic Routing:")
+    print("   Query: 'Deployment issue fixed by Nova'")
     print(f"   SQL: {sql}")
     print(f"   Params: {params}")
     passed = bool(sql)

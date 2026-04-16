@@ -5,7 +5,7 @@ __version__ = "4.0.0"
 from .cognition.dynamic_affect import DynamicAffectSystem, AffectVector, get_affect_system
 from .cognition.personality_profiles import PersonalityManager, get_profile, list_profiles
 from .cognition.emotion_detection import map_emotions_to_affects, detect_affect_from_text
-from .cognition.response_modulator_v2 import GenericResponseModulator, ResponseGuidance, modulate_response
+from .cognition.dynamic_affect import GenericResponseModulator, ResponseGuidance, modulate_response
 from .cognition.archetypes import (
     ARCHETYPES,
     get_archetype,
@@ -49,7 +49,7 @@ __all__ = [
 ]
 # Memory pruner (optional)
 try:
-    from .memory_pruner import run_pruner, status as pruner_status
+    from .memory_pruner import run_pruner, status as pruner_status  # noqa: F401
     __all__.extend(["run_pruner", "pruner_status"])
 except ImportError:
     pass
@@ -57,7 +57,7 @@ except ImportError:
 
 def main():
     """CLI entry point — runs setup wizard."""
-    import subprocess, sys
+    import subprocess
     # Find and run install.sh from package directory
     import os
     pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

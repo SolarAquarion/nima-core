@@ -22,10 +22,9 @@ import argparse
 import json
 import sys
 from datetime import datetime
-from pathlib import Path
 from typing import Optional, Dict, Any
 
-from ..config import NIMA_DB_PATH, get_db_path
+from ..config import get_db_path
 from ..storage.unified_db import (
     store_episodic_memory,
     get_unified_conn,
@@ -62,7 +61,7 @@ def capture_memory(
     db = db_path or str(get_db_path())
 
     # Ensure DB exists (get_unified_conn creates schema if needed)
-    conn = get_unified_conn(db)
+    get_unified_conn(db)
 
     # Store as contemplation memory (distillate style)
     timestamp = int(datetime.now().timestamp() * 1000)

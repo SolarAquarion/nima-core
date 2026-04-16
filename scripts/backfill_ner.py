@@ -27,7 +27,6 @@ import sqlite3
 import sys
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 # ── Resolve nima_core on path ─────────────────────────────────────────────────
@@ -170,8 +169,6 @@ def extract_relation_id(
     fact: str = "",
 ) -> int:
     """Get or create a relation/edge, returning its ID."""
-    now = datetime.utcnow().isoformat()
-    
     # Check if exists
     row = conn.execute(
         """SELECT id FROM edges WHERE source_id = ? AND target_id = ? AND relationship = ?""",
@@ -356,7 +353,7 @@ def backfill(
 
     elapsed = time.time() - start_time
     print(f"\n{'='*60}")
-    print(f"✅ NER Backfill Complete")
+    print("✅ NER Backfill Complete")
     print(f"   Nodes processed: {processed}/{total_unenriched}")
     print(f"   Entities created: {final_entities}")
     print(f"   Memory-Entity links: {final_mem_entities}")

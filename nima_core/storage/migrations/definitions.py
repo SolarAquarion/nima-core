@@ -359,7 +359,7 @@ def get_default_migrations() -> List[Migration]:
             -- Prediction accuracy tracking (feedback loop)
             CREATE TABLE IF NOT EXISTS prediction_accuracy (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                prediction_id INTEGER NOT NULL REFERENCES precognitions(id) ON DELETE CASCADE,
+                prediction_id INTEGER NOT NULL,
                 outcome TEXT NOT NULL,
                 confidence_at_time REAL,
                 actual_task TEXT,

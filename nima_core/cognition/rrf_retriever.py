@@ -63,8 +63,13 @@ from nima_core.federation.metrics import (
 # memory_nodes / hebbian_edges and can be retried (the guard_db_errors
 # wrapper absorbs any residual failures without crashing retrieve()).
 _CORRUPT_SAFE_SIGNALS: frozenset[str] = frozenset(
-    {"vector", "response_patterns", "emotional", "graph", "hebbian"}
+    {"vector", "response_patterns", "emotional", "graph", "hebbian", "entity"}
 )
+
+# Entity signal constants (used by _retrieve_entity)
+_ENTITY_TOKEN_RE = re.compile(r"\b[\w'-]{3,}\b")
+_ENTITY_COUNT_CACHE: Dict[str, Tuple[int, float]] = {}
+_ENTITY_CACHE_TTL: float = 5.0  # seconds — one DB roundtrip per TTL window
 
 # Sentinel used by the thalamic LRU to distinguish "cached None"
 # (spatial filter ran and returned no usable ids) from "not cached".
@@ -94,16 +99,16 @@ def _fts5_quote(term: str) -> str:
     """
     return '"' + term.replace('"', '""') + '"'
 
-import numpy as np
+import numpy as np  # noqa: E402
 
-from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder
-from nima_core.cognition.emotion_detection import detect_affect_from_text
-from nima_core.config import NIMA_DB_PATH
-from nima_core.embeddings import embed
-from nima_core.cognition.graph_retriever import GraphRetriever
-from nima_core.cognition.keyword_retriever import KeywordRetriever
-from nima_core.storage.hebbian_updater import HebbianGraphUpdater
-from nima_core.storage.unified_db import (
+from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder  # noqa: E402
+from nima_core.cognition.emotion_detection import detect_affect_from_text  # noqa: E402
+from nima_core.config import NIMA_DB_PATH, NER_ENABLED, RRF_ENTITY_WEIGHT  # noqa: E402
+from nima_core.embeddings import embed  # noqa: E402
+from nima_core.cognition.graph_retriever import GraphRetriever  # noqa: E402
+from nima_core.cognition.keyword_retriever import KeywordRetriever  # noqa: E402
+from nima_core.storage.hebbian_updater import HebbianGraphUpdater  # noqa: E402
+from nima_core.storage.unified_db import (  # noqa: E402
     _HAS_SQLITE_VEC,
     get_memories_by_response_pattern,
     get_unified_conn,
@@ -324,6 +329,7 @@ def _get_cross_persona_memories(
 def reciprocal_rank_fusion(
     ranked_lists: List[List[int]],
     k: int = _RRF_K,
+    weights: Optional[List[float]] = None,
 ) -> List[Tuple[int, float]]:
     """
     Fuse multiple ranked memory ID lists into a single ranking.
@@ -332,16 +338,20 @@ def reciprocal_rank_fusion(
         ranked_lists: Each inner list is an ordered sequence of memory IDs,
                       best match first, from a single retrieval source.
         k:            Rank-smoothing constant (default 60).
+        weights:      Optional per-list multipliers (same length as
+                      ranked_lists). Defaults to 1.0 for each list.
+                      Used to apply RRF_ENTITY_WEIGHT to the entity signal.
 
     Returns:
         List of (memory_id, fused_score) tuples sorted descending by score.
         Higher score = better fused rank.
     """
     scores: Dict[int, float] = defaultdict(float)
-    for ranked_list in ranked_lists:
+    for i, ranked_list in enumerate(ranked_lists):
+        w = weights[i] if weights and i < len(weights) else 1.0
         for rank, memory_id in enumerate(ranked_list):
             # rank is 0-based; the original RRF paper uses 1-based rank
-            scores[memory_id] += 1.0 / (k + rank + 1)
+            scores[memory_id] += w / (k + rank + 1)
     return sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
 
@@ -931,10 +941,95 @@ class RRFRetriever:
             return []
 
     # ------------------------------------------------------------------
-    # Public API
+    # Entity signal (6th RRF signal — NER_ENABLED only)
     # ------------------------------------------------------------------
-    # Relationship-question keyword boost
-    # ------------------------------------------------------------------
+
+    def _retrieve_entity(
+        self,
+        query: str,
+        namespaces: Optional[Set[str]] = None,
+        limit: int = 50,
+    ) -> List[int]:
+        """6th RRF signal: memory_entities join by case-insensitive entity-name matching.
+
+        Tokenizes the query, looks up entity rows whose lowercased name matches
+        any token, and returns the associated memory IDs ranked by recency with
+        optional lifecycle modulation (re-emerging +20 %, declining -20 %).
+
+        Gated by a 5-second TTL count cache so the first DB roundtrip per
+        TTL window is the only overhead when the entities table is empty.
+        """
+        now = _perf_time.monotonic()
+        cached = _ENTITY_COUNT_CACHE.get(self._db_path)
+        if not cached or (now - cached[1]) >= _ENTITY_CACHE_TTL:
+            try:
+                conn = sqlite3.connect(self._db_path, timeout=5.0)
+                try:
+                    count = conn.execute("SELECT COUNT(1) FROM entities").fetchone()[0]
+                finally:
+                    conn.close()
+            except Exception:
+                count = 0
+            _ENTITY_COUNT_CACHE[self._db_path] = (count, now)
+        else:
+            count = cached[0]
+
+        if count == 0:
+            return []
+
+        tokens = {t.lower() for t in _ENTITY_TOKEN_RE.findall(query)}
+        if not tokens:
+            return []
+
+        try:
+            conn = sqlite3.connect(self._db_path, timeout=5.0)
+            try:
+                placeholders = ",".join("?" * len(tokens))
+                if namespaces:
+                    ns_sql, ns_params = _build_namespace_filter(namespaces)
+                else:
+                    ns_sql, ns_params = "1=1", []
+                rows = conn.execute(
+                    f"SELECT DISTINCT me.memory_id, e.name "
+                    f"FROM entities e "
+                    f"JOIN memory_entities me ON me.entity_id = e.id "
+                    f"JOIN memory_nodes mn ON mn.id = me.memory_id "
+                    f"WHERE lower(e.name) IN ({placeholders}) "
+                    f"AND {ns_sql} "
+                    f"ORDER BY me.memory_id DESC LIMIT ?",
+                    (*tokens, *ns_params, limit),
+                ).fetchall()
+
+                # Lifecycle modulation — only when ENTITY_LIFECYCLE_MIN_COUNT is set
+                phase_map: Dict[str, str] = {}
+                from nima_core.config import ENTITY_LIFECYCLE_MIN_COUNT
+                if ENTITY_LIFECYCLE_MIN_COUNT is not None and count >= ENTITY_LIFECYCLE_MIN_COUNT:
+                    try:
+                        from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle
+                        miner_result = EntityLifecycle().mine(conn)
+                        phase_map = {
+                            p["entity"]: p["phase"]
+                            for p in (miner_result.patterns or [])
+                        }
+                    except Exception:
+                        pass
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.debug("[rrf_retriever] entity signal failed: %s", exc)
+            return []
+
+        scores: List[Tuple[int, float]] = []
+        for memory_id, name in rows:
+            base = 1.0
+            phase = phase_map.get(name.lower() if name else "")
+            if phase == "re-emerging":
+                base *= 1.2
+            elif phase == "declining":
+                base *= 0.8
+            scores.append((memory_id, base))
+        scores.sort(key=lambda x: x[1], reverse=True)
+        return [mid for mid, _ in scores]
 
     # ------------------------------------------------------------------
     # Relationship-question keyword boost
@@ -1151,18 +1246,17 @@ class RRFRetriever:
                         self._thalamic_cache.pop(evict, None)
         query_vec = None  # vector signal will embed on its own worker thread
 
-        enabled = (
-            set(methods)
-            if methods
-            else {
-                "vector",
-                "keyword",
-                "graph",
-                "hebbian",
-                "response_patterns",
-                "emotional",
-            }
-        )
+        _default_signals = {
+            "vector",
+            "keyword",
+            "graph",
+            "hebbian",
+            "response_patterns",
+            "emotional",
+        }
+        if NER_ENABLED:
+            _default_signals.add("entity")
+        enabled = set(methods) if methods else _default_signals
         # Drop signals that can't survive the current DB health state.
         enabled = self._filter_enabled_signals(enabled)
 
@@ -1175,6 +1269,7 @@ class RRFRetriever:
         # also mention the subject name.
         subject_name = _extract_relationship_subject(query)
         is_relationship_question = bool(subject_name)
+        entity_idx: Optional[int] = None
 
         if is_relationship_question:
             # Get speaker lobe for relevance ordering
@@ -1205,9 +1300,9 @@ class RRFRetriever:
             # This avoids overly restrictive filtering that would silence
             # relevant vector/graph/hebbian hits that keyword missed.
             if self._parallel:
-                other_lists = self._run_parallel(query, enabled, namespaces)
+                other_lists, _ = self._run_parallel(query, enabled, namespaces)
             else:
-                other_lists = self._run_sequential(query, enabled, namespaces)
+                other_lists, _ = self._run_sequential(query, enabled, namespaces)
 
             for other_list in other_lists:
                 if other_list:
@@ -1220,9 +1315,9 @@ class RRFRetriever:
         else:
             # Normal retrieval: all signals + spatial filtering
             if self._parallel:
-                ranked_lists = self._run_parallel(query, enabled, namespaces, prefiltered_spatial_ids, query_vec)
+                ranked_lists, entity_idx = self._run_parallel(query, enabled, namespaces, prefiltered_spatial_ids, query_vec)
             else:
-                ranked_lists = self._run_sequential(query, enabled, namespaces)
+                ranked_lists, entity_idx = self._run_sequential(query, enabled, namespaces)
 
             if prefiltered_spatial_ids is not None:
                 ranked_lists = self._apply_spatial_strategy(
@@ -1276,7 +1371,11 @@ class RRFRetriever:
                 1 for c in seen_counts.values() if c >= 2
             )
 
-        fused = reciprocal_rank_fusion(ranked_lists, k=self._k)
+        rrf_weights: Optional[List[float]] = None
+        if entity_idx is not None and RRF_ENTITY_WEIGHT != 1.0:
+            rrf_weights = [1.0] * len(ranked_lists)
+            rrf_weights[entity_idx] = RRF_ENTITY_WEIGHT
+        fused = reciprocal_rank_fusion(ranked_lists, k=self._k, weights=rrf_weights)
 
         # Downweight generic prompts (Issue 3 fix)
         fused = self._downweight_generic_prompts(fused)
@@ -1351,7 +1450,7 @@ class RRFRetriever:
         namespaces: Set[str],
         spatial_ids: Optional[set] = None,
         query_vec: Optional[list] = None,
-    ) -> List[List[int]]:
+    ) -> Tuple[List[List[int]], Optional[int]]:
         """Run all enabled retrieval methods concurrently.
 
         Uses a persistent ``ThreadPoolExecutor`` (see ``_get_pool``) so
@@ -1362,6 +1461,7 @@ class RRFRetriever:
         """
         pool = self._get_pool()
         ranked_lists: List[List[int]] = []
+        entity_idx: Optional[int] = None
         futures: Dict[str, concurrent.futures.Future] = {}
 
         if "vector" in enabled:
@@ -1451,8 +1551,16 @@ class RRFRetriever:
                 vector_ids, namespaces,
             )
 
+        if "entity" in enabled:
+            # Entity signal: memory_entities JOIN by token match.
+            # Plain SQL — fast and corruption-safe.
+            futures["entity"] = self._submit_signal(
+                pool, "entity", self._retrieve_entity,
+                query, namespaces, 50,
+            )
+
         # Tail wait is split into two groups:
-        #   * fast_tail: response_patterns, emotional, graph, hebbian
+        #   * fast_tail: response_patterns, emotional, graph, hebbian, entity
         #     — typically <5 ms each. Waited on with the main tail
         #     budget (~25 ms) so the caller returns promptly.
         #   * slow_tail: keyword. Checked with timeout=0 only — we
@@ -1460,7 +1568,7 @@ class RRFRetriever:
         #     30k rows. If it happens to have finished by the time
         #     the fast tail completes (rare), we take the result for
         #     free; otherwise we orphan its thread on the slow pool.
-        fast_names = ("response_patterns", "emotional", "graph", "hebbian")
+        fast_names = ("response_patterns", "emotional", "graph", "hebbian", "entity")
         fast_remaining = [(name, futures[name]) for name in fast_names if name in futures]
         if fast_remaining:
             concurrent.futures.wait(
@@ -1479,6 +1587,8 @@ class RRFRetriever:
                 try:
                     result = fut.result()
                     if result:
+                        if name == "entity":
+                            entity_idx = len(ranked_lists)
                         ranked_lists.append(result)
                 except Exception as exc:
                     logger.debug("[rrf_retriever] %s future failed: %s", name, exc)
@@ -1495,13 +1605,19 @@ class RRFRetriever:
             else:
                 record_nima_signal_orphaned("keyword")
 
-        return ranked_lists
+        return ranked_lists, entity_idx
 
     def _run_sequential(
         self, query: str, enabled: set, namespaces: Set[str]
-    ) -> List[List[int]]:
-        """Run all enabled retrieval methods one at a time."""
+    ) -> Tuple[List[List[int]], Optional[int]]:
+        """Run all enabled retrieval methods one at a time.
+
+        Returns:
+            (ranked_lists, entity_idx) where entity_idx is the index of the
+            entity signal list in ranked_lists, or None if entity was not added.
+        """
         ranked_lists: List[List[int]] = []
+        entity_idx: Optional[int] = None
 
         vector_ids: List[int] = []
         if "vector" in enabled:
@@ -1538,7 +1654,13 @@ class RRFRetriever:
             if em:
                 ranked_lists.append(em)
 
-        return ranked_lists
+        if "entity" in enabled:
+            ent = self._retrieve_entity(query, namespaces, 50)
+            if ent:
+                entity_idx = len(ranked_lists)
+                ranked_lists.append(ent)
+
+        return ranked_lists, entity_idx
 
     # ------------------------------------------------------------------
     # Thalamic Routing (Cortical Pre-Filter)

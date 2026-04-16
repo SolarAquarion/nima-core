@@ -15,15 +15,14 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Dict, List, Tuple
 
 # Derive project root relative to this script so imports work in CI/containers
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from nima_core.config import _load_nima_dotenv
-from nima_core.llm_client import llm_complete
+from nima_core.llm_client import llm_complete  # noqa: E402  # noqa: E402
 
 logger = logging.getLogger(__name__)
 _ENTITY_COLS_CACHE: Dict[int, set] = {}

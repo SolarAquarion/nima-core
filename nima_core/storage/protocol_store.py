@@ -331,7 +331,6 @@ class ProtocolStore:
     def self_test(self) -> bool:
         """In-memory smoke test. Returns True if all operations succeed."""
         import tempfile
-        import os
 
         _tf = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         tmp = _tf.name

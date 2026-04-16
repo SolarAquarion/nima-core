@@ -47,21 +47,21 @@ except ImportError:
 # V2 components — optional imports (graceful degradation if not yet available)
 _V2_AVAILABLE = False
 try:
-    from .miners import (
+    from .miners import (  # noqa: F401
         TemporalMarkov,
         SequenceNGram,
         EntityLifecycle,
         AffectDynamics,
         MinerResult,
     )
-    from .predictors import (
+    from .predictors import (  # noqa: F401
         CascadePredictor,
         HebbianSpreader,
         AffectTrajectory,
         PredictionResult,
     )
-    from .scoring import rrf_aggregate, EMAWeightTracker
-    from .feedback import FeedbackRecorder
+    from .scoring import rrf_aggregate, EMAWeightTracker  # noqa: F401
+    from .feedback import FeedbackRecorder  # noqa: F401
     _V2_AVAILABLE = True
 except ImportError:
     pass

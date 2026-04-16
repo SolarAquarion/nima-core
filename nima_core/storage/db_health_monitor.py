@@ -78,7 +78,22 @@ class DBHealthMonitor(threading.Thread):
                 reason="monitor quick_check",
             )
         else:
-            mark_db_corrupt(
-                path_key,
-                reason=f"monitor quick_check: {details}",
-            )
+            # Only permanently flag CORRUPT for genuine structural
+            # malformation. ``disk I/O error`` (SQLITE_IOERR) is a
+            # transient OS-level error — typically a file-lock race
+            # between concurrent connections — and does not mean the
+            # DB pages are unrecoverable. Treating it as sticky CORRUPT
+            # would block all subsequent writes unnecessarily.
+            _transient_patterns = ("disk i/o error", "ioerr", "i/o error")
+            _detail_lower = details.lower()
+            if any(p in _detail_lower for p in _transient_patterns):
+                logger.warning(
+                    "db_health_monitor: transient I/O error on quick_check "
+                    "for %s (not marking CORRUPT): %s",
+                    path_key, details,
+                )
+            else:
+                mark_db_corrupt(
+                    path_key,
+                    reason=f"monitor quick_check: {details}",
+                )

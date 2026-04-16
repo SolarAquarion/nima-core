@@ -161,16 +161,15 @@ class InsightGenerator:
             for d in classify_domain(text):
                 by_domain[d].append(m)
 
-        domain_pairs = list(itertools.combinations(by_domain.keys(), 2))
-        random.shuffle(domain_pairs)
+        domain_pairs = sorted(itertools.combinations(by_domain.keys(), 2))
 
         for d1, d2 in domain_pairs[:5]:
             mems1 = by_domain[d1]
             mems2 = by_domain[d2]
             if not mems1 or not mems2:
                 continue
-            m1 = random.choice(mems1)
-            m2 = random.choice(mems2)
+            m1 = mems1[0]
+            m2 = mems2[0]
             c1 = (m1.get("text") or m1.get("summary") or "")[:80]
             c2 = (m2.get("text") or m2.get("summary") or "")[:80]
             if len(c1) < 20 or len(c2) < 20 or d1 == d2:
@@ -183,7 +182,10 @@ class InsightGenerator:
                 f"Question: How does '{c1[:30]}' relate to '{c2[:30]}'?",
                 f"Insight: {d1} activity may be influencing {d2} outcomes indirectly.",
             ]
-            content = random.choice(templates)
+            # Stable ID using sorted source snippets
+            canonical = json.dumps(sorted([c1[:40], c2[:40]]))
+            hash_hex = hashlib.sha256(canonical.encode()).hexdigest()
+            content = templates[int(hash_hex, 16) % len(templates)]
 
             # Stable ID using sorted source snippets
             canonical = json.dumps(sorted([c1[:40], c2[:40]]))

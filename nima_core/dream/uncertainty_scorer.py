@@ -26,7 +26,7 @@ import math
 import sqlite3
 import statistics
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from nima_core.config import (
     NIMA_DB_PATH,
@@ -164,7 +164,6 @@ class UncertaintyScorer:
                 }
 
             # Compute all 5 signals per memory
-            now_ms = int(time.time() * 1000)
             results: List[Dict] = []
 
             for mem in memories:
@@ -280,7 +279,9 @@ class UncertaintyScorer:
                 return 0.8
             return 0.4
 
-        recall_indicator = min(1.0, strength or 0.0)
+        if strength == 0.0:
+            return 0.0
+        recall_indicator = min(1.0, strength)
         age_factor = min(1.0, age_days / 30.0)
         return _clamp01(_sigmoid(-recall_indicator + age_factor))
 

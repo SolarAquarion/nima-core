@@ -200,7 +200,7 @@ def main() -> None:
     need_cortex = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE cortex IS NULL AND memory_type IS NOT NULL").fetchone()[0]
     need_region = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE region IS NULL").fetchone()[0]
 
-    print(f"NIMA Brain-Spatial Backfill")
+    print("NIMA Brain-Spatial Backfill")
     print(f"  DB: {args.db}")
     print(f"  Total memories: {total}")
     print(f"  Need lobe:   {need_lobe}")

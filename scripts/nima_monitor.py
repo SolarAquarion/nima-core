@@ -183,7 +183,7 @@ class NimaMonitor:
                 self.logger.info(f"Successfully restarted {LAUNCHD_SERVICE}")
                 return True
             else:
-                self.logger.error(f"Service not found after restart attempt")
+                self.logger.error("Service not found after restart attempt")
                 return False
                 
         except subprocess.TimeoutExpired:
@@ -241,7 +241,7 @@ class NimaMonitor:
             }).encode()
             
             req = urllib.request.Request(url, data=data, method='POST')
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=10):
                 self.logger.info(f"Alert sent: {'recovery' if is_recovery else 'failure'}")
                 
         except Exception as e:
@@ -377,7 +377,7 @@ def main():
         if METRICS_FILE.exists():
             print(METRICS_FILE.read_text())
         else:
-            print("{}");
+            print("{}")
         sys.exit(0)
     
     if args.daemon:

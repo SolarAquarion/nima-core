@@ -326,21 +326,27 @@ echo ""
 
 # ── Precog Database ──────────────────────────────────────────────────────────
 echo "🔮 Precognitions"
-PRECOG_DB="$NIMA_HOME/memory/precognitions.sqlite"
-if [ -f "$PRECOG_DB" ]; then
+# Precognitions table lives in the unified DB (nima.db), not a separate sqlite file.
+NIMA_DB="$NIMA_HOME/memory/nima.db"
+if [ -f "$NIMA_DB" ]; then
     python3 -c "
-import sqlite3, time
-conn = sqlite3.connect('$PRECOG_DB')
+import sqlite3
+conn = sqlite3.connect('$NIMA_DB')
 try:
-    total = conn.execute('SELECT count(*) FROM precognitions').fetchone()[0]
-    active = conn.execute(\"SELECT count(*) FROM precognitions WHERE status IN ('active','pending')\").fetchone()[0]
-    print(f'   ✅ precognitions.sqlite: {total} total, {active} active/pending')
+    cols = [r[1] for r in conn.execute('PRAGMA table_info(precognitions)').fetchall()]
+    if not cols:
+        print('   ⚠️  precognitions table not yet created (initializes on first mining cycle)')
+    else:
+        total = conn.execute('SELECT count(*) FROM precognitions').fetchone()[0]
+        active = conn.execute(\"SELECT count(*) FROM precognitions WHERE status IN ('active','pending')\").fetchone()[0]
+        schema = 'V2' if 'source_predictors' in cols else 'V1 (migration pending)'
+        print(f'   ✅ precognitions ({schema}): {total} total, {active} active/pending')
 except Exception as e:
     print(f'   ⚠️  Could not query precognitions: {e}')
 conn.close()
 " 2>/dev/null
 else
-    echo "   ⚠️  precognitions.sqlite not found (created after first mining run)"
+    echo "   ⚠️  nima.db not found — run install.sh first"
 fi
 
 # Check precog prep cache

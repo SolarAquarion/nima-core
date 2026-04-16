@@ -21,26 +21,32 @@ Author: Luna (Research) — NER Enhancement Mission, Step 5
 
 from unittest import mock
 
-import hashlib
-import json
 import sqlite3
 import sys
-import tempfile
-import traceback
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 import pytest
 
+
+def _ollama_available() -> bool:
+    """Check if Ollama is reachable."""
+    try:
+        urllib.request.urlopen("http://localhost:11434/api/tags", timeout=2)
+        return True
+    except Exception:
+        return False
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from nima_core.cognition.ner_extractor import NERExtractor
-from nima_core.cognition.ontology import NIMA_ONTOLOGY
-from nima_core.llm_adapter import NIMALLMAdapter
-from nima_core.storage.memory_graph import MemoryGraph
+from nima_core.cognition.ner_extractor import NERExtractor  # noqa: E402
+from nima_core.cognition.ontology import NIMA_ONTOLOGY  # noqa: E402
+from nima_core.llm_adapter import NIMALLMAdapter  # noqa: E402
+from nima_core.storage.memory_graph import MemoryGraph  # noqa: E402
 
 # ── Ground-Truth Test Corpus ──────────────────────────────────────────────────
 
@@ -495,6 +501,8 @@ def test_case_insensitive_entity_normalization(ner_extractor):
     )
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(not _ollama_available(), reason="Ollama not available — skipping live LLM precision/recall test")
 def test_entity_extraction_precision_recall(ner_extractor):
     """
     Run the full 20-case corpus and assert >= 90% precision, >= 80% recall.
@@ -718,7 +726,7 @@ def test_unified_db_ner_extraction_log_schema(temp_dbs: tuple[str, str]):
     graph_db, unified_db = temp_dbs
 
     # Initialize unified DB
-    from nima_core.storage.unified_db import get_unified_conn, _create_schema
+    from nima_core.storage.unified_db import get_unified_conn
 
     conn = get_unified_conn(unified_db)
     conn.close()  # schema created on init
@@ -819,7 +827,7 @@ def test_extract_passes_ontology_to_llm_prompt():
     mock_client.chat_json = capture_messages
 
     extractor = NERExtractor(llm_client=mock_client)
-    result = extractor.extract(
+    _result = extractor.extract(
         text="This is a test text.",
         ontology=test_ontology,
     )

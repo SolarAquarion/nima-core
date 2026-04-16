@@ -63,33 +63,6 @@ export function toNimaToolCalls(toolCalls) {
   }));
 }
 
-/**
- * Extract just the last user→assistant exchange from a conversation.
- * Useful when we only want to persist the most recent turn.
- *
- * @param {OpenClawMessage[]} messages
- * @param {object} [ctx]
- * @returns {{ userMessage: NimaMessage|null, assistantMessage: NimaMessage|null }}
- */
-export function extractLastTurn(messages, ctx = {}) {
-  const nima = toNimaMessages(messages, ctx);
-
-  let userMessage = null;
-  let assistantMessage = null;
-
-  for (let i = nima.length - 1; i >= 0; i--) {
-    if (!assistantMessage && nima[i].role === "assistant") {
-      assistantMessage = nima[i];
-    }
-    if (assistantMessage && nima[i].role === "user") {
-      userMessage = nima[i];
-      break;
-    }
-  }
-
-  return { userMessage, assistantMessage };
-}
-
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /**

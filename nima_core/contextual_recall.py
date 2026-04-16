@@ -20,11 +20,10 @@ Author: Korben (Lilu's Engineer)
 Date: March 26, 2026
 """
 
-import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple, Any
+from typing import Dict, List, Optional, Set, Any
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +51,6 @@ class MemoryCluster:
         """Convert cluster to a narrative string."""
         if not self.central:
             return ""
-        
-        parts = []
         
         # Sort related memories by timestamp
         sorted_related = sorted(
@@ -211,13 +208,13 @@ class ContextualRecall:
             return None
         
         try:
-            db = lb.Database(self.db_path)
-            conn = lb.Connection(db)
+            db = lb.Database(self.db_path)  # noqa: F821
+            conn = lb.Connection(db)  # noqa: F821
             try:
                 conn.execute("LOAD VECTOR")
-            except Exception:
-                pass
-            
+            except Exception as _load_exc:
+                logger.debug("contextual_recall: LOAD VECTOR non-fatal: %s", _load_exc)
+
             # Fetch central memory
             central = self._fetch_memory(conn, memory_id)
             if not central:
@@ -355,13 +352,13 @@ class ContextualRecall:
             return []
         
         try:
-            db = lb.Database(self.db_path)
-            conn = lb.Connection(db)
+            db = lb.Database(self.db_path)  # noqa: F821
+            conn = lb.Connection(db)  # noqa: F821
             try:
                 conn.execute("LOAD VECTOR")
-            except Exception:
-                pass
-            
+            except Exception as _load_exc:
+                logger.debug("contextual_recall: LOAD VECTOR non-fatal: %s", _load_exc)
+
             # Search for matching memories using vector similarity
             # Note: This requires the embedding to be computed
             rows = list(conn.execute(

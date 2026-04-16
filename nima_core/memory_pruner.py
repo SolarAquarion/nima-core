@@ -15,7 +15,6 @@ Environment Variables:
 - NIMA_LLM_PROVIDER / NIMA_LLM_API_KEY / NIMA_LLM_MODEL / NIMA_LLM_BASE_URL: LLM distillation config (optional, falls back to extractive)
 """
 
-import os
 import sys
 import json
 import sqlite3

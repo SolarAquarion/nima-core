@@ -877,7 +877,7 @@ def _narrative_impl(req: NarrativeRequest, claims: dict) -> NarrativeResponse:
         })
 
     try:
-        from nima_core.dream.temporal_narrative import TemporalNarrativeSynthesizer
+        from nima_core.cognition.temporal_narrative import TemporalNarrativeSynthesizer
         synth = TemporalNarrativeSynthesizer()
         arc = synth.synthesize(memories)
     except Exception as exc:

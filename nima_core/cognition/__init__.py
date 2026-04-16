@@ -24,23 +24,15 @@ from .schema_extractor import (
 
 # theory_of_mind moved to nima_core.experimental
 
-# Cross-affect interactions
-from .affect_interactions import (
+# Affect subsystem (interactions, history, correlation, modulator all in dynamic_affect)
+from .dynamic_affect import (
     apply_cross_affect_interactions,
     get_interaction_effects,
     explain_interactions,
     INTERACTION_MATRIX,
     INTERACTION_THRESHOLD,
-)
-
-# Emotion history
-from .affect_history import (
     AffectSnapshot,
     AffectHistory,
-)
-
-# Correlation analysis
-from .affect_correlation import (
     AffectCorrelation,
     StateTransition,
     detect_emotional_patterns,
@@ -73,7 +65,7 @@ from .dynamic_affect import (
 )
 from .personality_profiles import PersonalityManager, get_profile, list_profiles
 from .emotion_detection import map_emotions_to_affects, detect_affect_from_text
-from .response_modulator_v2 import (
+from .dynamic_affect import (
     GenericResponseModulator,
     ResponseGuidance,
     modulate_response,

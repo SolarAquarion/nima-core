@@ -843,7 +843,7 @@ NIMA MEMORY PROTOCOL:
 1. ON STARTUP: Load identity + affect baseline from profile endpoint.
 2. BEFORE RESPONDING about past events: 
    GET /retrieve?q=<relevant query> — verify before claiming
-3. BEFORE PREDICTING: GET /precognitions/active — check if system already predicted this
+3. BEFORE PREDICTING: POST /precognitions/prepare (fire-and-forget) then GET /precognitions?top_k=5 — check if system already predicted this
 4. AFTER SIGNIFICANT EVENTS: POST /memorize — crystallize the memory
 5. WHEN FACTS CONTRADICT: PUT /entities/<id> — update, don't duplicate
 6. ON DIARY-worthy SESSION: POST /diary — record reflection

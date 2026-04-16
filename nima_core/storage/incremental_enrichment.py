@@ -14,16 +14,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from nima_core.storage.unified_db import (
-    get_graph_entity,
-    get_memory_text,
-    get_unenriched_memory_entities,
-    link_memory_to_entity,
-    log_extraction,
-    mark_enriched,
-    upsert_edge,
-    upsert_entity,
-)
+from nima_core.storage.graph_repository import GraphRepository
 
 logger = logging.getLogger("nima.incremental_enrichment")
 
@@ -39,6 +30,8 @@ class IncrementalEnricher:
         self.db_path = db_path or getattr(repository, "db_path", None)
         self.ner_extractor = ner_extractor
         self.enabled = enabled
+
+        self._repo = GraphRepository(db_path=self.db_path)
 
         self._queue: queue.Queue[Tuple[int, str]] = queue.Queue()
         self._stop = threading.Event()
@@ -90,7 +83,7 @@ class IncrementalEnricher:
             relations_added = self._apply_relations(result)
 
             entities = result.get("entities", [])
-            log_extraction(
+            self._repo.log_extraction(
                 memory_id=memory_id,
                 text_hash=text_hash,
                 entities_found=len(entities),
@@ -104,7 +97,6 @@ class IncrementalEnricher:
                 person_count=sum(1 for e in entities if e.get("type") == "Person"),
                 org_count=sum(1 for e in entities if e.get("type") == "Organization"),
                 location_count=sum(1 for e in entities if e.get("type") == "Location"),
-                db_path=self.db_path,
             )
 
             logger.debug(
@@ -116,7 +108,7 @@ class IncrementalEnricher:
 
         except Exception as exc:
             logger.warning("NER enrichment failed for memory %s: %s", memory_id, exc)
-            log_extraction(
+            self._repo.log_extraction(
                 memory_id=memory_id,
                 text_hash=text_hash,
                 entities_found=0,
@@ -131,7 +123,6 @@ class IncrementalEnricher:
                 person_count=0,
                 org_count=0,
                 location_count=0,
-                db_path=self.db_path,
             )
 
     def _apply_entities(self, memory_id: int, result: Dict[str, Any]) -> int:
@@ -146,23 +137,21 @@ class IncrementalEnricher:
             entity_type = str(entity.get("type", "Entity")).strip()
             idempotent_key = f"incremental:{memory_id}:{name.lower()}:{entity_type}"
 
-            entity_id, _ = upsert_entity(
+            entity_id, _ = self._repo.upsert_entity(
                 name=name,
                 entity_type=entity_type,
                 extraction_method="ner",
                 attributes=entity.get("attributes"),
                 idempotent_key=idempotent_key,
-                db_path=self.db_path,
             )
 
             if entity_id > 0:
-                if link_memory_to_entity(
+                if self._repo.link_memory_to_entity(
                     memory_id=memory_id,
                     entity_id=entity_id,
                     role=entity_type.lower(),
-                    db_path=self.db_path,
                 ):
-                    mark_enriched(memory_id, entity_id, db_path=self.db_path)
+                    self._repo.mark_enriched(memory_id, entity_id)
                     count += 1
 
         return count
@@ -184,10 +173,9 @@ class IncrementalEnricher:
             name = str(entity.get("name", "")).strip().lower()
             if not name:
                 continue
-            existing = get_graph_entity(
+            existing = self._repo.get_graph_entity(
                 name=name,
                 entity_type=entity.get("type"),
-                db_path=self.db_path,
             )
             if existing:
                 entity_ids[name] = int(existing["id"])
@@ -201,14 +189,13 @@ class IncrementalEnricher:
             target_id = entity_ids.get(target_name)
 
             if source_id and target_id:
-                if upsert_edge(
+                if self._repo.upsert_edge(
                     source_id=source_id,
                     target_id=target_id,
                     relationship=str(relation.get("type", "RELATED_TO")),
                     fact=str(relation.get("fact", "")),
                     directed=True,
                     ner_source=True,
-                    db_path=self.db_path,
                 ):
                     count += 1
 
@@ -218,9 +205,7 @@ class IncrementalEnricher:
         if not self.ner_extractor:
             return 0
 
-        pending_pairs = get_unenriched_memory_entities(
-            limit=limit, db_path=self.db_path
-        )
+        pending_pairs = self._repo.get_unenriched_memory_entities(limit=limit)
         pending_memory_ids = []
         seen_memory_ids = set()
         for memory_id, _ in pending_pairs:
@@ -233,7 +218,7 @@ class IncrementalEnricher:
 
         for memory_id in pending_memory_ids:
             try:
-                text = get_memory_text(memory_id, db_path=self.db_path)
+                text = self._repo.get_memory_text(memory_id)
                 if text:
                     self._process_memory(memory_id, text)
                     processed += 1

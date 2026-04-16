@@ -12,6 +12,7 @@ Canonical env vars only (legacy aliases removed).
 import logging
 import os
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +174,23 @@ NIMA_API_HOST: str = os.environ.get("NIMA_API_HOST", "127.0.0.1")
 NER_ENABLED: bool = os.environ.get("NER_ENABLED", "") == "1"
 NIMA_NER_BACKFILL_LIMIT: int = _get_env_int("NIMA_NER_BACKFILL_LIMIT", 50)
 NIMA_NER_BACKFILL_ENABLED: bool = os.environ.get("NIMA_NER_BACKFILL_ENABLED", "1") == "1"
+def _get_entity_lifecycle_min_count() -> Optional[int]:
+    raw = os.environ.get("ENTITY_LIFECYCLE_MIN_COUNT")
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+        if val < 0:
+            raise ValueError(f"must be non-negative, got {val}")
+        return val
+    except ValueError as exc:
+        raise ValueError(
+            f"ENTITY_LIFECYCLE_MIN_COUNT={raw!r} is invalid: {exc}"
+        ) from exc
+
+
+ENTITY_LIFECYCLE_MIN_COUNT: Optional[int] = _get_entity_lifecycle_min_count()
+# None = lifecycle phase detection disabled (no-op)
 NIMA_MEMORY_GRAPH_PATH: Path = Path(
     os.path.expanduser(
         os.environ.get(
@@ -181,6 +199,11 @@ NIMA_MEMORY_GRAPH_PATH: Path = Path(
         )
     )
 )
+
+# ── RRF signal weights ────────────────────────────────────────────────────────
+# Entity signal weight in RRF fusion; defaults to 1.0 (same weight as other signals).
+# Only active when NER_ENABLED=1.
+RRF_ENTITY_WEIGHT: float = _get_env_float("RRF_ENTITY_WEIGHT", 1.0)
 
 # ── Delta scorer ─────────────────────────────────────────────────────────
 DELTA_DECAY_RATE: float = _get_env_float("DELTA_DECAY_RATE", 0.01)
@@ -195,7 +218,6 @@ OPENCLAW_SESSION_KEY: str = os.environ.get("OPENCLAW_SESSION_KEY", "cron")
 SOMNI_ENABLED: bool = os.environ.get("SOMNI_ENABLED", "1") == "1"
 SOMNI_CONSOLIDATION_PERCENTILE: float = _get_env_float("SOMNI_CONSOLIDATION_PERCENTILE", 0.30)
 SOMNI_SLEEP_LEARNING_RATE: float = _get_env_float("SOMNI_SLEEP_LEARNING_RATE", 0.03)
-SOMNI_DREAM_RATIO: float = _get_env_float("SOMNI_DREAM_RATIO", 0.4)
 SOMNI_NOISE_STD: float = _get_env_float("SOMNI_NOISE_STD", 0.02)
 SOMNI_SLEEP_EPOCHS: int = _get_env_int("SOMNI_SLEEP_EPOCHS", 3)
 SOMNI_K_NEIGHBORS: int = _get_env_int("SOMNI_K_NEIGHBORS", 10)
@@ -212,6 +234,7 @@ SOMNI_W_DRIFT: float = _get_env_float("SOMNI_W_DRIFT", 0.15)
 
 # ── Ollama endpoint ──────────────────────────────────────────────────
 NIMA_OLLAMA_BASE_URL: str = os.environ.get("NIMA_OLLAMA_BASE_URL", "http://localhost:11434")
+NIMA_AFFECT_MODEL: str = os.environ.get("NIMA_AFFECT_MODEL", "llama3.2")
 
 # ── Federation (PR4) ─────────────────────────────────────────────────
 # Role: "disabled" (default), "leaf" (push to hub), or "hub" (accept leaf connections)

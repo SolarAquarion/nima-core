@@ -19,9 +19,7 @@ boxes that don't have a local model server.
 
 from __future__ import annotations
 
-import os
 import sqlite3
-import time
 from typing import Iterator
 
 import pytest
@@ -31,7 +29,6 @@ from nima_core.api.server import (
     _ENRICHMENT_WORKER_BATCH_SIZE,
     _ENRICHMENT_WORKER_INTERVAL,
     _embed_nodes_sync,
-    _nima_lifespan,
     app,
 )
 from nima_core.config import NIMA_DB_PATH
@@ -78,8 +75,22 @@ def cleanup_pr3_rows() -> Iterator[None]:
                         ids,
                     )
                 except Exception:
-                    # memories_vec may not exist on very fresh
-                    # installs — non-fatal for cleanup.
+                    # memories_vec may not exist on very fresh installs — non-fatal.
+                    pass
+                # Delete non-cascade FK dependents before memory_nodes
+                try:
+                    conn.execute(
+                        f"DELETE FROM memory_edges WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders})",
+                        ids + ids,
+                    )
+                except Exception:
+                    pass
+                try:
+                    conn.execute(
+                        f"DELETE FROM bayes_scores WHERE node_id IN ({placeholders})",
+                        ids,
+                    )
+                except Exception:
                     pass
             conn.execute(
                 "DELETE FROM memory_nodes WHERE namespace = ?",

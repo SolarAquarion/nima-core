@@ -58,44 +58,6 @@ export function format(memories, options = {}) {
   return lines.join("\n");
 }
 
-/**
- * Format memories grouped by type/layer for richer context.
- *
- * @param {RawMemory[]} memories
- * @returns {string}
- */
-export function formatGrouped(memories) {
-  if (!memories || memories.length === 0) return "";
-
-  const groups = groupByLayer(memories);
-  const lines = [`[NIMA RECALL — ${memories.length} memories]`];
-
-  const layerLabels = {
-    episodic: "📅 Episodic",
-    input: "📅 Episodic",
-    output: "💬 Responses",
-    semantic: "🧠 Semantic",
-    contemplation: "💭 Reasoning",
-    profile: "👤 Profile",
-    case: "📋 Case",
-    skill: "🛠 Skill",
-    procedural: "🛠 Procedural",
-    synthesis: "✨ Synthesis",
-  };
-
-  for (const [layer, mems] of Object.entries(groups)) {
-    const label = layerLabels[layer] ?? `📂 ${layer}`;
-    lines.push(`\n${label}:`);
-    for (const mem of mems) {
-      const text = pickBestText(mem);
-      if (text) lines.push(`  • ${text}`);
-    }
-  }
-
-  lines.push(`\n[End recall]`);
-  return lines.join("\n");
-}
-
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /**
@@ -123,16 +85,3 @@ function pickBestText(mem) {
   return summary || text;
 }
 
-/**
- * Group memories by layer.
- *
- * @param {RawMemory[]} memories
- * @returns {Record<string, RawMemory[]>}
- */
-function groupByLayer(memories) {
-  return memories.reduce((acc, mem) => {
-    const key = mem.layer || "unknown";
-    (acc[key] = acc[key] || []).push(mem);
-    return acc;
-  }, {});
-}

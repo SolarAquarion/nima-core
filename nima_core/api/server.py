@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import sqlite3
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -44,24 +44,24 @@ _repo_root = Path(__file__).parent.parent.parent
 if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
-_recall_hook_dir = Path.home() / ".openclaw" / "workspace" / "nima-core" / "openclaw_hooks" / "nima-recall-live"
-if str(_recall_hook_dir) not in sys.path:
-    sys.path.insert(0, str(_recall_hook_dir))
-
 from nima_core.config import (  # noqa: E402
+    NER_ENABLED,
+    NIMA_AFFECT_MODEL,
     NIMA_API_HOST,
     NIMA_API_PORT,
     NIMA_DB_PATH,
     NIMA_HOME,
     NIMA_LOG_LEVEL,
+    NIMA_OLLAMA_BASE_URL,
 )
+from nima_core.storage.graph_repository import GraphRepository as _GraphRepository  # noqa: E402
 
 # ── RRFRetriever instance cache (avoids per-request reinitalization) ──────
-_retriever: "RRFRetriever | None" = None
+_retriever: "RRFRetriever | None" = None  # noqa: F821
 _retriever_lock = asyncio.Lock()
 
 
-async def _get_retriever() -> "RRFRetriever":
+async def _get_retriever() -> "RRFRetriever":  # noqa: F821
     """Lazily initialize and cache the shared RRFRetriever instance."""
     global _retriever
     if _retriever is not None:
@@ -112,7 +112,7 @@ logger = logging.getLogger("nima.api")
 #     extraction_status='pending' rows (PR3 change #4, added below).
 #     Stopped cleanly on shutdown.
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager  # noqa: E402
 
 
 @asynccontextmanager
@@ -147,19 +147,15 @@ async def _nima_lifespan(app: FastAPI):
     _db_health_monitor.start()
     logger.info("NIMA startup: db health monitor started")
 
-    require_ollama = os.environ.get("NIMA_REQUIRE_OLLAMA", "1") not in ("0", "false", "False", "")
-    if require_ollama:
-        try:
-            from nima_core.embeddings import is_ollama_available, EMBEDDING_MODEL
-        except ImportError as exc:
-            raise RuntimeError(f"nima_core.embeddings import failed: {exc}") from exc
+    require_ollama = os.environ.get("NIMA_REQUIRE_OLLAMA", "") == "1"
+    try:
+        from nima_core.embeddings import is_ollama_available, EMBEDDING_MODEL
+    except ImportError as exc:
+        logger.warning("NIMA startup: nima_core.embeddings import failed: %s — Ollama checks skipped", exc)
+        is_ollama_available = lambda: False  # noqa: E731
+        EMBEDDING_MODEL = "nomic-embed-text"
 
-        if not is_ollama_available():
-            raise RuntimeError(
-                f"NIMA requires Ollama running with `{EMBEDDING_MODEL}`. "
-                f"Start Ollama and run `ollama pull {EMBEDDING_MODEL}`. "
-                f"To bypass (not recommended), set NIMA_REQUIRE_OLLAMA=0."
-            )
+    if is_ollama_available():
         logger.info("NIMA startup: ollama + %s available", EMBEDDING_MODEL)
         # Warm up the cached RRFRetriever eagerly (not lazy) so first /retrieve
         # doesn't pay the initialization tax on a user-facing request.
@@ -177,10 +173,17 @@ async def _nima_lifespan(app: FastAPI):
             logger.info("NIMA startup: RRFRetriever ready")
         except Exception as exc:
             logger.warning("NIMA startup: RRFRetriever warmup failed (will init lazily): %s", exc)
+    elif require_ollama:
+        raise RuntimeError(
+            f"NIMA requires Ollama running with `{EMBEDDING_MODEL}`. "
+            f"Start Ollama and run `ollama pull {EMBEDDING_MODEL}`. "
+            f"Unset NIMA_REQUIRE_OLLAMA to allow degraded startup."
+        )
     else:
         logger.warning(
-            "NIMA startup: NIMA_REQUIRE_OLLAMA=0 set — skipping ollama availability check. "
-            "Writes that depend on embeddings will soft-fail."
+            "NIMA startup: Ollama not available (model: %s) — starting in degraded mode. "
+            "Retrieval will fail until Ollama is running. Run `ollama pull %s` to restore.",
+            EMBEDDING_MODEL, EMBEDDING_MODEL,
         )
 
     # Background enrichment worker (PR3 change #4).
@@ -226,9 +229,11 @@ async def _nima_lifespan(app: FastAPI):
         # we force a TRUNCATE checkpoint so the WAL file is flushed
         # into the main DB and the next open starts from a clean
         # state. kill -9 bypasses this and can leave WAL inconsistent.
+        # Use stdlib sqlite3 (same as _create_nima_conn) here — closing
+        # a sqlean+sqlite_vec connection after checkpoint corrupts the
+        # WAL for subsequent stdlib sqlite3 readers in tests.
         try:
-            from nima_core.storage.unified_db import get_unified_conn
-            _c = get_unified_conn()
+            _c = _create_nima_conn(timeout=5.0)
             try:
                 _c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
@@ -299,8 +304,11 @@ class RetrieveRequest(BaseModel):
     lobe: Optional[str] = None      # Project/person/workspace domain
     region: Optional[str] = None    # Specific topic within lobe
     cortex: Optional[str] = None    # Memory type class (facts/events/discoveries/preferences/advice)
+    # Affect-guided retrieval (all optional — omit for affect-neutral search)
+    currentAffect: Optional[List[float]] = None  # 7D Panksepp vector from current session
+    affectWeight: float = Field(default=0.3, ge=0.0, le=1.0)  # Blend weight for affect resonance boost
 
-import json as _json
+import json as _json  # noqa: E402
 
 
 def _json_changed_fields(old_attrs, new_attrs):
@@ -546,6 +554,25 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         if req.tool_name:
             raw_results = _filter_by_tool_name(raw_results, req.tool_name)
 
+        # Affect-guided boost: if caller provides a 7D session affect vector,
+        # query resonant memories and add affectWeight * resonance_score to each result.
+        if req.currentAffect and len(req.currentAffect) == 7:
+            try:
+                from nima_core.storage.unified_db import retrieve_affectively_resonant_memories
+                affect_conn = _create_nima_conn(timeout=3.0)
+                try:
+                    resonant = retrieve_affectively_resonant_memories(affect_conn, req.currentAffect)
+                finally:
+                    affect_conn.close()
+                resonance_map = {r["id"]: r["affect_match_score"] for r in resonant}
+                for r in raw_results:
+                    rid = r.get("id")
+                    if rid in resonance_map:
+                        r["score"] = float(r.get("score", 0.0)) + req.affectWeight * resonance_map[rid]
+                raw_results.sort(key=lambda r: r.get("score", 0.0), reverse=True)
+            except Exception as exc:
+                logger.warning("[retrieve] affect boost failed: %s", exc)
+
         # Phase 7+8: cross-encoder reranking (default on, skip if requested or latency exceeded)
         elapsed_first_stage = (time.monotonic() - t0) * 1000
         if not req.skipRerank and len(raw_results) > 1 and elapsed_first_stage < 500:
@@ -598,7 +625,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
             query=req.query,
             method=req.method,
             elapsed_ms=round(elapsed, 2),
-            profile_summary=profile_summary or None,
+            profile_summary=profile_summary,
             search_metadata=search_metadata,
         )
 
@@ -607,7 +634,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         raise HTTPException(status_code=503, detail=f"Memory backend unavailable: {exc}")
     except Exception as exc:
         logger.error("retrieve: unexpected error: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail="retrieve failed") from exc
 
 
 # ── Memorize endpoint ──────────────────────────────────────────────────────────
@@ -666,14 +693,7 @@ async def memorize(req: MemorizeRequest) -> MemorizeResponse:
 
     except Exception as exc:
         logger.error("memorize: error: %s", exc, exc_info=True)
-        elapsed = (time.monotonic() - t0) * 1000
-        return MemorizeResponse(
-            ok=False,
-            stored=False,
-            message=str(exc),
-            elapsed_ms=round(elapsed, 2),
-            memory_id=None,
-        )
+        raise HTTPException(status_code=500, detail="memorize failed")
 
 
 # ── Profile endpoint ───────────────────────────────────────────────────────────
@@ -685,8 +705,6 @@ async def get_profile(user_id: str) -> ProfileResponse:
     Reads from profiles.sqlite managed by ProfileManager.
     Falls back to legacy profiles_db path if available, then returns empty shell.
     """
-    from datetime import datetime, timezone
-
     # Phase 5: use ProfileManager as primary source
     try:
         from nima_core.cognition.profile_manager import ProfileManager
@@ -731,6 +749,13 @@ async def health() -> Dict[str, Any]:
     """Liveness check with storage status."""
     graph_ok = NIMA_DB_PATH.exists()
 
+    ollama_available = False
+    try:
+        from nima_core.embeddings import is_ollama_available
+        ollama_available = is_ollama_available()
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "version": "2.0.0",
@@ -738,7 +763,108 @@ async def health() -> Dict[str, Any]:
             "graph_sqlite": str(NIMA_DB_PATH),
             "graph_exists": graph_ok,
         },
+        "ollama_available": ollama_available,
     }
+
+
+# ── Precognition endpoints ─────────────────────────────────────────────────────
+
+
+class PrecognitionsResponse(BaseModel):
+    compact: Optional[str] = None
+    rich: Optional[str] = None
+    precognitions: List[Dict[str, Any]] = Field(default_factory=list)
+    count: int = 0
+    oldest_prediction_age_sec: Optional[int] = None
+
+
+class PreparePrecognitionsResponse(BaseModel):
+    status: str  # "ok" | "no_signal" | "error"
+    precog_count: int = 0
+    detail: Optional[str] = None
+
+
+@app.post("/precognitions/prepare", response_model=PreparePrecognitionsResponse)
+async def prepare_precognitions() -> PreparePrecognitionsResponse:
+    """Refresh PREP_DIR/latest.json via precog_actions.prepare().
+
+    Non-blocking semantics: callers should fire-and-forget; degrades on failure
+    rather than returning 500. Preserves the 4h PREP_TTL freshness contract so
+    the compact 🔮 Prep line stays valid between miner-cron runs.
+    """
+    from nima_core.cognition import precog_actions
+    try:
+        result = precog_actions.prepare()
+        return PreparePrecognitionsResponse(
+            status=result.get("status", "ok"),
+            precog_count=result.get("active_count", 0),
+            detail=result.get("reason"),
+        )
+    except Exception as exc:
+        logger.warning("/precognitions/prepare failed (non-fatal): %s", exc)
+        return PreparePrecognitionsResponse(status="error", detail="prepare_failed")
+
+
+@app.get("/precognitions", response_model=PrecognitionsResponse)
+async def get_precognitions(top_k: int = Query(5, ge=1, le=50)) -> PrecognitionsResponse:
+    """Return current precognitions in compact + rich + raw form.
+
+    Caller should POST /precognitions/prepare first to ensure compact freshness
+    (PREP_TTL is 4h; stale cache returns compact=None).
+    """
+    from nima_core.cognition.precog_actions import get_active_precognitions, get_prep_context
+    from nima_core.precognition.context_generator import ContextGenerator
+
+    try:
+        precogs = get_active_precognitions()[:top_k]
+    except Exception as exc:
+        logger.warning("get_active_precognitions failed: %s", exc)
+        precogs = []
+
+    # Normalize fields; handle JSON-string vs list source_predictors (PM4)
+    normalized = []
+    oldest_age: Optional[int] = None
+    now = int(time.time())
+    for p in precogs:
+        sources = p.get("source_predictors")
+        if isinstance(sources, str):
+            try:
+                sources = json.loads(sources)
+            except Exception:
+                sources = None
+        wp = p.get("when_predicted")
+        if isinstance(wp, (int, float)):
+            age = now - int(wp)
+            if oldest_age is None or age > oldest_age:
+                oldest_age = age
+        normalized.append({
+            "id": p.get("id"),
+            "what": p.get("prediction_text") or p.get("what", ""),
+            "confidence": float(p.get("confidence", 0.0) or 0.0),
+            "who": p.get("participants") or p.get("who"),
+            "source_predictors": sources,
+        })
+
+    rich_raw = ContextGenerator().generate_context(normalized)
+    rich = rich_raw if rich_raw else None  # generate_context returns "" on empty list
+
+    compact = None
+    try:
+        compact = get_prep_context()
+    except Exception as exc:
+        logger.debug("get_prep_context failed: %s", exc)
+
+    logger.info(
+        "/precognitions served count=%d compact=%s rich=%s",
+        len(normalized), bool(compact), bool(rich),
+    )
+    return PrecognitionsResponse(
+        compact=compact,
+        rich=rich,
+        precognitions=normalized,
+        count=len(normalized),
+        oldest_prediction_age_sec=oldest_age,
+    )
 
 
 # ── Delete endpoint ────────────────────────────────────────────────────────────
@@ -876,11 +1002,8 @@ def _filter_by_tool_name(
     Performs a single query against the graph DB to get matching memory IDs,
     then filters the result list. Non-fatal if the table doesn't exist yet.
     """
-    import sqlite3
-
     try:
-        graph_db = str(NIMA_DB_PATH)
-        conn = sqlite3.connect(graph_db, timeout=3.0)
+        conn = _create_nima_conn(timeout=3.0)
         try:
             rows = conn.execute(
                 "SELECT DISTINCT memory_id FROM tool_call_memories WHERE tool_name = ?",
@@ -973,7 +1096,6 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
         return None
 
 
-    graph_db = str(NIMA_DB_PATH)
     turn_id = f"api_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
     timestamp = int(time.time() * 1000)
     session_key = req.sessionKey or "nima-plugin"
@@ -1010,7 +1132,9 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     try:
         conn = _create_nima_conn(timeout=5.0)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            _jm = conn.execute("PRAGMA journal_mode").fetchone()
+            if not _jm or _jm[0].lower() != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
             with with_writer_lock(db_path=NIMA_DB_PATH):
                 conn.execute("BEGIN TRANSACTION")
 
@@ -1086,6 +1210,13 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
 
             # Phase 5: async profile update — fire-and-forget
             _track_task(_update_profile(req.messages, req.userId, [input_id, output_id]))
+
+            # Phase 6: async affect tagging — fire-and-forget
+            _track_task(_detect_and_tag_affect(input_id, input_text))
+            _track_task(_detect_and_tag_affect(output_id, output_text))
+
+            # Phase 7: async Hebbian pattern recording — fire-and-forget
+            _track_task(_record_hebbian_pattern(input_id, output_id))
 
         finally:
             conn.close()
@@ -1292,16 +1423,32 @@ async def _embed_and_index_node(node_id: int, text: str) -> None:
         emb_blob = struct.pack(f"{EMBEDDING_DIM}f", *vec)
 
         def _db_update() -> None:
-            conn = get_unified_conn(str(NIMA_DB_PATH))
+            # Step 1: Write blob via stdlib sqlite3 to avoid sqlean+sqlite_vec
+            # conn.close() WAL-checkpoint corruption under concurrent writers.
+            conn = _create_nima_conn(timeout=5.0)
             try:
                 conn.execute(
                     "UPDATE memory_nodes SET embedding = ? WHERE id = ?",
                     (emb_blob, node_id),
                 )
-                insert_memory_vec(conn, node_id, emb_blob)
                 conn.commit()
             finally:
                 conn.close()
+            # Step 2: Write to memories_vec via sqlean conn *after* stdlib conn
+            # is fully closed so there is no concurrent sqlean+stdlib WAL race.
+            try:
+                from nima_core.storage.unified_db import get_unified_conn, insert_memory_vec
+                uconn = get_unified_conn()
+                try:
+                    insert_memory_vec(uconn, node_id, emb_blob)
+                    uconn.commit()
+                finally:
+                    uconn.close()
+            except Exception as _vec_exc:
+                logger.debug(
+                    "_embed_and_index_node: memories_vec insert non-fatal for node %d: %s",
+                    node_id, _vec_exc,
+                )
 
         # Offload blocking DB operations to a thread
         await asyncio.to_thread(_db_update)
@@ -1330,7 +1477,6 @@ async def _enrichment_worker_loop() -> None:
     is logged and the loop continues to its next iteration.
     Cancelling the task (via lifespan shutdown) cleanly exits.
     """
-    import sqlite3 as _sqlite3
 
     interval = _ENRICHMENT_WORKER_INTERVAL
     batch_size = _ENRICHMENT_WORKER_BATCH_SIZE
@@ -1380,16 +1526,23 @@ async def _enrichment_worker_loop() -> None:
                 conn = _create_nima_conn(timeout=3.0)
                 try:
                     cutoff_ms = int(time.time() * 1000) - 60_000
+                    ner_clause = (
+                        "  OR COALESCE(ner_status,'pending') != 'enriched' "
+                        if NER_ENABLED else ""
+                    )
                     rows = conn.execute(
                         "SELECT id, text, extraction_status, "
-                        "       (embedding IS NULL) AS needs_embed "
+                        "       (embedding IS NULL) AS needs_embed, "
+                        "       COALESCE(ner_status,'pending') AS ner_status "
                         "FROM memory_nodes "
                         "WHERE text IS NOT NULL AND text != '' "
                         "  AND timestamp < ? "
                         "  AND layer = 'input' "
                         "  AND ( (extraction_status IS NULL "
                         "         OR extraction_status != 'enriched') "
-                        "        OR embedding IS NULL ) "
+                        "        OR embedding IS NULL "
+                        + ner_clause +
+                        ") "
                         "ORDER BY id ASC LIMIT ?",
                         (cutoff_ms, batch_size),
                     ).fetchall()
@@ -1401,13 +1554,16 @@ async def _enrichment_worker_loop() -> None:
 
             if rows:
                 n_extract = 0
+                n_ner = 0
                 n_embed = 0
-                for (mem_id, text, ext_status, needs_embed) in rows:
+                for (mem_id, text, ext_status, needs_embed, ner_status_val) in rows:
                     mid = int(mem_id)
                     if ext_status is None or ext_status != "enriched":
                         _track_task(_extract_and_persist(mid, text))
-                        _track_task(_extract_and_persist_ner(mid, text))
                         n_extract += 1
+                    if NER_ENABLED and ner_status_val != "enriched":
+                        _track_task(_extract_and_persist_ner(mid, text))
+                        n_ner += 1
                     if needs_embed:
                         # Re-fire the sync embedding helper on a
                         # single-element batch so a transient
@@ -1417,8 +1573,8 @@ async def _enrichment_worker_loop() -> None:
                         n_embed += 1
                 logger.info(
                     "[enrichment worker] scanned %d stuck rows → "
-                    "%d extraction retries, %d embedding retries",
-                    len(rows), n_extract, n_embed,
+                    "%d extraction retries, %d NER retries, %d embedding retries",
+                    len(rows), n_extract, n_ner, n_embed,
                 )
             else:
                 logger.debug("[enrichment worker] no stuck rows")
@@ -1554,19 +1710,39 @@ async def _embed_nodes_sync(nodes: List[EmbedNodeEntry]) -> None:
             blobs.append(struct.pack(f"{EMBEDDING_DIM}f", *vec))
 
     def _persist() -> None:
-        conn = get_unified_conn(str(NIMA_DB_PATH))
+        from nima_core.storage.db_health import with_writer_lock
+        # Step 1: Write embedding blobs via stdlib sqlite3 under writer lock.
+        # Avoids sqlean+sqlite_vec conn.close() WAL-checkpoint corruption.
+        with with_writer_lock(db_path=NIMA_DB_PATH):
+            conn = _create_nima_conn(timeout=5.0)
+            try:
+                for node_id, blob in zip(node_ids, blobs):
+                    if not blob:
+                        continue
+                    conn.execute(
+                        "UPDATE memory_nodes SET embedding = ? WHERE id = ?",
+                        (blob, node_id),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        # Step 2: Write to memories_vec after stdlib conn is fully closed.
+        # Uses sqlean (sqlite_vec) conn separately so there is no concurrent
+        # sqlean+stdlib WAL race.
         try:
-            for node_id, blob in zip(node_ids, blobs):
-                if not blob:
-                    continue
-                conn.execute(
-                    "UPDATE memory_nodes SET embedding = ? WHERE id = ?",
-                    (blob, node_id),
-                )
-                insert_memory_vec(conn, node_id, blob)
-            conn.commit()
-        finally:
-            conn.close()
+            from nima_core.storage.unified_db import get_unified_conn, insert_memory_vec
+            uconn = get_unified_conn()
+            try:
+                for node_id, blob in zip(node_ids, blobs):
+                    if blob:
+                        insert_memory_vec(uconn, node_id, blob)
+                uconn.commit()
+            finally:
+                uconn.close()
+        except Exception as _vec_exc:
+            logger.debug(
+                "_embed_nodes_sync: memories_vec insert non-fatal: %s", _vec_exc
+            )
 
     try:
         await asyncio.to_thread(_persist)
@@ -1631,7 +1807,6 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
 
     Uses a single connection throughout with try/finally to prevent leaks.
     """
-    import sqlite3
     import hashlib
     t0 = time.monotonic()
     log_id = None
@@ -1709,6 +1884,11 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
                 (int((time.monotonic() - t0) * 1000), log_id),
             )
             conn.commit()
+            # Mark enriched so background worker doesn't re-queue this row
+            try:
+                _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "enriched")
+            except Exception:
+                pass
             return
 
         conn.execute("PRAGMA journal_mode=WAL")
@@ -1716,32 +1896,37 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
         relations_added = 0
 
         for ent in entities:
-            name = str(ent.get("name", "")).strip()
+            name = str(ent.get("name", "")).strip().lower()
             etype = str(ent.get("type", "Entity")).strip()
             if not name:
                 continue
-            existing = conn.execute(
-                "SELECT id FROM entities WHERE name = ? AND type = ?",
-                (name, etype),
-            ).fetchone()
-            if existing:
-                eid = existing[0]
-                conn.execute(
-                    "UPDATE entities SET occurrence_count = occurrence_count + 1, "
-                    "last_seen = ? WHERE id = ?",
-                    (now_ts, eid),
-                )
-            else:
-                now_iso = datetime.now(timezone.utc).isoformat()
-                cur = conn.execute(
-                    "INSERT INTO entities "
-                    "(name, type, first_seen, last_seen, occurrence_count, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, 1, ?, ?)",
-                    (name, etype, now_ts, now_ts, now_iso, now_iso),
-                )
-                eid = cur.lastrowid
+            # Normalize to match GraphRepository._normalize_entity_name:
+            # convert internal _/- separators to spaces, collapse whitespace.
+            import re as _re_ner
+            name = _re_ner.sub(r"(?<=[a-z0-9])[_\-](?=[a-z0-9])", " ", name)
+            name = _re_ner.sub(r"\s+", " ", name).strip()
+            if not name:
+                continue
+            # INSERT OR IGNORE: no-op on conflict after UNIQUE index lands (migration 002)
             conn.execute(
-                "INSERT OR IGNORE INTO memory_entities (memory_id, entity_id, role, extraction_confidence, extracted_at) "
+                "INSERT OR IGNORE INTO entities "
+                "(name, type, first_seen, last_seen, occurrence_count) "
+                "VALUES (?, ?, ?, ?, 1)",
+                (name, etype, now_ts, now_ts),
+            )
+            row = conn.execute(
+                "SELECT id FROM entities WHERE name=? AND type=?", (name, etype)
+            ).fetchone()
+            if not row:
+                continue
+            eid = row[0]
+            conn.execute(
+                "UPDATE entities SET occurrence_count=occurrence_count+1, last_seen=? WHERE id=?",
+                (now_ts, eid),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO memory_entities "
+                "(memory_id, entity_id, role, extraction_confidence, extracted_at) "
                 "VALUES (?, ?, 'extracted', 0.9, ?)",
                 (memory_id, eid, now_ts),
             )
@@ -1794,6 +1979,15 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
         )
         conn.commit()
 
+        # Mark NER complete — stops background worker from re-firing this row
+        try:
+            _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "enriched")
+        except Exception as _status_exc:
+            logger.debug(
+                "_extract_and_persist_ner: mark_ner_status non-fatal for id=%d: %s",
+                memory_id, _status_exc,
+            )
+
         logger.info(
             "_extract_and_persist_ner: id=%d entities=%d/%d relations=%d/%d elapsed=%dms",
             memory_id, entities_added, len(entities), relations_added, len(relations), elapsed_ms,
@@ -1801,6 +1995,10 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
 
     except Exception as exc:
         logger.warning("_extract_and_persist_ner: error on memory_id=%d: %s", memory_id, exc)
+        try:
+            _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "error")
+        except Exception:
+            pass
         if log_id:
             err_conn = _create_nima_conn(timeout=3.0)
             try:
@@ -1817,6 +2015,122 @@ async def _extract_and_persist_ner(memory_id: int, text: str) -> None:
         if conn is not None:
             conn.close()
 
+
+async def _detect_and_tag_affect(memory_id: int, text: str) -> None:
+    """Async fire-and-forget: classify text affect via Ollama and tag memory."""
+    try:
+        from nima_core.storage.unified_db import store_memory_affective_tag
+
+        ollama_base = NIMA_OLLAMA_BASE_URL
+        model = NIMA_AFFECT_MODEL
+        prompt = (
+            "Classify the emotional affect in the following text using Panksepp's 7 primary affects. "
+            "Return ONLY a JSON object: "
+            '{"SEEKING":f,"RAGE":f,"FEAR":f,"LUST":f,"CARE":f,"PANIC":f,"PLAY":f} '
+            f'Values 0.0-1.0. Text: "{text[:500]}"'
+        )
+        payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
+
+        import urllib.request
+
+        def _call_ollama() -> dict:
+            req = urllib.request.Request(
+                f"{ollama_base}/api/generate",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.loads(resp.read())
+
+        result = await asyncio.wait_for(asyncio.to_thread(_call_ollama), timeout=12.0)
+        response_text = result.get("response", "")
+
+        start = response_text.find("{")
+        end = response_text.rfind("}") + 1
+        if start == -1 or end == 0:
+            logger.warning("_detect_and_tag_affect: no JSON in Ollama response for memory_id=%d", memory_id)
+            return
+
+        vector_dict = json.loads(response_text[start:end])
+        affects = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+        vector = [float(vector_dict.get(a, 0.0)) for a in affects]
+
+        positive = vector[0] + vector[4] + vector[6]  # SEEKING + CARE + PLAY
+        negative = vector[1] + vector[2] + vector[5]  # RAGE + FEAR + PANIC
+        if positive > negative + 0.2:
+            valence = "positive"
+        elif negative > positive + 0.2:
+            valence = "negative"
+        else:
+            valence = "neutral"
+
+        dominant = affects[vector.index(max(vector))]
+
+        conn = _create_nima_conn(timeout=5.0)
+        try:
+            store_memory_affective_tag(conn, memory_id, vector, valence)
+            conn.execute(
+                "UPDATE memory_nodes SET affect_json = ? WHERE id = ?",
+                (json.dumps({"dominant": dominant, "vector": vector}), memory_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        logger.debug("_detect_and_tag_affect: tagged memory_id=%d dominant=%s valence=%s", memory_id, dominant, valence)
+
+    except Exception as exc:
+        logger.warning("_detect_and_tag_affect: failed for memory_id=%d: %s", memory_id, exc)
+
+
+async def _record_hebbian_pattern(input_id: int, output_id: int) -> None:
+    """Record a Hebbian response pattern after both memories are affect-tagged."""
+    from nima_core.storage.unified_db import record_response_pattern
+    max_attempts = 3
+    for attempt in range(max_attempts):
+        await asyncio.sleep(3 * (attempt + 1))  # 3s, 6s, 9s
+        try:
+            # Use stdlib sqlite3 (via _create_nima_conn) rather than
+            # get_unified_conn (sqlean+sqlite_vec). This function only
+            # needs plain SQL reads/writes — no vec0 operations. Using
+            # sqlean+sqlite_vec here causes WAL corruption for subsequent
+            # stdlib readers because conn.close() checkpoints sqlite_vec
+            # shadow-table pages that stdlib cannot interpret.
+            conn = _create_nima_conn(timeout=5.0)
+            try:
+                row_in = conn.execute(
+                    "SELECT dominant_affect FROM memory_affective_tags WHERE memory_id = ?",
+                    (input_id,),
+                ).fetchone()
+                row_out = conn.execute(
+                    "SELECT dominant_affect FROM memory_affective_tags WHERE memory_id = ?",
+                    (output_id,),
+                ).fetchone()
+                if not row_in or not row_out:
+                    continue  # tags not ready yet
+                topic_row = conn.execute(
+                    "SELECT topic FROM memory_kernels WHERE memory_id = ? LIMIT 1",
+                    (input_id,),
+                ).fetchone()
+                topic = (topic_row[0] or "general") if topic_row else "general"
+                record_response_pattern(
+                    conn,
+                    user_affect_sig=row_in[0],
+                    response_affect_sig=row_out[0],
+                    context_topic=topic,
+                    outcome="positive",
+                    engagement_score=0.5,
+                )
+                conn.commit()
+                logger.debug(
+                    "_record_hebbian_pattern: recorded %s→%s topic=%s",
+                    row_in[0], row_out[0], topic,
+                )
+                return
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.debug("_record_hebbian_pattern attempt %d failed: %s", attempt + 1, exc)
 
 
 def _load_profile_from_db(db_path: str, user_id: str) -> Optional[Dict[str, Any]]:
@@ -1845,8 +2159,16 @@ def _load_profile_from_db(db_path: str, user_id: str) -> Optional[Dict[str, Any]
 def main() -> None:
     port = NIMA_API_PORT
     host = NIMA_API_HOST
-    logger.info("NIMA API starting on %s:%d", host, port)
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    # Derive uvicorn's log level from NIMA_LOG_LEVEL (default INFO) so
+    # the API surface respects the same env knob as the rest of the
+    # stack. The previous hardcoded "warning" value silently dropped
+    # INFO-level retriever stats and worker iteration logs that are
+    # the primary signal for in-prod performance debugging.
+    uvicorn_log_level = NIMA_LOG_LEVEL.lower()
+    if uvicorn_log_level not in ("critical", "error", "warning", "info", "debug", "trace"):
+        uvicorn_log_level = "info"
+    logger.info("NIMA API starting on %s:%d (log_level=%s)", host, port, uvicorn_log_level)
+    uvicorn.run(app, host=host, port=port, log_level=uvicorn_log_level)
 
 
 if __name__ == "__main__":

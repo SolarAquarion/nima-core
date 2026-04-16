@@ -10,7 +10,6 @@ import tempfile
 import time
 from pathlib import Path
 
-import pytest
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +92,7 @@ class TestDarwinismUncertaintyFitness:
 
             from nima_core.darwinism import DarwinianEngine
 
-            engine = DarwinianEngine(db_path=db_path, skip_llm=True, dry_run=True)
+            _engine = DarwinianEngine(db_path=db_path, skip_llm=True, dry_run=True)
 
             cluster = [
                 {"id": 1, "text": "uncertain memory text " * 10, "strength": 0.8,

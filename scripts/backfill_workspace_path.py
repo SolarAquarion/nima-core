@@ -24,7 +24,7 @@ _repo_root = Path(__file__).parent.parent
 if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
-from nima_core.config import NIMA_DB_PATH
+from nima_core.config import NIMA_DB_PATH  # noqa: E402  # noqa: E402
 
 
 def derive_workspace_from_session_key(session_key: str) -> str:

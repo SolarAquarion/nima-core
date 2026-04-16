@@ -1,7 +1,6 @@
 """Allow running CLI modules directly with python -m nima_core.cli.<module>"""
 
 import sys
-from pathlib import Path
 
 # Determine which module is being invoked
 # This file is imported when python -m nima_core.cli is used

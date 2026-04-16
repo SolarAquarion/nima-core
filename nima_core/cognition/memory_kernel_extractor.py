@@ -50,7 +50,7 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-from nima_core.llm_client import llm_complete, get_llm_config
+from nima_core.llm_client import llm_complete, get_llm_config  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # MemCell dataclass

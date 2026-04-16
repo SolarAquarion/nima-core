@@ -20,7 +20,7 @@ import re
 import json
 import hashlib
 import itertools
-from datetime import datetime
+from datetime import datetime, timezone
 from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Set
 
@@ -345,6 +345,11 @@ class PatternDetector:
         Uses Jaccard similarity on word tokens to find memories with
         high content overlap (>50%), flagging them for potential merging.
 
+        Uses a two-pass approach: first collect ALL near-duplicate pairs and
+        mark all involved IDs, then create patterns in a single filter pass.
+        This ensures every duplicate ID is captured even when multiple
+        memories are similar to the same anchor.
+
         Args:
             memories: List of memory dictionaries to compare
 
@@ -354,28 +359,38 @@ class PatternDetector:
         new_patterns: List[Pattern] = []
         seen_similar: Set[str] = set()
 
+        # Pass 1: collect all near-duplicate pairs and all involved IDs.
+        pairs = []
         for i, m1 in enumerate(memories):
             for m2 in memories[i + 1 : min(i + 15, len(memories))]:
-                if m1["id"] in seen_similar:
-                    break
                 t1 = (m1.get("text") or m1.get("summary") or "")
                 t2 = (m2.get("text") or m2.get("summary") or "")
                 sim = _simple_similarity(t1, t2)
                 if sim > 0.5:
                     seen_similar.add(m1["id"])
                     seen_similar.add(m2["id"])
-                    p = Pattern(
-                        id=f"dup_{hashlib.sha256(json.dumps(sorted([m1['id'], m2['id']])).encode()).hexdigest()[:10]}",
-                        name="Near-duplicate pair",
-                        description=f"Two memories are {sim:.0%} similar — candidate for consolidation.",
-                        occurrences=1,
-                        domains=["maintenance"],
-                        examples=[t1[:80], t2[:80]],
-                        first_seen=_now_str(),
-                        last_seen=_now_str(),
-                        strength=0.3,
-                    )
-                    new_patterns.append(p)
-                    self.patterns.append(p)
+                    pairs.append((m1, m2, sim))
+
+        # Pass 2: create one Pattern per unique m1 anchor.
+        seen_m1: Set[str] = set()
+        for m1, m2, sim in pairs:
+            if m1["id"] in seen_m1:
+                continue
+            seen_m1.add(m1["id"])
+            t1 = (m1.get("text") or m1.get("summary") or "")
+            t2 = (m2.get("text") or m2.get("summary") or "")
+            p = Pattern(
+                id=f"dup_{hashlib.sha256(json.dumps(sorted([m1['id'], m2['id']])).encode()).hexdigest()[:10]}",
+                name="Near-duplicate pair",
+                description=f"Two memories are {sim:.0%} similar — candidate for consolidation.",
+                occurrences=1,
+                domains=["maintenance"],
+                examples=[t1[:80], t2[:80]],
+                first_seen=_now_str(),
+                last_seen=_now_str(),
+                strength=0.3,
+            )
+            new_patterns.append(p)
+            self.patterns.append(p)
 
         return new_patterns

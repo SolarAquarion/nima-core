@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from nima_core.cognition.rrf_retriever import RRFRetriever
 from nima_core.storage.db_health import (

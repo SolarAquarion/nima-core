@@ -14,7 +14,7 @@ connection, do not embed anything, and do not require ollama.
 from __future__ import annotations
 
 from typing import Any, List, Tuple
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -23,17 +23,27 @@ from nima_core.cognition.graph_retriever import GraphRetriever
 
 
 class FakeCursor:
-    """Captures every conn.execute(sql, params) call."""
+    """Captures every conn.execute(sql, params) call.
 
-    def __init__(self) -> None:
+    Pass ``first_rows`` to have the first fetchall() return those rows
+    instead of [].  This is used by keyword-retriever tests to return
+    fake FTS5 rowids so the two-step retriever reaches the post-filter
+    step.  Graph-retriever tests leave ``first_rows`` as [] (default).
+    """
+
+    def __init__(self, first_rows: List[Any] | None = None) -> None:
         self.calls: List[Tuple[str, List[Any]]] = []
+        self._call_count: int = 0
+        self._first_rows: List[Any] = first_rows if first_rows is not None else []
 
     def execute(self, sql: str, params: Any = None) -> "FakeCursor":
         self.calls.append((sql, list(params) if params is not None else []))
-        # Return self so fetchall() is chainable.
+        self._call_count += 1
         return self
 
     def fetchall(self) -> List[Any]:
+        if self._call_count == 1 and self._first_rows:
+            return self._first_rows
         return []
 
     def close(self) -> None:
@@ -53,15 +63,16 @@ class FakeCursor:
 
 
 def test_keyword_retrieve_sql_contains_namespace_filter(tmp_path) -> None:
-    """KeywordRetriever.retrieve must JOIN memory_nodes and add the
-    namespace IN clause to the BM25 SQL."""
+    """KeywordRetriever.retrieve must apply a namespace IN filter in the
+    post-filter step (Step 2) of the two-step BM25 retrieval."""
     # Point retriever at a fake path that won't exist; we'll
     # monkeypatch sqlite3.connect to return our FakeCursor.
     fake_db = tmp_path / "fake.db"
     fake_db.touch()  # so KeywordRetriever.__init__ marks it available
     retriever = KeywordRetriever(db_path=fake_db)
 
-    captured_cursor = FakeCursor()
+    # Provide fake FTS5 rowids so the two-step retriever reaches Step 2.
+    captured_cursor = FakeCursor(first_rows=[(1, -1.0), (2, -2.0)])
 
     def fake_connect(path: str, timeout: float = 0) -> FakeCursor:  # noqa: ARG001
         return captured_cursor
@@ -69,12 +80,24 @@ def test_keyword_retrieve_sql_contains_namespace_filter(tmp_path) -> None:
     with patch("sqlite3.connect", side_effect=fake_connect):
         retriever.retrieve("test query", top_k=20, namespaces={"alice", "bob"})
 
-    assert len(captured_cursor.calls) == 1, "expected exactly one SQL call"
-    sql, params = captured_cursor.calls[0]
-    assert "JOIN   memory_nodes mn" in sql, f"must JOIN memory_nodes: {sql}"
-    assert "mn.namespace IN (?,?)" in sql, f"must contain namespace clause: {sql}"
-    # Params: [query, alice, bob, top_k] — sorted alphabetically
-    assert params == ["test query", "alice", "bob", 20]
+    # Two SQL calls expected: Step 1 = bare FTS5 MATCH, Step 2 = namespace post-filter
+    assert len(captured_cursor.calls) == 2, (
+        f"expected exactly two SQL calls (FTS5 + post-filter), got {len(captured_cursor.calls)}: "
+        f"{[c[0][:60] for c in captured_cursor.calls]}"
+    )
+
+    # Step 1: bare FTS5 query — no JOIN, just MATCH
+    fts_sql, fts_params = captured_cursor.calls[0]
+    assert "memory_fts MATCH" in fts_sql, f"Step 1 must be an FTS5 MATCH query: {fts_sql}"
+    assert fts_params[0] == "test query", f"Step 1 first param must be the query: {fts_params}"
+
+    # Step 2: post-filter on memory_nodes with namespace clause
+    post_sql, post_params = captured_cursor.calls[1]
+    assert "memory_nodes" in post_sql, f"Step 2 must reference memory_nodes: {post_sql}"
+    assert "mn.namespace IN (?,?)" in post_sql, f"Step 2 must contain namespace clause: {post_sql}"
+    # Namespace params are sorted alphabetically: alice, bob
+    assert "alice" in post_params, f"alice must be in Step 2 params: {post_params}"
+    assert "bob" in post_params, f"bob must be in Step 2 params: {post_params}"
 
 
 def test_keyword_retrieve_with_scores_sql_contains_namespace_filter(tmp_path) -> None:

@@ -208,7 +208,7 @@ assert len(LABELED_MEMORIES) == 20, "Fixture must contain exactly 20 memories."
 _GT_TYPE_TO_ONTOLOGY = {
     "person": "Person",
     "org": "Project",     # "Org" maps to Project in NIMA ontology
-    "location": "Concept",  # "Location" maps to Concept (NIMA has no Location type)
+    "location": "Location",  # Location is a valid NIMA ontology type
 }
 
 
@@ -375,7 +375,7 @@ class TestEntityNameCasing:
     def test_entity_names_are_lowercase(self, tmp_graph_db, fake_extractor):
         conn = _run_pipeline(tmp_graph_db, fake_extractor)
         rows = conn.execute(
-            "SELECT name FROM entities WHERE type IN ('Person', 'Project', 'Concept')"
+            "SELECT name FROM entities WHERE type IN ('Person', 'Project', 'Location', 'Concept')"
         ).fetchall()
         non_lower = [r["name"] for r in rows if r["name"] != r["name"].lower()]
         assert non_lower == [], (
@@ -414,7 +414,7 @@ class TestPrecisionRecall:
                 self.stored["person"].append(name)
             elif etype == "project":
                 self.stored["org"].append(name)
-            elif etype == "concept":
+            elif etype == "location":
                 self.stored["location"].append(name)
         # Build flat ground-truth lists
         self.gt_index = _collect_all_gt_entities()

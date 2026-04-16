@@ -27,7 +27,7 @@ logger = logging.getLogger("nima.dream_db_sync")
 
 
 # --- Config (from nima_core.config) ---
-from nima_core.config import (
+from nima_core.config import (  # noqa: E402
     NIMA_BOT_NAME,
     NIMA_DB_PATH,
     NIMA_DREAMS_DIR,
@@ -221,6 +221,11 @@ def sync_dream_runs_to_sqlite(conn: sqlite3.Connection, sessions: List[Dict]) ->
     count = 0
     for sess in sessions:
         try:
+            if not isinstance(sess, dict):
+                try:
+                    sess = vars(sess)
+                except TypeError:
+                    sess = {k: getattr(sess, k, None) for k in getattr(sess, "_fields", [])} or dict(sess)
             session_id = sess.get("id", "")
             existing = conn.execute(
                 "SELECT id FROM nima_dream_runs WHERE session_id = ?", (session_id,)

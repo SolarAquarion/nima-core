@@ -1,0 +1,1051 @@
+F401 `.memory_pruner.run_pruner` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/__init__.py:52:32
+   |
+50 | # Memory pruner (optional)
+51 | try:
+52 |     from .memory_pruner import run_pruner, status as pruner_status
+   |                                ^^^^^^^^^^
+53 |     __all__.extend(["run_pruner", "pruner_status"])
+54 | except ImportError:
+   |
+help: Remove unused import
+
+F401 `.memory_pruner.status` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/__init__.py:52:54
+   |
+50 | # Memory pruner (optional)
+51 | try:
+52 |     from .memory_pruner import run_pruner, status as pruner_status
+   |                                                      ^^^^^^^^^^^^^
+53 |     __all__.extend(["run_pruner", "pruner_status"])
+54 | except ImportError:
+   |
+help: Remove unused import
+
+F401 `sys` imported but unused
+  --> nima_core/__init__.py:61:12
+   |
+59 |     """CLI entry point — runs setup wizard."""
+60 |     import subprocess
+61 |     import sys
+   |            ^^^
+62 |     # Find and run install.sh from package directory
+63 |     import os
+   |
+help: Remove unused import: `sys`
+
+E402 Module level import not at top of file
+  --> nima_core/api/server.py:57:1
+   |
+55 |     NIMA_OLLAMA_BASE_URL,
+56 | )
+57 | from nima_core.storage.graph_repository import GraphRepository as _GraphRepository
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+58 |
+59 | # ── RRFRetriever instance cache (avoids per-request reinitalization) ──────
+   |
+
+F821 Undefined name `RRFRetriever`
+  --> nima_core/api/server.py:60:14
+   |
+59 | # ── RRFRetriever instance cache (avoids per-request reinitalization) ──────
+60 | _retriever: "RRFRetriever | None" = None
+   |              ^^^^^^^^^^^^
+61 | _retriever_lock = asyncio.Lock()
+   |
+
+F821 Undefined name `RRFRetriever`
+  --> nima_core/api/server.py:64:32
+   |
+64 | async def _get_retriever() -> "RRFRetriever":
+   |                                ^^^^^^^^^^^^
+65 |     """Lazily initialize and cache the shared RRFRetriever instance."""
+66 |     global _retriever
+   |
+
+E402 Module level import not at top of file
+   --> nima_core/api/server.py:115:1
+    |
+113 | #     Stopped cleanly on shutdown.
+114 |
+115 | from contextlib import asynccontextmanager
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/api/server.py:309:1
+    |
+307 |     affectWeight: float = Field(default=0.3, ge=0.0, le=1.0)  # Blend weight for affect resonance boost
+308 |
+309 | import json as _json
+    | ^^^^^^^^^^^^^^^^^^^^
+    |
+
+F841 Local variable `graph_db` is assigned to but never used
+    --> nima_core/api/server.py:1097:5
+     |
+1097 |     graph_db = str(NIMA_DB_PATH)
+     |     ^^^^^^^^
+1098 |     turn_id = f"api_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
+1099 |     timestamp = int(time.time() * 1000)
+     |
+help: Remove assignment to unused variable `graph_db`
+
+F841 Local variable `conn` is assigned to but never used
+  --> nima_core/cli/capture.py:64:5
+   |
+63 |     # Ensure DB exists (get_unified_conn creates schema if needed)
+64 |     conn = get_unified_conn(db)
+   |     ^^^^
+65 |
+66 |     # Store as contemplation memory (distillate style)
+   |
+help: Remove assignment to unused variable `conn`
+
+F841 Local variable `cursor` is assigned to but never used
+   --> nima_core/cognition/keyword_retriever.py:145:13
+    |
+143 |         try:
+144 |             conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+145 |             cursor = conn.cursor()
+    |             ^^^^^^
+146 |
+147 |             # Two-step query: FTS5 MATCH first (~1 ms on 30k rows),
+    |
+help: Remove assignment to unused variable `cursor`
+
+E402 Module level import not at top of file
+  --> nima_core/cognition/memory_kernel_extractor.py:53:1
+   |
+51 | logger = logging.getLogger(__name__)
+52 |
+53 | from nima_core.llm_client import llm_complete, get_llm_config
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+54 |
+55 | # ---------------------------------------------------------------------------
+   |
+
+F822 Undefined name `KnowledgeMiner` in `__all__`
+  --> nima_core/cognition/ner_extractor.py:23:5
+   |
+21 |     "NERExtractionResult",
+22 |     "NERExtractor",
+23 |     "KnowledgeMiner",
+   |     ^^^^^^^^^^^^^^^^
+24 | ]
+   |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:102:1
+    |
+100 |     return '"' + term.replace('"', '""') + '"'
+101 |
+102 | import numpy as np
+    | ^^^^^^^^^^^^^^^^^^
+103 |
+104 | from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:104:1
+    |
+102 | import numpy as np
+103 |
+104 | from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+105 | from nima_core.cognition.emotion_detection import detect_affect_from_text
+106 | from nima_core.config import NIMA_DB_PATH, NER_ENABLED
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:105:1
+    |
+104 | from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder
+105 | from nima_core.cognition.emotion_detection import detect_affect_from_text
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+106 | from nima_core.config import NIMA_DB_PATH, NER_ENABLED
+107 | from nima_core.embeddings import embed
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:106:1
+    |
+104 | from nima_core.cognition.cortical_filter import CorticalFilterEngine, HippocampalQueryBuilder
+105 | from nima_core.cognition.emotion_detection import detect_affect_from_text
+106 | from nima_core.config import NIMA_DB_PATH, NER_ENABLED
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+107 | from nima_core.embeddings import embed
+108 | from nima_core.cognition.graph_retriever import GraphRetriever
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:107:1
+    |
+105 | from nima_core.cognition.emotion_detection import detect_affect_from_text
+106 | from nima_core.config import NIMA_DB_PATH, NER_ENABLED
+107 | from nima_core.embeddings import embed
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+108 | from nima_core.cognition.graph_retriever import GraphRetriever
+109 | from nima_core.cognition.keyword_retriever import KeywordRetriever
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:108:1
+    |
+106 | from nima_core.config import NIMA_DB_PATH, NER_ENABLED
+107 | from nima_core.embeddings import embed
+108 | from nima_core.cognition.graph_retriever import GraphRetriever
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+109 | from nima_core.cognition.keyword_retriever import KeywordRetriever
+110 | from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:109:1
+    |
+107 | from nima_core.embeddings import embed
+108 | from nima_core.cognition.graph_retriever import GraphRetriever
+109 | from nima_core.cognition.keyword_retriever import KeywordRetriever
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+110 | from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+111 | from nima_core.storage.unified_db import (
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:110:1
+    |
+108 | from nima_core.cognition.graph_retriever import GraphRetriever
+109 | from nima_core.cognition.keyword_retriever import KeywordRetriever
+110 | from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+111 | from nima_core.storage.unified_db import (
+112 |     _HAS_SQLITE_VEC,
+    |
+
+E402 Module level import not at top of file
+   --> nima_core/cognition/rrf_retriever.py:111:1
+    |
+109 |   from nima_core.cognition.keyword_retriever import KeywordRetriever
+110 |   from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+111 | / from nima_core.storage.unified_db import (
+112 | |     _HAS_SQLITE_VEC,
+113 | |     get_memories_by_response_pattern,
+114 | |     get_unified_conn,
+115 | |     retrieve_affectively_resonant_memories,
+116 | | )
+    | |_^
+117 |
+118 |   logger = logging.getLogger(__name__)
+    |
+
+F841 Local variable `parts` is assigned to but never used
+  --> nima_core/contextual_recall.py:55:9
+   |
+53 |             return ""
+54 |         
+55 |         parts = []
+   |         ^^^^^
+56 |         
+57 |         # Sort related memories by timestamp
+   |
+help: Remove assignment to unused variable `parts`
+
+F821 Undefined name `lb`
+   --> nima_core/contextual_recall.py:213:18
+    |
+212 |         try:
+213 |             db = lb.Database(self.db_path)
+    |                  ^^
+214 |             conn = lb.Connection(db)
+215 |             try:
+    |
+
+F821 Undefined name `lb`
+   --> nima_core/contextual_recall.py:214:20
+    |
+212 |         try:
+213 |             db = lb.Database(self.db_path)
+214 |             conn = lb.Connection(db)
+    |                    ^^
+215 |             try:
+216 |                 conn.execute("LOAD VECTOR")
+    |
+
+F821 Undefined name `lb`
+   --> nima_core/contextual_recall.py:357:18
+    |
+356 |         try:
+357 |             db = lb.Database(self.db_path)
+    |                  ^^
+358 |             conn = lb.Connection(db)
+359 |             try:
+    |
+
+F821 Undefined name `lb`
+   --> nima_core/contextual_recall.py:358:20
+    |
+356 |         try:
+357 |             db = lb.Database(self.db_path)
+358 |             conn = lb.Connection(db)
+    |                    ^^
+359 |             try:
+360 |                 conn.execute("LOAD VECTOR")
+    |
+
+E402 Module level import not at top of file
+  --> nima_core/darwinism.py:42:1
+   |
+40 |     OPENCLAW_CONFIG,
+41 | )
+42 | from nima_core.llm_config import resolve_llm_config
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+43 | from nima_core.storage.unified_db import (
+44 |     fetch_candidate_memories,
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/darwinism.py:43:1
+   |
+41 |   )
+42 |   from nima_core.llm_config import resolve_llm_config
+43 | / from nima_core.storage.unified_db import (
+44 | |     fetch_candidate_memories,
+45 | |     get_unified_conn,
+46 | |     ghost_memories,
+47 | |     boost_survivor,
+48 | | )
+   | |_^
+49 |
+50 |   NIMA_HOME_STR = str(NIMA_HOME)
+   |
+
+E741 Ambiguous variable name: `l`
+   --> nima_core/darwinism.py:318:63
+    |
+316 |                     )
+317 |                 # Track ghosted IDs in dry-run too for consistent behavior
+318 |                 already_ghosted_in_cluster.update(l["id"] for l in losers)
+    |                                                               ^
+319 |                 continue
+    |
+
+F841 Local variable `decay_r` is assigned to but never used
+   --> nima_core/delta_scorer.py:132:13
+    |
+130 |             nid = row[0]
+131 |             strength = row[1] or 1.0
+132 |             decay_r = row[2] or DECAY_RATE
+    |             ^^^^^^^
+133 |             last_acc = row[3] or NOW_TS
+    |
+help: Remove assignment to unused variable `decay_r`
+
+F841 Local variable `now_ms` is assigned to but never used
+   --> nima_core/dream/uncertainty_scorer.py:167:13
+    |
+166 |             # Compute all 5 signals per memory
+167 |             now_ms = int(time.time() * 1000)
+    |             ^^^^^^
+168 |             results: List[Dict] = []
+    |
+help: Remove assignment to unused variable `now_ms`
+
+E402 Module level import not at top of file
+  --> nima_core/dream_db_sync.py:30:1
+   |
+29 |   # --- Config (from nima_core.config) ---
+30 | / from nima_core.config import (
+31 | |     NIMA_BOT_NAME,
+32 | |     NIMA_DB_PATH,
+33 | |     NIMA_DREAMS_DIR,
+34 | |     NIMA_HOME as _CFG_NIMA_HOME,
+35 | |     NIMA_MEMORY_DIR as _CFG_MEMORY_DIR,
+36 | |     OPENCLAW_WORKSPACE,
+37 | | )
+   | |_^
+38 |
+39 |   NIMA_HOME = str(_CFG_NIMA_HOME)
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/embeddings.py:36:1
+   |
+36 | import threading
+   | ^^^^^^^^^^^^^^^^
+37 |
+38 | # LRU memo for the Ollama HTTP call. Each call is ~25 ms over a
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/experimental/hyperbolic_memory.py:20:1
+   |
+18 | """
+19 |
+20 | import os
+   | ^^^^^^^^^
+21 | import json
+22 | import tempfile
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/experimental/hyperbolic_memory.py:21:1
+   |
+20 | import os
+21 | import json
+   | ^^^^^^^^^^^
+22 | import tempfile
+23 | from pathlib import Path
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/experimental/hyperbolic_memory.py:22:1
+   |
+20 | import os
+21 | import json
+22 | import tempfile
+   | ^^^^^^^^^^^^^^^
+23 | from pathlib import Path
+24 | from typing import Dict, List, Optional, Tuple
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/experimental/hyperbolic_memory.py:23:1
+   |
+21 | import json
+22 | import tempfile
+23 | from pathlib import Path
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+24 | from typing import Dict, List, Optional, Tuple
+25 | from dataclasses import dataclass, field
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/experimental/hyperbolic_memory.py:24:1
+   |
+22 | import tempfile
+23 | from pathlib import Path
+24 | from typing import Dict, List, Optional, Tuple
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+25 | from dataclasses import dataclass, field
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/experimental/hyperbolic_memory.py:25:1
+   |
+23 | from pathlib import Path
+24 | from typing import Dict, List, Optional, Tuple
+25 | from dataclasses import dataclass, field
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+26 |
+27 | # Optional torch dependency
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/experimental/hyperbolic_memory.py:37:1
+   |
+35 |     HAS_TORCH = False
+36 |
+37 | from nima_core.config import OPENCLAW_WORKSPACE
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+38 | WORKSPACE_DIR = OPENCLAW_WORKSPACE
+39 | NIMA_CORE_DIR = WORKSPACE_DIR / "nima-core"
+   |
+
+F401 `.miners.TemporalMarkov` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:51:9
+   |
+49 | try:
+50 |     from .miners import (
+51 |         TemporalMarkov,
+   |         ^^^^^^^^^^^^^^
+52 |         SequenceNGram,
+53 |         EntityLifecycle,
+   |
+help: Remove unused import
+
+F401 `.miners.SequenceNGram` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:52:9
+   |
+50 |     from .miners import (
+51 |         TemporalMarkov,
+52 |         SequenceNGram,
+   |         ^^^^^^^^^^^^^
+53 |         EntityLifecycle,
+54 |         AffectDynamics,
+   |
+help: Remove unused import
+
+F401 `.miners.EntityLifecycle` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:53:9
+   |
+51 |         TemporalMarkov,
+52 |         SequenceNGram,
+53 |         EntityLifecycle,
+   |         ^^^^^^^^^^^^^^^
+54 |         AffectDynamics,
+55 |         MinerResult,
+   |
+help: Remove unused import
+
+F401 `.miners.AffectDynamics` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:54:9
+   |
+52 |         SequenceNGram,
+53 |         EntityLifecycle,
+54 |         AffectDynamics,
+   |         ^^^^^^^^^^^^^^
+55 |         MinerResult,
+56 |     )
+   |
+help: Remove unused import
+
+F401 `.miners.MinerResult` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:55:9
+   |
+53 |         EntityLifecycle,
+54 |         AffectDynamics,
+55 |         MinerResult,
+   |         ^^^^^^^^^^^
+56 |     )
+57 |     from .predictors import (
+   |
+help: Remove unused import
+
+F401 `.predictors.CascadePredictor` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:58:9
+   |
+56 |     )
+57 |     from .predictors import (
+58 |         CascadePredictor,
+   |         ^^^^^^^^^^^^^^^^
+59 |         HebbianSpreader,
+60 |         AffectTrajectory,
+   |
+help: Remove unused import
+
+F401 `.predictors.HebbianSpreader` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:59:9
+   |
+57 |     from .predictors import (
+58 |         CascadePredictor,
+59 |         HebbianSpreader,
+   |         ^^^^^^^^^^^^^^^
+60 |         AffectTrajectory,
+61 |         PredictionResult,
+   |
+help: Remove unused import
+
+F401 `.predictors.AffectTrajectory` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:60:9
+   |
+58 |         CascadePredictor,
+59 |         HebbianSpreader,
+60 |         AffectTrajectory,
+   |         ^^^^^^^^^^^^^^^^
+61 |         PredictionResult,
+62 |     )
+   |
+help: Remove unused import
+
+F401 `.predictors.PredictionResult` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:61:9
+   |
+59 |         HebbianSpreader,
+60 |         AffectTrajectory,
+61 |         PredictionResult,
+   |         ^^^^^^^^^^^^^^^^
+62 |     )
+63 |     from .scoring import rrf_aggregate, EMAWeightTracker
+   |
+help: Remove unused import
+
+F401 `.scoring.rrf_aggregate` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:63:26
+   |
+61 |         PredictionResult,
+62 |     )
+63 |     from .scoring import rrf_aggregate, EMAWeightTracker
+   |                          ^^^^^^^^^^^^^
+64 |     from .feedback import FeedbackRecorder
+65 |     _V2_AVAILABLE = True
+   |
+help: Remove unused import
+
+F401 `.scoring.EMAWeightTracker` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:63:41
+   |
+61 |         PredictionResult,
+62 |     )
+63 |     from .scoring import rrf_aggregate, EMAWeightTracker
+   |                                         ^^^^^^^^^^^^^^^^
+64 |     from .feedback import FeedbackRecorder
+65 |     _V2_AVAILABLE = True
+   |
+help: Remove unused import
+
+F401 `.feedback.FeedbackRecorder` imported but unused; consider using `importlib.util.find_spec` to test for availability
+  --> nima_core/precognition/__init__.py:64:27
+   |
+62 |     )
+63 |     from .scoring import rrf_aggregate, EMAWeightTracker
+64 |     from .feedback import FeedbackRecorder
+   |                           ^^^^^^^^^^^^^^^^
+65 |     _V2_AVAILABLE = True
+66 | except ImportError:
+   |
+help: Remove unused import: `.feedback.FeedbackRecorder`
+
+E402 Module level import not at top of file
+  --> nima_core/precognition/miners/__init__.py:68:1
+   |
+68 | from nima_core.precognition.miners.temporal_markov import TemporalMarkov
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+69 | from nima_core.precognition.miners.sequence_ngram import SequenceNGram
+70 | from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/precognition/miners/__init__.py:69:1
+   |
+68 | from nima_core.precognition.miners.temporal_markov import TemporalMarkov
+69 | from nima_core.precognition.miners.sequence_ngram import SequenceNGram
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+70 | from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle
+71 | from nima_core.precognition.miners.affect_dynamics import AffectDynamics
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/precognition/miners/__init__.py:70:1
+   |
+68 | from nima_core.precognition.miners.temporal_markov import TemporalMarkov
+69 | from nima_core.precognition.miners.sequence_ngram import SequenceNGram
+70 | from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+71 | from nima_core.precognition.miners.affect_dynamics import AffectDynamics
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/precognition/miners/__init__.py:71:1
+   |
+69 | from nima_core.precognition.miners.sequence_ngram import SequenceNGram
+70 | from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle
+71 | from nima_core.precognition.miners.affect_dynamics import AffectDynamics
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+72 |
+73 | __all__ = [
+   |
+
+F821 Undefined name `NERExtractor`
+   --> nima_core/storage/memory_graph.py:150:33
+    |
+148 |         self,
+149 |         db_path: str = DB_PATH,
+150 |         ner_extractor: Optional[NERExtractor] = None,
+    |                                 ^^^^^^^^^^^^
+151 |     ):
+152 |         os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    |
+
+E402 Module level import not at top of file
+  --> nima_core/storage/unified_db.py:20:1
+   |
+18 | _EXTENSION_LOAD_LOCK = threading.Lock()
+19 |
+20 | import logging
+   | ^^^^^^^^^^^^^^
+21 | import sqlite3 as _stdlib_sqlite3
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/storage/unified_db.py:21:1
+   |
+20 | import logging
+21 | import sqlite3 as _stdlib_sqlite3
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+22 |
+23 | # Per-path "schema already initialized" cache.
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/storage/unified_db.py:76:1
+   |
+74 |     _HAS_SQLITE_VEC = False
+75 |
+76 | from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+77 | from nima_core.storage.db_health import (
+78 |     apply_safety_pragmas,
+   |
+
+E402 Module level import not at top of file
+  --> nima_core/storage/unified_db.py:77:1
+   |
+76 |   from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH
+77 | / from nima_core.storage.db_health import (
+78 | |     apply_safety_pragmas,
+79 | |     run_integrity_check,
+80 | |     set_db_health,
+81 | |     mark_db_corrupt,
+82 | |     DBHealthStatus,
+83 | | )
+   | |_^
+84 |
+85 |   _log = logging.getLogger(__name__)
+   |
+
+F821 Undefined name `sqlite3`
+   --> nima_core/storage/unified_db.py:349:16
+    |
+347 |             sql = "ALTER TABLE memory_edges ADD COLUMN " + col_name + " " + column_sql  # sourcery skip: avoid-sql-string-concat
+348 |             conn.execute(sql)  # sourcery skip: avoid-sql-string-concat
+349 |         except sqlite3.OperationalError:
+    |                ^^^^^^^
+350 |             pass  # Column already exists or other benign schema error
+351 |     conn.commit()
+    |
+
+E402 Module level import not at top of file
+  --> scripts/backfill_memory_type.py:24:1
+   |
+22 |     sys.path.insert(0, str(_repo_root))
+23 |
+24 | from nima_core.cognition.memory_kernel_extractor import infer_memory_type, classify_cortex
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+25 | from nima_core.config import NIMA_DB_PATH
+   |
+
+E402 Module level import not at top of file
+  --> scripts/backfill_memory_type.py:25:1
+   |
+24 | from nima_core.cognition.memory_kernel_extractor import infer_memory_type, classify_cortex
+25 | from nima_core.config import NIMA_DB_PATH
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+
+F841 Local variable `now` is assigned to but never used
+   --> scripts/backfill_ner.py:172:5
+    |
+170 | ) -> int:
+171 |     """Get or create a relation/edge, returning its ID."""
+172 |     now = datetime.utcnow().isoformat()
+    |     ^^^
+173 |     
+174 |     # Check if exists
+    |
+help: Remove assignment to unused variable `now`
+
+E402 Module level import not at top of file
+  --> scripts/backfill_ner_llm.py:25:1
+   |
+23 |     sys.path.insert(0, str(ROOT))
+24 |
+25 | from nima_core.llm_client import llm_complete
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+26 |
+27 | logger = logging.getLogger(__name__)
+   |
+
+F821 Undefined name `json`
+   --> scripts/backfill_ner_simple.py:466:21
+    |
+464 |             return '[]'
+465 |         try:
+466 |             old_d = json.loads(old) if isinstance(old, str) else old
+    |                     ^^^^
+467 |             new_d = json.loads(new) if isinstance(new, str) else new
+468 |         except (json.JSONDecodeError, TypeError):
+    |
+
+F821 Undefined name `json`
+   --> scripts/backfill_ner_simple.py:467:21
+    |
+465 |         try:
+466 |             old_d = json.loads(old) if isinstance(old, str) else old
+467 |             new_d = json.loads(new) if isinstance(new, str) else new
+    |                     ^^^^
+468 |         except (json.JSONDecodeError, TypeError):
+469 |             return '[]'
+    |
+
+F821 Undefined name `json`
+   --> scripts/backfill_ner_simple.py:468:17
+    |
+466 |             old_d = json.loads(old) if isinstance(old, str) else old
+467 |             new_d = json.loads(new) if isinstance(new, str) else new
+468 |         except (json.JSONDecodeError, TypeError):
+    |                 ^^^^
+469 |             return '[]'
+470 |         all_keys = set(list(old_d.keys()) + list(new_d.keys()))
+    |
+
+F821 Undefined name `json`
+   --> scripts/backfill_ner_simple.py:472:16
+    |
+470 |         all_keys = set(list(old_d.keys()) + list(new_d.keys()))
+471 |         changed = [k for k in all_keys if old_d.get(k) != new_d.get(k)]
+472 |         return json.dumps(changed)
+    |                ^^^^
+473 |     conn.create_function('json_changed_fields', 2, _json_changed_fields)
+    |
+
+E402 Module level import not at top of file
+  --> scripts/backfill_workspace_path.py:27:1
+   |
+25 |     sys.path.insert(0, str(_repo_root))
+26 |
+27 | from nima_core.config import NIMA_DB_PATH
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+
+E731 Do not assign a `lambda` expression, use a `def`
+  --> scripts/e2e_test.py:62:1
+   |
+60 | conn = db_conn()
+61 | tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+62 | T = lambda t: t in tables
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+63 |
+64 | expected = {
+   |
+help: Rewrite `T` as a `def`
+
+E701 Multiple statements on one line (colon)
+   --> scripts/e2e_test.py:104:8
+    |
+102 | # Row counts
+103 | def row_count(tbl):
+104 |     try: return conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+    |        ^
+105 |     except: return 0
+    |
+
+E722 Do not use bare `except`
+   --> scripts/e2e_test.py:105:5
+    |
+103 | def row_count(tbl):
+104 |     try: return conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+105 |     except: return 0
+    |     ^^^^^^
+106 |
+107 | counts = {t: row_count(t) for t in expected if T(t)}
+    |
+
+E701 Multiple statements on one line (colon)
+   --> scripts/e2e_test.py:105:11
+    |
+103 | def row_count(tbl):
+104 |     try: return conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+105 |     except: return 0
+    |           ^
+106 |
+107 | counts = {t: row_count(t) for t in expected if T(t)}
+    |
+
+E402 Module level import not at top of file
+   --> scripts/e2e_test.py:182:1
+    |
+180 | # ═══════════════════════════════════════════════════════════════════════════════
+181 | print("\n━━━ 5. NIMA API Server ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+182 | import aiohttp
+    | ^^^^^^^^^^^^^^
+183 |
+184 | async def api_test():
+    |
+
+F841 Local variable `retrieve_ok` is assigned to but never used
+   --> scripts/e2e_test.py:211:25
+    |
+209 |                         top = memories[0]
+210 |                         print(f"       top: score={top.get('score','?')} | {str(top.get('text',''))[:50]!r}")
+211 |                         retrieve_ok = True
+    |                         ^^^^^^^^^^^
+212 |                         break
+213 |                     elif attempt < 2:
+    |
+help: Remove assignment to unused variable `retrieve_ok`
+
+E402 Module level import not at top of file
+  --> scripts/ner_backfill.py:27:1
+   |
+25 |     sys.path.insert(0, str(ROOT))
+26 |
+27 | from nima_core.config import NIMA_DB_PATH, NIMA_NER_BACKFILL_LIMIT
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+28 | from nima_core.storage.unified_db import get_unified_conn
+   |
+
+E402 Module level import not at top of file
+  --> scripts/ner_backfill.py:28:1
+   |
+27 | from nima_core.config import NIMA_DB_PATH, NIMA_NER_BACKFILL_LIMIT
+28 | from nima_core.storage.unified_db import get_unified_conn
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+29 |
+30 | logging.basicConfig(
+   |
+
+F841 Local variable `resp` is assigned to but never used
+   --> scripts/nima_monitor.py:244:61
+    |
+243 |             req = urllib.request.Request(url, data=data, method='POST')
+244 |             with urllib.request.urlopen(req, timeout=10) as resp:
+    |                                                             ^^^^
+245 |                 self.logger.info(f"Alert sent: {'recovery' if is_recovery else 'failure'}")
+    |
+help: Remove assignment to unused variable `resp`
+
+E741 Ambiguous variable name: `l`
+   --> scripts/normalize_person_entities.py:104:30
+    |
+102 | ) -> int:
+103 |     """Remap all FK references from losers → winner, then delete losers."""
+104 |     loser_ids = [l["id"] for l in losers]
+    |                              ^
+105 |     if not loser_ids:
+106 |         return 0
+    |
+
+E741 Ambiguous variable name: `l`
+   --> scripts/normalize_person_entities.py:150:46
+    |
+149 |     # Merge mention_count onto winner
+150 |     total_extra = sum(l["mention_count"] for l in losers)
+    |                                              ^
+151 |     conn.execute(
+152 |         "UPDATE entities SET mention_count = mention_count + ? WHERE id = ?",
+    |
+
+E741 Ambiguous variable name: `l`
+   --> scripts/normalize_person_entities.py:205:42
+    |
+203 |         logger.info("\n=== PHASE 1: AUTO-MERGE (normalization) — %d clusters ===", len(clusters))
+204 |         for winner, losers in clusters:
+205 |             loser_names = [l["name"] for l in losers]
+    |                                          ^
+206 |             logger.info(
+207 |                 "  MERGE \"%s\" (x%d) ← %s",
+    |
+
+F841 Local variable `sig1` is assigned to but never used
+   --> tests/test_affective_core.py:417:9
+    |
+416 |         profile1 = get_entity_affective_profile(conn, 2)
+417 |         sig1 = profile1["affect_signature"]
+    |         ^^^^
+418 |
+419 |         # Second interaction with different affect
+    |
+help: Remove assignment to unused variable `sig1`
+
+F841 Local variable `total_memories` is assigned to but never used
+   --> tests/test_cortical_filter_benchmark.py:297:9
+    |
+295 |         # Populate with synthetic data
+296 |         ground_truth = populate_synthetic_memory(db_path)
+297 |         total_memories = sum(len(ids) for ids in ground_truth.values())
+    |         ^^^^^^^^^^^^^^
+298 |
+299 |         # Create retriever
+    |
+help: Remove assignment to unused variable `total_memories`
+
+F841 Local variable `updater` is assigned to but never used
+  --> tests/test_hebbian_schema.py:35:9
+   |
+33 |         from nima_core.storage.hebbian_updater import HebbianGraphUpdater
+34 |
+35 |         updater = HebbianGraphUpdater(db_path=path2)
+   |         ^^^^^^^
+36 |         import sqlite3
+   |
+help: Remove assignment to unused variable `updater`
+
+E402 Module level import not at top of file
+  --> tests/test_ner_validation.py:36:1
+   |
+34 |     sys.path.insert(0, str(REPO_ROOT))
+35 |
+36 | from nima_core.cognition.ner_extractor import NERExtractor
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+37 | from nima_core.cognition.ontology import NIMA_ONTOLOGY
+38 | from nima_core.llm_adapter import NIMALLMAdapter
+   |
+
+E402 Module level import not at top of file
+  --> tests/test_ner_validation.py:37:1
+   |
+36 | from nima_core.cognition.ner_extractor import NERExtractor
+37 | from nima_core.cognition.ontology import NIMA_ONTOLOGY
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+38 | from nima_core.llm_adapter import NIMALLMAdapter
+39 | from nima_core.storage.memory_graph import MemoryGraph
+   |
+
+E402 Module level import not at top of file
+  --> tests/test_ner_validation.py:38:1
+   |
+36 | from nima_core.cognition.ner_extractor import NERExtractor
+37 | from nima_core.cognition.ontology import NIMA_ONTOLOGY
+38 | from nima_core.llm_adapter import NIMALLMAdapter
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+39 | from nima_core.storage.memory_graph import MemoryGraph
+   |
+
+E402 Module level import not at top of file
+  --> tests/test_ner_validation.py:39:1
+   |
+37 | from nima_core.cognition.ontology import NIMA_ONTOLOGY
+38 | from nima_core.llm_adapter import NIMALLMAdapter
+39 | from nima_core.storage.memory_graph import MemoryGraph
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+40 |
+41 | # ── Ground-Truth Test Corpus ──────────────────────────────────────────────────
+   |
+
+F841 Local variable `result` is assigned to but never used
+   --> tests/test_ner_validation.py:818:5
+    |
+817 |     extractor = NERExtractor(llm_client=mock_client)
+818 |     result = extractor.extract(
+    |     ^^^^^^
+819 |         text="This is a test text.",
+820 |         ontology=test_ontology,
+    |
+help: Remove assignment to unused variable `result`
+
+E741 Ambiguous variable name: `l`
+  --> tests/test_precognition.py:95:31
+   |
+93 |         # Should only include top 3
+94 |         lines = result.split("\n")
+95 |         bullet_lines = [l for l in lines if l.startswith("•")]
+   |                               ^
+96 |         assert len(bullet_lines) == 3
+   |
+
+F841 Local variable `result` is assigned to but never used
+   --> tests/test_precognition.py:176:9
+    |
+174 |         cb.failure_count = 5
+175 |
+176 |         result = cb.call(lambda: "success")
+    |         ^^^^^^
+177 |
+178 |         assert cb.state == CircuitState.CLOSED
+    |
+help: Remove assignment to unused variable `result`
+
+F841 Local variable `engine` is assigned to but never used
+  --> tests/test_somni_integration.py:95:13
+   |
+93 |             from nima_core.darwinism import DarwinianEngine
+94 |
+95 |             engine = DarwinianEngine(db_path=db_path, skip_llm=True, dry_run=True)
+   |             ^^^^^^
+96 |
+97 |             cluster = [
+   |
+help: Remove assignment to unused variable `engine`
+
+Found 95 errors.
+No fixes available (16 hidden fixes can be enabled with the `--unsafe-fixes` option).

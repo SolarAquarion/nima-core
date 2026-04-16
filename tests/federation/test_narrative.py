@@ -28,7 +28,7 @@ def _fixed_llm_narrative(*_args, **_kw) -> str:
 @pytest.fixture(autouse=True)
 def _patch_llm(monkeypatch):
     """Short-circuit the synthesizer's LLM call in every test."""
-    import nima_core.dream.temporal_narrative as tn
+    import nima_core.cognition.temporal_narrative as tn
     monkeypatch.setattr(tn, "_llm_narrative", _fixed_llm_narrative)
 
 

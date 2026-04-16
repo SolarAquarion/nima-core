@@ -33,7 +33,7 @@ _TIMEOUT = 30  # seconds
 # ── Core functions ────────────────────────────────────────────────────────────
 
 
-import threading
+import threading  # noqa: E402
 
 # LRU memo for the Ollama HTTP call. Each call is ~25 ms over a
 # local socket; duplicate queries within a session (bench runs,

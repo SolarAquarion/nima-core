@@ -46,7 +46,7 @@ DOMAINS: Dict[str, List[str]] = {
 def classify_domain(text: str) -> List[str]:
     """Return all matching domains for a text fragment."""
     t = text.lower()
-    matched = [d for d, kws in DOMAINS.items() if any(kw in t for kw in kws)]
+    matched = [d for d, kws in DOMAINS.items() if any(re.search(rf'\b{kw}\b', t) for kw in kws)]
     return matched if matched else ["general"]
 
 

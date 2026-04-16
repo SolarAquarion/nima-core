@@ -56,6 +56,16 @@ class SchemaHelpers:
         ]
 
     @staticmethod
+    def get_create_index_table(statement: str) -> Optional[str]:
+        """Parse CREATE [UNIQUE] INDEX ... ON table_name(...) and return table name."""
+        match = re.match(
+            r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[A-Za-z_][A-Za-z0-9_]*\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+            statement,
+            re.IGNORECASE | re.DOTALL,
+        )
+        return match.group(1) if match else None
+
+    @staticmethod
     def is_alter_table_add_column(statement: str) -> Optional[tuple]:
         """Parse ALTER TABLE ADD COLUMN statement."""
         match = re.match(

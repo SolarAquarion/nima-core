@@ -12,6 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List
 
+from nima_core.config import ENTITY_LIFECYCLE_MIN_COUNT
 from nima_core.precognition.miners import BaseMiner, MinerResult
 
 logger = logging.getLogger(__name__)
@@ -27,11 +28,16 @@ class EntityLifecycle(BaseMiner):
         self.window_weeks = window_weeks
 
     def check_readiness(self, conn: Any) -> bool:
-        """Require >= 50 entities and >= 12 weeks of timestamp data."""
+        """Require ENTITY_LIFECYCLE_MIN_COUNT entities and >= 12 weeks of timestamp data.
+
+        Returns False (no-op) when ENTITY_LIFECYCLE_MIN_COUNT is None (default).
+        """
+        if ENTITY_LIFECYCLE_MIN_COUNT is None:
+            return False
         try:
             ent_row = conn.execute("SELECT COUNT(*) FROM entities").fetchone()
             entity_count = int(ent_row[0]) if ent_row else 0
-            if entity_count < 50:
+            if entity_count < ENTITY_LIFECYCLE_MIN_COUNT:
                 return False
 
             # Check if we have at least 12 weeks of data span

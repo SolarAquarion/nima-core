@@ -5,12 +5,10 @@ from __future__ import annotations
 
 import json
 import pytest
-from unittest.mock import Mock, patch, MagicMock
-from typing import Dict, Any
+from unittest.mock import patch
 
 from nima_core.llm_adapter import (
     LLMClient,
-    LLMError,
     ResultStatus,
     Entity,
     Relation,
