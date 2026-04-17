@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Claude Code native hooks** (`scripts/nima_claude_hook.py`) — Now auto-detects and parses both old (`~/.claude/transcripts/`) and new (`~/.claude/projects/`) transcript formats. Added support for `AssistantResponse` hook event (per-turn persistence) alongside existing `Stop` event. Hook now extracts messages from new Claude Code JSONL format with `type`, `message`, and nested content fields. [Documentation](docs/CLAUDE_CODE_HOOKS.md)
+
 ## [4.0.2] - 2026-04-17
 
 ### Added
