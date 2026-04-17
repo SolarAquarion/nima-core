@@ -1,5 +1,7 @@
 # Implementation Report: Emotional Synthesis Fixes
 
+> **Historical document** — Issues described here were resolved in commit 2026-04-11. See [CHANGELOG.md](CHANGELOG.md) for current state. This document is retained for reference only.
+
 **Date:** 2026-04-11  
 **Agent:** Korben (Coding & Engineering)  
 **Task:** Fix three critical issues to improve NIMA's emotional retrieval quality from ~3/5 to ~5/5+

@@ -92,13 +92,15 @@ Done. Your bot now has persistent memory.
 
 ### Plugin Event Order
 
-| Event | System | What It Does |
-|-------|--------|--------------|
-| `message_received` | **Affect** | Detects emotions → Updates 7-affect state |
-| `before_agent_start` | **Recall** | Searches memories → Injects context |
-| `agent_end` | **Memory** | Captures conversation → Stores in DB |
+The unified `nima-openclaw-plugin` registers both modern and legacy hook names for compatibility:
 
-All three systems run through the unified `nima-openclaw-plugin`.
+| Modern Hook | Legacy Hook | System | What It Does |
+|--------|--------|--------|--------------|
+| `onMessageReceived` | `message_received` | **Affect** | Detects emotions → Updates 7-affect state |
+| `onBeforePromptBuild` | `before_agent_start` | **Recall** | Searches memories → Injects context |
+| `onAfterModelResponse` | `agent_end` | **Memory** | Captures conversation → Stores in DB |
+
+All three systems run through the unified `nima-openclaw-plugin`. The plugin uses a plain-module export pattern (standard OpenClaw SDK) — **not** `definePluginEntry` (which does not exist in the SDK).
 
 ---
 

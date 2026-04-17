@@ -26,7 +26,7 @@ Grep -r nima_core/ scripts/ -g '*.py' \
 | `nima_core/storage/migrations/helpers.py` | `alter_*` helpers | called from manager | safe | safe |
 | `nima_core/storage/migrations/executor.py` | DDL execution | startup | safe | safe |
 | `nima_core/storage/migrations/definitions.py` | individual migration SQL | startup | safe | safe |
-| `nima_core/api/server.py` | `_memorize` path | request thread (FastAPI) | **needs wrap** | **highest** (primary write path) |
+| `nima_core/api/server.py` | `_memorize` path | request thread (FastAPI) | ✅ **wrapped via open_nima_db** (PR #290) | primary write path; routes through `open_nima_db` which uses `writer_lock` |
 | `nima_core/federation/hub_endpoints.py` | `/federation/ingest` | request thread (FastAPI) | **needs wrap** | high |
 | `nima_core/federation/sync_daemon.py` | leaf → hub sync | background task | **needs wrap** | high (concurrent w/ request writers) |
 | `nima_core/federation/jwt.py` | `admission_keys` insert/revoke | admin request thread | **needs wrap** | medium |

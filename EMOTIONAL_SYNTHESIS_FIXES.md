@@ -1,5 +1,7 @@
 # Emotional Synthesis Fixes - Implementation Report
 
+> **Historical document** — Issues described here were resolved in commit 2026-04-11. See [CHANGELOG.md](CHANGELOG.md) for current state. This document is retained for reference only.
+
 **Date:** 2026-04-11  
 **Impact:** Emotional retrieval quality expected to improve from ~3/5 to ~5/5+  
 

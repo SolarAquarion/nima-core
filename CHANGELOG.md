@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`NERExtractor.extract_with_confidence()`** — new extraction method that emits per-item confidence scores (0.0–1.0) via `SYSTEM_PROMPT_WITH_CONFIDENCE`. Items below `min_confidence` threshold are dropped before returning. Same return shape as `extract()` with an added `confidence` key per entity and relation.
+
+## [4.0.1] - 2026-04-17
+
+### Added
+- **OpenClaw plugin hooks modernized** (PR #289) — Plain-module export pattern (`register(api)` / `export default { id, name, register, activate }`) replaces non-existent `definePluginEntry`. Modern hooks: `onMessageReceived`, `onBeforePromptBuild`, `onAfterModelResponse`. Legacy hooks: `message_received`, `before_prompt_build`, `agent_end`. Plugin loads from `~/.openclaw/extensions/` with `slot: "memory"` manifest.
+- **Database connection hardening** (PR #290) — `_create_nima_conn` in `nima_core/api/server.py` now routes through `open_nima_db` (sqlean+sqlite_vec stack) instead of bare `sqlite3.connect`. `open_nima_db` honors caller-supplied timeout on writable connections. Fixes mmap race / disk I/O error bug from concurrent writers.
+- **DB hardening (Tier 1) complete** — `open_nima_db` + `writer_lock` in `nima_core/storage/open.py`, `SAFETY_PRAGMAS`, `_CheckpointOnCloseConn`, CI guard in `tests/storage/test_no_raw_sqlite_connect.py`. MIGRATION_PENDING list in the test cleared.
+- **Multi-agent capture standardization** — `scripts/nima_claude_hook.py`, `scripts/nima_agent_hook.py`, `scripts/opencode_hook.sh` — Claude Code + OpenCode + subagents all write with distinct `who` identities.
+- **Federation sync daemon JWT bootstrap** — `nima_core/federation/sync_daemon.py` now loads JWT from disk at startup.
+- **NER writes routed to nima.db** — All NER backfill/enricher writes route to `nima.db` (not `memory_graph.db`).
 - **Write-time Person entity normalization** (`GraphRepository._normalize_entity_name()`) — underscores and hyphens between word characters are replaced with spaces for `Person` entities at upsert time (e.g. `"david_dorta"` → `"david dorta"`). Prevents near-duplicate Person entities from being stored.
 - **`scripts/ner_backfill.py`** — parallel NER backfill using `ThreadPoolExecutor` (`--workers`, default 4). LLM calls run concurrently; DB writes are serialized via a lock. Supports `--model`, `--batch`, `--limit`, and `--dry-run` flags.
 - **`scripts/normalize_person_entities.py`** — one-time Person entity near-duplicate cleanup. Phase 1 auto-merges entities whose names are identical after stripping non-alphanumeric characters (winner = highest `mention_count`). Phase 2 reports prefix/substring candidates for manual review. Phase 3 (`--purge-noise`) removes generic/pronoun entities (`you`, `me`, `i`, `user`, `family`, …).
