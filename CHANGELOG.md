@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-04-17
+
 ### Added
 
+- **Windows cross-platform writer lock** (PR #294) — `writer_lock` in `nima_core/storage/open.py` now uses `msvcrt.locking` on Windows and `fcntl.flock` on POSIX (macOS + Linux). Both backends release automatically on process exit, so SIGKILL / task-kill cannot leave a stale lock. Removes the previous POSIX-only restriction.
 - **`NERExtractor.extract_with_confidence()`** — new extraction method that emits per-item confidence scores (0.0–1.0) via `SYSTEM_PROMPT_WITH_CONFIDENCE`. Items below `min_confidence` threshold are dropped before returning. Same return shape as `extract()` with an added `confidence` key per entity and relation.
+
+### Changed
+
+- **README redesigned** (PR #293) — complete rewrite covering Federation/Hive Mind Hub+Leaf architecture, Multi-Agent Memory Capture, SOMNI dream consolidation, and updated performance benchmarks.
+- **Docs audit** — post-PR-289/290 documentation updated; completed specs and historical plans archived to `docs/archive/`.
 
 ## [4.0.1] - 2026-04-17
 
