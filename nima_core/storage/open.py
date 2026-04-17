@@ -41,14 +41,46 @@ Writing a backfill (exclusive writer lock)::
 
 from __future__ import annotations
 
-import fcntl
 import logging
 import os
 import sqlite3
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Generator, Optional, Union
+
+# Platform-conditional file-locking helpers.
+# On POSIX (macOS + Linux) we use fcntl.flock — the kernel releases it
+# automatically on process death so SIGKILL cannot leave a stale lock.
+# On Windows we use msvcrt.locking on byte 0 of the lock file, which has
+# the same automatic-release guarantee when the process exits.
+if sys.platform == "win32":
+    import msvcrt as _msvcrt
+
+    def _flock_exclusive_nb(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        _msvcrt.locking(fd, _msvcrt.LK_NBLCK, 1)
+
+    def _flock_unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        _msvcrt.locking(fd, _msvcrt.LK_UNLCK, 1)
+
+    def _is_lock_contention(exc: OSError) -> bool:
+        import errno
+        return exc.errno in (errno.EACCES, errno.EAGAIN)
+
+else:
+    import fcntl as _fcntl
+
+    def _flock_exclusive_nb(fd: int) -> None:
+        _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+
+    def _flock_unlock(fd: int) -> None:
+        _fcntl.flock(fd, _fcntl.LOCK_UN)
+
+    def _is_lock_contention(exc: OSError) -> bool:
+        return isinstance(exc, BlockingIOError)
 
 logger = logging.getLogger(__name__)
 
@@ -181,13 +213,15 @@ def writer_lock(
 
     Notes
     -----
-    Uses ``fcntl.flock(LOCK_EX | LOCK_NB)`` in a polling loop so we
+    Uses a non-blocking exclusive file lock in a polling loop so we
     can cap wait time cleanly and release on Ctrl-C. Lock file
-    contents are the PID of the current holder — purely informational;
-    `fcntl` is what actually mediates mutual exclusion.
+    contents are the PID of the current holder — purely informational.
+    The lock itself mediates mutual exclusion.
 
-    POSIX-only (macOS + Linux). Windows support is out of scope for
-    Tier 1 (see db-hardening-write-safety spec).
+    On POSIX (macOS + Linux): ``fcntl.flock(LOCK_EX | LOCK_NB)``.
+    On Windows: ``msvcrt.locking(LK_NBLCK)`` on byte 0 of the lock
+    file. Both backends release the lock automatically when the process
+    exits, so SIGKILL / task-kill cannot leave a stale lock.
     """
     path = lock_path or _writer_lock_path()
 
@@ -201,10 +235,12 @@ def writer_lock(
     try:
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _flock_exclusive_nb(fd)
                 acquired = True
                 break
-            except BlockingIOError:
+            except OSError as _lock_exc:
+                if not _is_lock_contention(_lock_exc):
+                    raise
                 if time.monotonic() >= deadline:
                     # Surface who currently holds the lock so the
                     # operator knows what to stop.
@@ -236,7 +272,7 @@ def writer_lock(
     finally:
         if acquired:
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                _flock_unlock(fd)
             except OSError as exc:
                 logger.warning("writer_lock: LOCK_UN failed on %s: %s", path, exc)
         try:
