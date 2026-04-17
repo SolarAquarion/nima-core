@@ -22,6 +22,7 @@ import base64
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Optional
 
 from nima_core.federation.jwt import decode_jwt_unverified
@@ -231,6 +232,36 @@ async def _sync_daemon_loop(stop_event: asyncio.Event) -> None:
 
     hub_url = _HUB_URL
     local_node_id = os.environ.get("NIMA_FEDERATION_NODE_ID", "")
+
+    # Bootstrap: load the JWT written by scripts/federation_provision_leaf.py
+    # if we don't already have one in memory. Without this, a freshly
+    # provisioned leaf starts with _JWT_TOKEN=None and every push/pull
+    # phase below short-circuits on the `if _JWT_TOKEN:` /
+    # `if not _JWT_TOKEN:` guards — sync would be silently inert.
+    if _JWT_TOKEN is None:
+        jwt_path = Path(
+            os.environ.get(
+                "NIMA_FEDERATION_KEY_PATH",
+                os.path.expanduser("~/.nima/federation/hub.key"),
+            )
+        ).expanduser().with_suffix(".jwt")
+        try:
+            if jwt_path.exists():
+                token = jwt_path.read_text(encoding="utf-8").strip()
+                if token:
+                    _JWT_TOKEN = token
+                    logger.info(
+                        "[sync_daemon] loaded initial JWT from %s", jwt_path
+                    )
+        except (OSError, UnicodeDecodeError) as exc:
+            # UnicodeDecodeError surfaces if the .jwt file is corrupted
+            # mid-write or was written under a different encoding —
+            # OSError alone would miss it. Either way the daemon
+            # continues with _JWT_TOKEN=None and the reactive
+            # 401→refresh path takes over on the next sync iteration.
+            logger.warning(
+                "[sync_daemon] could not read JWT file %s: %s", jwt_path, exc
+            )
 
     while not stop_event.is_set():
         try:

@@ -365,6 +365,50 @@ def test_token_needs_refresh_handles_edge_cases() -> None:
     assert sdmod._token_needs_refresh(no_exp_tok, 300) is False
 
 
+@pytest.mark.asyncio
+async def test_loads_jwt_from_disk_on_startup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A freshly provisioned leaf picks up <key_path>.jwt on daemon startup.
+
+    Regression guard for the bootstrap gap: without this load step
+    `_JWT_TOKEN` remained None forever, silently disabling push/pull.
+    """
+    key_path = tmp_path / "hub.key"
+    jwt_path = key_path.with_suffix(".jwt")
+    jwt_path.write_text("bootstrap-token\n", encoding="utf-8")
+
+    monkeypatch.setenv("NIMA_FEDERATION_KEY_PATH", str(key_path))
+    monkeypatch.setattr(sdmod, "_JWT_TOKEN", None)
+    monkeypatch.setattr(sdmod, "_HUB_URL", "")  # skip real sync work
+
+    stop = asyncio.Event()
+    stop.set()  # exit the while-loop immediately after bootstrap runs
+    await asyncio.wait_for(sdmod._sync_daemon_loop(stop), timeout=2.0)
+
+    assert sdmod._JWT_TOKEN == "bootstrap-token"
+
+
+@pytest.mark.asyncio
+async def test_jwt_bootstrap_tolerates_missing_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """If <key_path>.jwt does not exist, bootstrap leaves _JWT_TOKEN at None
+    and the daemon does not crash."""
+    key_path = tmp_path / "never-written.key"
+    # deliberately do NOT create <key_path>.jwt
+
+    monkeypatch.setenv("NIMA_FEDERATION_KEY_PATH", str(key_path))
+    monkeypatch.setattr(sdmod, "_JWT_TOKEN", None)
+    monkeypatch.setattr(sdmod, "_HUB_URL", "")
+
+    stop = asyncio.Event()
+    stop.set()
+    await asyncio.wait_for(sdmod._sync_daemon_loop(stop), timeout=2.0)
+
+    assert sdmod._JWT_TOKEN is None
+
+
 def test_apply_pulled_memories_skips_own_node_id(tmp_path: Path) -> None:
     """A leaf must not re-ingest rows it pushed itself."""
     db = _make_pull_db(tmp_path)
