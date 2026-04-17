@@ -555,9 +555,32 @@ except:
     read -r _TZ
     _TZ="${_TZ:-America/New_York}"
 
-    printf "   Agent ID [main]: "
+    # Derive the default agent id from NIMA_BOT_NAME set earlier in the
+    # Identity section. A cron job whose `agentId` is literally "main"
+    # spawns with a session key like `agent:main:telegram:direct:<id>`,
+    # which is ambiguous across bots and caused production incidents
+    # where the wrong bot picked up another bot's cron work. Using the
+    # bot's own name produces `agent:<botname>:...`, which is unique
+    # per deployment.
+    #
+    # We read NIMA_BOT_NAME from the .env file we just wrote above, so
+    # this stays in sync even if the operator customizes the bot name
+    # later — no hardcoded default, just whatever the install chose.
+    _BOT_NAME=$(_read_env_var "NIMA_BOT_NAME" "$ENV_FILE")
+    _AGENT_DEFAULT="${_BOT_NAME:-main}"
+    printf "   Agent ID [$_AGENT_DEFAULT]: "
     read -r _AGENT_ID
-    _AGENT_ID="${_AGENT_ID:-main}"
+    _AGENT_ID="${_AGENT_ID:-$_AGENT_DEFAULT}"
+    # Guard: warn if the operator ends up with a bare "main" despite a
+    # known bot name. Honor the choice (there may be a reason), but make
+    # the session-key-collision risk visible so it is not a silent gotcha.
+    if [ "$_AGENT_ID" = "main" ] && [ -n "$_BOT_NAME" ]; then
+        echo "   ⚠️  Note: using 'main' as agentId — cron session keys"
+        echo "      will be agent:main:... rather than agent:$_BOT_NAME:... ."
+        echo "      This is OK for single-bot deployments but can collide"
+        echo "      with other bots on the same gateway. Re-run install to"
+        echo "      change."
+    fi
     echo ""
 
     # _prompt_cron_job VAR_NAME "id" "label" "schedule_default" "CRITICAL|recommended" "description"

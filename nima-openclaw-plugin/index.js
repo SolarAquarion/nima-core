@@ -18,7 +18,7 @@
 
 import { createNimaApi } from "./src/nima-api.js";
 import { format } from "./src/formatter.js";
-import { toNimaMessages, toNimaToolCalls } from "./src/message-utils.js";
+import { toNimaMessages, toNimaToolCalls, subagentIdFrom } from "./src/message-utils.js";
 import { execFileSync, execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -117,6 +117,11 @@ const DEFAULTS = {
   memoryTypes: ["episodic", "semantic", "profile", "case", "skill"],
   retrieveMethod: "hebbian_rrf",
   userId: null,
+  // agentId: author id written as `who` on assistant messages. Null
+  // means fall back to `identityName` (e.g. "nova", "celeste") below.
+  // Subagent turns override both with their derived `subagent-<short>`
+  // id via subagentIdFrom(ctx).
+  agentId: null,
   skipSubagents: true,
   skipHeartbeats: true,
   injectFormat: "compact",
@@ -622,7 +627,11 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
     if (cfg.memorizeEnabled) {
       const messages = ctx.conversation || [];
       if (!messages.length) return;
-      const nimaMessages = toNimaMessages(messages, ctx);
+      // Per-agent authorship. Subagent turns win (each subagent gets
+      // its own `who`); otherwise use the explicit cfg.agentId override
+      // or fall back to the persona name (identityName).
+      const authorId = subagentIdFrom(ctx) || cfg.agentId || identityName || null;
+      const nimaMessages = toNimaMessages(messages, ctx, { agentId: authorId });
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || []);
       if (!nimaMessages.length) return;
       const workspacePath = deriveWorkspaceFromContext(ctx);
@@ -763,7 +772,9 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
       if (!event.success) return;
       const messages = event.messages || ctx.conversation || [];
       if (!messages.length) return;
-      const nimaMessages = toNimaMessages(messages, ctx);
+      // Per-agent authorship — see matching block in onAfterModelResponse.
+      const authorId = subagentIdFrom(ctx) || cfg.agentId || identityName || null;
+      const nimaMessages = toNimaMessages(messages, ctx, { agentId: authorId });
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
       if (!nimaMessages.length) return;
       const workspacePath = deriveWorkspaceFromContext(ctx);

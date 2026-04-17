@@ -249,6 +249,130 @@ The `nima-openclaw-plugin` combines three systems:
 
 ---
 
+## Multi-Agent Memory Capture
+
+NIMA can ingest turns from multiple coding agents — Claude Code,
+OpenCode, Cursor, Aider, spawned subagents — into the **same** memory
+store while keeping per-agent authorship distinct. Ownership is
+unified under `namespace=userId` (e.g. `"lilu"`). Authorship goes on
+every row via `who`.
+
+### The two-axis identity model
+
+| Axis | Column | Example | Set by |
+|------|--------|---------|--------|
+| Ownership | `namespace` | `"lilu"` | `NIMA_BOT_NAME` → `userId` on memorize |
+| Authorship | `who` | `"claude-code@lilu-mbp"`, `"opencode@lilu-mbp"`, `"subagent-a1b2c3d4"` | `NIMA_AGENT_ID` (per install) |
+
+Every agent writes under the same `namespace`, so retrieval unions
+their memories by default. Clients can filter by `who` when they want
+only one agent's output.
+
+### Agent-ID convention
+
+Set `NIMA_AGENT_ID` to `<agent>@<host-short>` for each install, e.g.:
+
+```bash
+# Claude Code
+export NIMA_AGENT_ID="claude-code@$(hostname -s)"
+
+# OpenCode
+export NIMA_AGENT_ID="opencode@$(hostname -s)"
+
+# Cursor
+export NIMA_AGENT_ID="cursor@$(hostname -s)"
+```
+
+The `@<host>` suffix collision-proofs two machines running the same
+agent (e.g. Lilu's laptop AND her desktop both with Claude Code) —
+each gets a distinct `who` while still sharing the `namespace`.
+
+### Claude Code hook
+
+Already covered by [Hook Configuration](#hook-configuration). The hook
+reads `NIMA_AGENT_ID` and stamps it on every assistant turn. Default
+if unset: `"claude-code"`.
+
+### OpenCode hook
+
+Register `scripts/opencode_hook.sh` as OpenCode's session-end hook. The
+exact registration key depends on your OpenCode version — check its
+docs. Example:
+
+```json
+// ~/.opencode/config.json
+{
+  "hooks": {
+    "onSessionEnd": "/path/to/nima-core/scripts/opencode_hook.sh"
+  }
+}
+```
+
+The wrapper defaults `NIMA_AGENT_ID` to `opencode@<host-short>` and
+forwards the transcript to the generic `nima_agent_hook.py`.
+
+### Generic template for any other agent
+
+For any coding agent with a "turn end" or "session end" shell hook,
+use `scripts/nima_agent_hook.py` directly:
+
+```bash
+NIMA_AGENT_ID="cursor@$(hostname -s)" \
+NIMA_BOT_NAME=lilu \
+python3 /path/to/nima-core/scripts/nima_agent_hook.py memorize \
+    --format generic \
+    --session-id "$CURSOR_SESSION_ID" \
+    < "$CURSOR_TRANSCRIPT_PATH"
+```
+
+The script **fails closed** if `NIMA_AGENT_ID` is not set — memory is
+not written, and a message is printed to stderr. This prevents silent
+attribution drift when a new agent is wired up without setting its id.
+
+### Subagent capture (OpenClaw plugin)
+
+Subagent turns are skipped by default (`skipSubagents: true`). To
+capture them with per-subagent authorship, set:
+
+```json
+{
+  "nima-openclaw-plugin": {
+    "skipSubagents": false
+  }
+}
+```
+
+Each subagent's turn lands with `who="subagent-<short-id>"` derived
+from its `sessionKey` or workspace directory.
+
+### Retrieval by author
+
+`/retrieve` already returns `who` on every result (no request change
+needed). To filter by agent, inspect results client-side:
+
+```python
+# Example — surface only turns written by Claude Code
+result = requests.post("http://localhost:8766/retrieve", json={
+    "query": "what did I learn about the federation bootstrap?",
+    "userId": "lilu",
+}).json()
+cc_only = [r for r in result["memories"]
+           if (r.get("who") or "").startswith("claude-code")]
+```
+
+Or directly against the DB:
+
+```sql
+-- All distinct agents that have written for lilu
+SELECT DISTINCT who FROM memory_nodes WHERE namespace = 'lilu';
+
+-- Count per agent
+SELECT who, COUNT(*) FROM memory_nodes
+WHERE namespace = 'lilu' GROUP BY who ORDER BY 2 DESC;
+```
+
+---
+
 ## Embedding Providers
 
 Embeddings power the semantic search in memory recall.
@@ -573,6 +697,18 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 
 Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 
+> **⚠️ Replace `<your-bot-name>` in every `"agentId"` field** with your
+> bot's actual name (same value as `NIMA_BOT_NAME` in `~/.nima/.env`).
+> The cron scheduler uses `agentId` to build the session key when it
+> spawns the job — a cron with `"agentId": "main"` produces a session
+> key like `agent:main:...` which collides across bots on the same
+> gateway (a known footgun that caused production incidents where the
+> wrong bot picked up another bot's cron work). Using the bot's own
+> name produces `agent:<botname>:...`, which is unique per deployment.
+> The interactive installer (`./install.sh`) defaults this to
+> `$NIMA_BOT_NAME` automatically; the hand-edit path documented here
+> requires you to substitute it yourself.
+
 > **Model selection:** Jobs read `NIMA_LLM_MODEL`, `NIMA_LLM_API_KEY`, `NIMA_LLM_PROVIDER`, and `NIMA_LLM_BASE_URL` from the environment at runtime. **No hardcoded defaults.** Set all four in `~/.nima/.env` before enabling LLM-based jobs. If `NIMA_LLM_MODEL` is unset, LLM-dependent jobs will fail silently.
 >
 > **Python path:** Jobs reference `/usr/bin/python3` with `PYTHONPATH=$NIMA_CORE_PATH`. If you prefer using the `.venv` created by `install.sh`, replace `/usr/bin/python3` with `$NIMA_CORE_PATH/.venv/bin/python3` and remove the `PYTHONPATH` prefix — the venv already includes `nima_core`.
@@ -581,7 +717,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 [
   {
     "id": "nima-dream-consolidation",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "nima-dream-consolidation",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
@@ -596,7 +732,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
   },
   {
     "id": "nima-memory-pruner",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "nima-memory-pruner",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 2 * * *", "tz": "America/New_York" },
@@ -611,7 +747,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
   },
   {
     "id": "nima-embedding-index",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "nima-embedding-index",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 3 * * *", "tz": "America/New_York" },
@@ -626,7 +762,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
   },
   {
     "id": "nima-delta-scorer",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "nima-delta-scorer",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "30 3 * * *", "tz": "America/New_York" },
@@ -641,7 +777,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
   },
   {
     "id": "nima-precognition-miner",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "nima-precognition-miner",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 6 * * *", "tz": "America/New_York" },
@@ -656,7 +792,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
   },
   {
     "id": "nima-precognitive-actions",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "nima-precognitive-actions",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 */4 * * *", "tz": "America/New_York", "staggerMs": 300000 },
@@ -671,7 +807,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
   },
   {
     "id": "nima-deduplication",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "nima-deduplication",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 4 * * 0", "tz": "America/New_York" },
@@ -686,7 +822,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
   },
   {
     "id": "lucid-memory-moments",
-    "agentId": "main",
+    "agentId": "<your-bot-name>",
     "name": "lucid-memory-moments",
     "enabled": true,
     "schedule": { "kind": "cron", "expr": "0 10,14,18,20 * * *", "tz": "America/New_York" },

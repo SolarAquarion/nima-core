@@ -360,7 +360,13 @@ _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("region", "TEXT"),    # Specific topic within lobe
     ("cortex", "TEXT"),    # Memory type class (facts/events/discoveries/preferences/advice)
     # MCP namespace + dedup + surface metadata — canonicalized from runtime-only state
-    ("namespace", "TEXT DEFAULT 'lilu'"),   # Per-user memory isolation boundary
+    # namespace has NO column-level default to a specific user. A hardcoded
+    # default ("lilu" or anything) would silently mistenant writes from
+    # non-default users into another user's bucket. Every insert MUST pass
+    # an explicit namespace; /memorize in api/server.py does this from
+    # req.userId. An empty string surfaces mistakes fast instead of
+    # cross-tenant leaking.
+    ("namespace", "TEXT DEFAULT ''"),       # Per-user memory isolation boundary
     ("dedup_hash", "TEXT"),                 # namespace:hour_bucket:text hash for 1-hour dedup window
     ("session_context", "TEXT"),            # Free-form session tag (e.g. "mcp", "cli", "api")
     ("tags_json", "TEXT"),                  # JSON array of MCP-facing tags
@@ -464,7 +470,7 @@ def _create_schema(conn: Any) -> None:
             lobe TEXT,                       -- Brain-spatial: top-level domain
             region TEXT,                     -- Brain-spatial: specific topic within lobe
             cortex TEXT,                     -- Brain-spatial: memory type class
-            namespace TEXT DEFAULT 'lilu',   -- MCP: per-user memory isolation boundary
+            namespace TEXT DEFAULT '',      -- MCP: per-user memory isolation boundary (must be passed explicitly; no hardcoded tenant default)
             dedup_hash TEXT,                 -- MCP: namespace:hour_bucket:text hash (1h dedup window)
             session_context TEXT,            -- MCP: free-form session tag ("mcp", "cli", "api")
             tags_json TEXT,                  -- MCP: JSON array of user-facing tags

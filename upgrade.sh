@@ -401,7 +401,11 @@ GROUPS = {
 
 REQUIRED_COLS = [
     "id", "text", "embedding", "importance", "created_at", "updated_at",
-    "memory_type", "cortex", "session_key", "workspace_path", "who",
+    "memory_type", "cortex", "session_key", "workspace_path",
+    # Multi-user / multi-agent identity columns — a DB missing either of
+    # these cannot correctly isolate tenants or attribute authorship.
+    "namespace",  # per-user ownership (userId)
+    "who",        # per-agent authorship (NIMA_AGENT_ID)
     "core_fact", "entities", "themes", "affect_json", "affect_signal",
     "strength", "decay_rate", "last_accessed", "recall_total", "recall_successes",
     "bayes_confidence", "is_ghost", "fe_score", "dismissal_count",

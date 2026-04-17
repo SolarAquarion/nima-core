@@ -41,6 +41,13 @@ from pathlib import Path
 BASE_URL = os.environ.get("NIMA_API_URL", "http://localhost:8766")
 TOP_K = int(os.environ.get("NIMA_HOOK_TOP_K", "5"))
 USER_ID = os.environ.get("NIMA_BOT_NAME", os.environ.get("USER", "user"))
+# Per-agent authorship: identifies which coding agent wrote a given
+# assistant turn. User turns keep `who=USER_ID` (the human). Assistant
+# turns get `who=AGENT_ID` so retrieval can distinguish memories
+# authored by Claude Code from ones authored by OpenCode, Cursor,
+# spawned subagents, etc. All of these still live under the same
+# `namespace=userId` — ownership is the human, authorship is the agent.
+AGENT_ID = os.environ.get("NIMA_AGENT_ID", "claude-code")
 TIMEOUT = 4  # seconds — must be fast; Claude Code waits on UserPromptSubmit hooks
 
 
@@ -137,10 +144,20 @@ def cmd_memorize(hook_payload: dict) -> None:
                         if isinstance(b, dict) and b.get("type") == "text"
                     ]
                     content = " ".join(text_parts)
-                if role in ("user", "human") and not messages:
+                # Reverse iteration: we see the assistant reply first, then
+                # the user prompt before it. The guard on both branches must
+                # be symmetric (< 2) so the user turn isn't dropped once the
+                # assistant has been captured — otherwise user-turn
+                # authorship is lost and every stored row is attributed
+                # entirely to the agent.
+                if role in ("user", "human") and len(messages) < 2 and not any(
+                    m["role"] == "user" for m in messages
+                ):
                     messages.insert(0, {"role": "user", "content": str(content), "who": USER_ID})
-                elif role in ("assistant", "bot") and len(messages) < 2:
-                    messages.insert(0, {"role": "assistant", "content": str(content)})
+                elif role in ("assistant", "bot") and len(messages) < 2 and not any(
+                    m["role"] == "assistant" for m in messages
+                ):
+                    messages.insert(0, {"role": "assistant", "content": str(content), "who": AGENT_ID})
                 if len(messages) >= 2:
                     break
         except Exception as exc:

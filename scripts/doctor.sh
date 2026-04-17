@@ -395,7 +395,11 @@ GROUPS = {
 
 REQUIRED_COLS = [
     "id", "text", "embedding", "importance", "created_at", "updated_at",
-    "memory_type", "cortex", "session_key", "workspace_path", "who",
+    "memory_type", "cortex", "session_key", "workspace_path",
+    # Multi-user / multi-agent identity columns — a DB missing either of
+    # these cannot correctly isolate tenants or attribute authorship.
+    "namespace",  # per-user ownership (userId)
+    "who",        # per-agent authorship (NIMA_AGENT_ID)
     "core_fact", "entities", "themes", "affect_json", "affect_signal",
     "strength", "decay_rate", "last_accessed", "recall_total", "recall_successes",
     "bayes_confidence", "is_ghost", "fe_score", "dismissal_count",
@@ -579,7 +583,7 @@ echo "⏰ Cron Jobs"
 
 if [ -f "$CRON_FILE" ]; then
     CRON_ISSUES=$(python3 << PYEOF
-import json, time, sys
+import json, os, sys, time
 
 cron_file = "$CRON_FILE"
 
@@ -670,6 +674,33 @@ for j in jobs:
     job_lookup[name.lower()] = j
 
 issues = 0
+
+# ── agentId vs NIMA_BOT_NAME sanity check ─────────────────────────
+# A cron job's `agentId` determines the session key at spawn time.
+# A bare "main" agentId produces session keys like
+# `agent:main:telegram:direct:<id>` which collide across bots on the
+# same gateway — a known footgun that caused production incidents
+# where the wrong bot picked up another bot's cron work. Flag here
+# so doctor surfaces the mismatch and operators can repair.
+_bot_name = os.environ.get("NIMA_BOT_NAME", "").strip()
+if _bot_name and _bot_name != "main":
+    mismatched = [
+        j.get("name", j.get("id", "<unnamed>"))
+        for j in jobs
+        if j.get("agentId") == "main"
+    ]
+    if mismatched:
+        print(f"   ⚠️  {len(mismatched)} cron job(s) have agentId=\"main\" but")
+        print(f"      NIMA_BOT_NAME={_bot_name}. Session keys will be")
+        print(f"      `agent:main:...` instead of `agent:{_bot_name}:...`,")
+        print(f"      which can collide across bots on the same gateway.")
+        for n in mismatched[:5]:
+            print(f"        • {n}")
+        if len(mismatched) > 5:
+            print(f"        ... and {len(mismatched) - 5} more")
+        print(f"      FIX: edit {cron_file} — set each agentId to \"{_bot_name}\"")
+        print(f"           or re-run ./install.sh (wizard now uses NIMA_BOT_NAME)")
+        issues += 1
 
 for name, cfg in required.items():
     # Try exact name, alt_names, and lowercase variants

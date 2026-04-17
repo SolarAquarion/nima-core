@@ -34,17 +34,30 @@ def get_db_path(args_path: Optional[str] = None) -> Path:
 
 
 def _migrate_memory_nodes_columns(conn: sqlite3.Connection) -> None:
-    """Add missing columns to memory_nodes table for existing databases."""
+    """Add missing columns to memory_nodes table for existing databases.
+
+    This MUST run before any CREATE INDEX on columns that might be
+    missing on legacy DBs — otherwise the index DDL errors out before
+    the migration can repair the schema. init_database() calls this
+    before its executescript() block for exactly that reason.
+    """
     cursor = conn.execute("PRAGMA table_info(memory_nodes)")
     existing_cols = {row[1] for row in cursor.fetchall()}
-    
-    # Columns to add if missing: (name, type, default)
+
+    # Columns to add if missing: (name, type, default).
     migrations = [
         ('recall_total', 'INTEGER', '0'),
         ('recall_successes', 'INTEGER', '0'),
         ('bayes_confidence', 'REAL', '0.5'),
+        # Multi-user / multi-agent identity columns. Without these on a
+        # legacy DB, `CREATE INDEX idx_memory_nodes_namespace` would
+        # raise "no such column: namespace" and leave the upgrade path
+        # broken for every pre-v4 install. The empty-string default
+        # matches the contract in unified_db.py — no hardcoded tenant.
+        ('namespace', 'TEXT', "''"),
+        ('who',       'TEXT', "''"),
     ]
-    
+
     for col_name, col_type, default in migrations:
         if col_name not in existing_cols:
             try:
@@ -65,17 +78,40 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-        
+
+        # Legacy-DB repair MUST precede the executescript block below:
+        # the script runs CREATE INDEX on memory_nodes(namespace), which
+        # fails with "no such column: namespace" on any pre-v4 DB where
+        # memory_nodes already exists but lacks the column. Running the
+        # ALTER TABLE migrations first guarantees the executescript sees
+        # every column it references. This is a no-op on fresh DBs
+        # (memory_nodes doesn't exist yet → PRAGMA table_info returns
+        # nothing → nothing to migrate).
+        _migrate_memory_nodes_columns(conn)
+
         # Create tables
         conn.executescript("""
         -- Core memory nodes table
+        --
+        -- Multi-user / multi-agent contract:
+        --   namespace  = memory owner (NIMA_BOT_NAME -> userId on /memorize).
+        --                No hardcoded tenant default; empty strings surface
+        --                misconfigured writes instead of cross-tenant leaks.
+        --   who        = per-row author. For a human user turn, who = userId
+        --                (owner). For an assistant turn, who = NIMA_AGENT_ID
+        --                (claude-code, opencode, subagent-<id>, ...).
+        --
+        -- Runtime _migrate_memory_node_columns() in unified_db.py adds
+        -- further columns (spatial, SOMNI, federation, precognition). Keep
+        -- this CREATE minimal; the unified_db layer evolves the schema.
         CREATE TABLE IF NOT EXISTS memory_nodes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             timestamp INTEGER NOT NULL,
             layer TEXT NOT NULL,
             text TEXT NOT NULL,
             summary TEXT NOT NULL,
-            who TEXT DEFAULT '',
+            namespace TEXT DEFAULT '',          -- per-user ownership; set explicitly by userId
+            who TEXT DEFAULT '',                -- per-agent authorship; set by NIMA_AGENT_ID
             affect_json TEXT DEFAULT '{}',
             session_key TEXT DEFAULT '',
             conversation_id TEXT DEFAULT '',
@@ -93,6 +129,11 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
             recall_successes INTEGER DEFAULT 0,
             bayes_confidence REAL DEFAULT 0.5
         );
+
+        -- Namespace index — every retrieval filters by namespace so writes
+        -- from other users never surface in another user's recall.
+        CREATE INDEX IF NOT EXISTS idx_memory_nodes_namespace
+            ON memory_nodes(namespace);
 
         -- Memory relationships (graph edges)
         CREATE TABLE IF NOT EXISTS memory_edges (
@@ -241,9 +282,8 @@ def init_database(db_path: Path, verbose: bool = False) -> None:
         CREATE INDEX IF NOT EXISTS idx_nodes_ghost_layer ON memory_nodes(is_ghost, layer);
     """)
     
-        # Migrate: add missing columns to existing memory_nodes table
-        _migrate_memory_nodes_columns(conn)
-    
+        # (Migration runs pre-executescript above — see comment there.)
+
         conn.commit()
     
         # Verify tables created

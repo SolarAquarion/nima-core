@@ -26,23 +26,70 @@
  * Convert an OpenClaw conversation snapshot to NIMA message format.
  * Strips system messages and flattens content-block arrays to plain text.
  *
+ * When `opts.agentId` is provided, it becomes the `who` on assistant
+ * messages — this is how per-agent authorship lands on stored rows so
+ * retrieval can tell Claude Code turns apart from OpenCode, Cursor, or
+ * spawned-subagent turns. User messages continue to carry the human
+ * sender's `who` via inferSender.
+ *
  * @param {OpenClawMessage[]} messages
  * @param {object} [ctx] - OpenClaw context (for sender metadata fallback)
+ * @param {object} [opts] - Conversion options
+ * @param {string} [opts.agentId] - Author id for assistant messages
  * @returns {NimaMessage[]}
  */
-export function toNimaMessages(messages, ctx = {}) {
+export function toNimaMessages(messages, ctx = {}, opts = {}) {
   if (!Array.isArray(messages) || messages.length === 0) return [];
+
+  const agentId = typeof opts.agentId === "string" && opts.agentId.trim()
+    ? opts.agentId.trim()
+    : null;
 
   return messages
     .filter((m) => m.role !== "system")
     .map((m) => {
       const role = normalizeRole(m.role);
       const content = extractText(m.content);
-      const who = m.who || (role === "user" ? inferSender(m, ctx) : null);
+      const who = m.who
+        || (role === "user" ? inferSender(m, ctx) : agentId);
 
       return who ? { role, content, who } : { role, content };
     })
     .filter((m) => m.content.trim().length > 0);
+}
+
+/**
+ * Derive a stable author id for a subagent turn from its context.
+ *
+ * OpenClaw tags subagent sessions with a `:subagent:<uuid>` fragment in
+ * `ctx.sessionKey` (e.g. `"agent:main:subagent:abc12345-..."`) or with a
+ * `workspace-<name>` workspace directory. We extract the short id from
+ * whichever one is present so each subagent's memories land under a
+ * distinct `who` without needing the orchestrator to manage ids
+ * explicitly.
+ *
+ * @param {object} ctx
+ * @returns {string|null} `"subagent-<short>"` or null if not a subagent
+ */
+export function subagentIdFrom(ctx) {
+  const key = (ctx && ctx.sessionKey) || "";
+  const dir = (ctx && ctx.workspaceDir) || "";
+
+  const match = key.match(/:subagent:([^:]+)/);
+  if (match) {
+    return `subagent-${match[1].slice(0, 8)}`;
+  }
+
+  if (dir.includes("workspace-")) {
+    // Platform-agnostic basename: split on BOTH "/" and "\" so Windows
+    // workspace paths like "C:\\workspace-luna\\..." resolve correctly.
+    // A regex split keeps the helper self-contained (no path.basename
+    // dependency + no need to know the source platform).
+    const base = dir.split(/[/\\]/).filter(Boolean).pop() || "unknown";
+    return `subagent-${base}`;
+  }
+
+  return null;
 }
 
 /**
