@@ -28,6 +28,17 @@ import { join, dirname, delimiter as pathDelimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import { analyzeAffect } from "./src/affect/vader-affect.js";
+// DO NOT re-import from "openclaw/plugin-sdk". An earlier attempt
+// imported `{ t as definePluginEntry }` from it — but the sdk only
+// exports {buildMemorySystemPromptAddition, delegateCompactionToRuntime,
+// emptyPluginConfigSchema, onDiagnosticEvent, registerContextEngine}.
+// `t` does not exist → `definePluginEntry` resolves to undefined →
+// `export default definePluginEntry({...})` crashes at module load,
+// the gateway swallows the error, no hooks register, and no memories
+// store. We use the same plain-module export pattern as the working
+// `skill-router` plugin on this gateway (register function + default
+// object with {id, name, register, activate}) at the bottom of the
+// file.
 
 // ── LLM Affect Classification (Ollama local, VADER fallback) ─────────────────
 
@@ -103,12 +114,6 @@ async function classifyAffectLLM(text) {
     return null;
   }
 }
-
-// ── Plugin registry guard — one registration per process ──────────────────────
-if (!globalThis.__nimaPluginRegistry2) {
-  globalThis.__nimaPluginRegistry2 = new Set();
-}
-const _registry = globalThis.__nimaPluginRegistry2;
 
 // ── Default config ─────────────────────────────────────────────────────────────
 const DEFAULTS = {
@@ -275,6 +280,7 @@ function saveState(statePath, state) {
     const tmp = statePath + ".tmp";
     writeFileSync(tmp, JSON.stringify(state, null, 2));
     renameSync(tmp, statePath);
+    console.log(`[nima-plugin/affect] 💾 SAVED to ${statePath}`);
   } catch (e) {
     console.error("[nima-plugin/affect] save failed:", e.message);
   }
@@ -453,53 +459,66 @@ async function runPrecogActionsSubcommandAsync(subcommand, cfg) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// PLUGIN EXPORT — Dual-mode: Modern capabilities + Legacy fallback
+// PLUGIN EXPORT — Plain-module export pattern (CommonJS-compatible ES module)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export default function nimaPlugin(api, config = {}) {
-  const log = api.log || console;
-  const pluginKey = `nima-plugin:${process.pid}`;
+// Plain-module export pattern — matches working skill-router plugin.
+// `register(api)` is called by the gateway at load time. `activate`
+// is an alias some gateway versions call instead. The default object
+// carries the manifest fields for gateway discovery that don't come
+// from openclaw.plugin.json.
+export function register(api) {
+    const log = api.log || console;
+    const cfg = { ...DEFAULTS, ...(api.pluginConfig || {}) };
+    const nimaApi = createNimaApi(cfg);
+    const baseline = resolveBaseline(cfg.baseline);
+    const identityName = process.env.NIMA_IDENTITY_NAME || cfg.identityName || "nova";
 
-  if (_registry.has(pluginKey)) {
-    log.info?.("[nima-plugin] already registered — skipping duplicate init");
-    return;
-  }
-  _registry.add(pluginKey);
+    nimaApi.health().then((ok) => {
+      if (ok) log.info?.("[nima-plugin] ✅ NIMA API reachable at " + cfg.baseUrl);
+      else log.warn?.("[nima-plugin] ⚠️  NIMA API not reachable at " + cfg.baseUrl);
+    });
 
-  const cfg = { ...DEFAULTS, ...config };
-  const nimaApi = createNimaApi(cfg);
-  const baseline = resolveBaseline(cfg.baseline);
-  const identityName = process.env.NIMA_IDENTITY_NAME || cfg.identityName || "nova";
+    // Determine if modern capabilities are available
+    const hasModernMessageHandler = typeof api.onMessageReceived === "function";
+    const hasModernPromptMutator = typeof api.onBeforePromptBuild === "function";
+    const hasModernResponseHandler = typeof api.onAfterModelResponse === "function";
 
-  nimaApi.health().then((ok) => {
-    if (ok) log.info?.("[nima-plugin] ✅ NIMA API reachable at " + cfg.baseUrl);
-    else log.warn?.("[nima-plugin] ⚠️  NIMA API not reachable at " + cfg.baseUrl);
-  });
+    // Check if all required capabilities for enabled features are present
+    const needsAffect = cfg.affectEnabled;
+    const needsMemorize = cfg.memorizeEnabled;
 
-  // Determine if modern capabilities are available
-  const hasModernMessageHandler = typeof api.onMessageReceived === "function";
-  const hasModernPromptMutator = typeof api.onBeforePromptBuild === "function";
-  const hasModernResponseHandler = typeof api.onAfterModelResponse === "function";
+    const modernCapabilitiesAvailable =
+      hasModernPromptMutator &&
+      (!needsAffect || hasModernMessageHandler) &&
+      (!needsMemorize || hasModernResponseHandler);
 
-  // Check if all required capabilities for enabled features are present
-  const needsAffect = cfg.affectEnabled;
-  const needsMemorize = cfg.memorizeEnabled;
+    if (modernCapabilitiesAvailable) {
+      log.info?.("[nima-plugin] Using modern OpenClaw 3.x+ capability model");
+      registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, log);
+    } else {
+      log.info?.("[nima-plugin] Using legacy hook model — registering legacy hooks");
+      registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log);
+    }
 
-  const modernCapabilitiesAvailable =
-    hasModernPromptMutator &&
-    (!needsAffect || hasModernMessageHandler) &&
-    (!needsMemorize || hasModernResponseHandler);
-
-  if (modernCapabilitiesAvailable) {
-    log.info?.("[nima-plugin] Using modern OpenClaw 3.x+ capability model");
-    registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, log);
-  } else {
-    log.info?.("[nima-plugin] Using legacy hook model (modern capabilities unavailable)");
-    registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log);
-  }
-
-  log.info?.(`[nima-plugin] NIMA 2.0 memory plugin loaded — retrieve=${cfg.retrieveEnabled} memorize=${cfg.memorizeEnabled} affect=${cfg.affectEnabled}`);
+    log.info?.(`[nima-plugin] NIMA 2.0 memory plugin loaded — retrieve=${cfg.retrieveEnabled} memorize=${cfg.memorizeEnabled} affect=${cfg.affectEnabled}`);
 }
+
+// Some gateway versions call `activate(api)` instead of `register(api)`.
+// Alias keeps us compatible either way.
+export const activate = register;
+
+// Default object — matches the shape skill-router uses. The gateway
+// reads `id` + `name` from here during discovery and then calls
+// `register(api)` or `activate(api)`.
+export default {
+  id: "nima-openclaw-plugin",
+  name: "NIMA Memory Plugin",
+  description: "NIMA 2.0 memory + affect",
+  kind: "memory",
+  register,
+  activate,
+};
 
 // Modern capability registration (OpenClaw 3.x+)
 function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, log) {
@@ -659,32 +678,77 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
 
 // Legacy hook registration (OpenClaw 2.x)
 function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
-  // Legacy Hook 1: message_received
-  if (cfg.affectEnabled) {
-    api.on("message_received", (event, ctx) => {
-      try {
-        const content = event.content || "";
-        if (!content || content.length < 2) return;
-        if (content.startsWith("Pre-compaction")) return;
+  // Legacy Hook 1: message_received (affect + immediate memory capture)
+  api.on("message_received", async (event, ctx) => {
+    log.debug?.(`[nima-plugin] 🔥 message_received ENTERED — len=${(event.content || "").length}, sessionKey=${ctx?.sessionKey?.slice(0, 8)}…`);
+    try {
+      const content = event.content || "";
+      if (!content || content.length < 2) {
+        log.info?.(`[nima-plugin] skipped — content too short`);
+        return;
+      }
+      if (content.startsWith("Pre-compaction")) {
+        log.info?.(`[nima-plugin] skipped — Pre-compaction`);
+        return;
+      }
+      
+      // Affect detection
+      if (cfg.affectEnabled) {
         const conversationId = ctx?.conversationId || ctx?.channelId || null;
         const t0 = performance.now();
         const { affects, intensity, matchCount } = analyzeAffect(content);
         const detectMs = (performance.now() - t0).toFixed(2);
-        if (matchCount === 0) return;
-        const updated = updateAffectStateSync(identityName, affects, intensity, baseline, conversationId);
-        const dominant = AFFECTS.reduce((best, name, i) =>
-          updated.values[i] > best.val ? { name, val: updated.values[i] } : best, { name: "CARE", val: 0 });
-        const topAffects = Object.entries(affects).sort((a, b) => b[1] - a[1]).slice(0, 3)
-          .map(([k, v]) => `${k}:${v.toFixed(2)}`).join(" ");
-        log.info?.(`[nima-affect] ${detectMs}ms | ${matchCount} words | [${topAffects}] → ${dominant.name}(${dominant.val.toFixed(2)})`);
-      } catch (err) {
-        log.warn?.("[nima-plugin/affect] message_received error: " + err.message);
+        if (matchCount > 0) {
+          log.info?.(`[nima-plugin/affect] BEFORE save — identity=${identityName}, conv=${conversationId}`);
+          const updated = updateAffectStateSync(identityName, affects, intensity, baseline, conversationId);
+          // `updated` is state.current (returned by updateAffectStateSync),
+          // not the top-level wrapper — so `.version` is undefined here.
+          // Log the persisted timestamp instead; that's a real field on
+          // the current slice and proves the save happened.
+          log.info?.(`[nima-plugin/affect] AFTER save — timestamp=${updated.timestamp}`);
+          const dominant = AFFECTS.reduce((best, name, i) =>
+            updated.values[i] > best.val ? { name, val: updated.values[i] } : best, { name: "CARE", val: 0 });
+          const topAffects = Object.entries(affects).sort((a, b) => b[1] - a[1]).slice(0, 3)
+            .map(([k, v]) => `${k}:${v.toFixed(2)}`).join(" ");
+          log.info?.(`[nima-affect] ${detectMs}ms | ${matchCount} words | [${topAffects}] → ${dominant.name}(${dominant.val.toFixed(2)})`);
+        } else {
+          log.info?.(`[nima-plugin/affect] SKIPPED — matchCount=0`);
+        }
       }
-    });
-  }
+      
+      // IMMEDIATE MEMORY CAPTURE for user messages
+      if (cfg.memorizeEnabled && !shouldSkip(ctx, cfg)) {
+        const msg = {
+          role: "user",
+          content: content,
+          who: ctx?.senderId || ctx?.userId || "user",
+          timestamp: Date.now()
+        };
+        try {
+          const result = await nimaApi.memorize({
+            messages: [msg],
+            userId: cfg.userId || ctx.userId || ctx.senderId,
+            sessionKey: ctx.sessionKey,
+            conversationId: ctx.conversationId || ctx.channelId,
+            workspacePath: deriveWorkspaceFromContext(ctx),
+          });
+          if (result.stored) {
+            log.info?.(`[nima-plugin] ✅ STORED user message (ID: ${result.memory_id})`);
+            ctx._nimaImmediateMemorized = true;
+          }
+        } catch (err) {
+          log.debug?.(`[nima-plugin] immediate memorize failed: ${err.message}`);
+        }
+      }
+    } catch (err) {
+      log.warn?.("[nima-plugin] message_received error: " + err.message);
+    }
+  });
 
-  // Legacy Hook 2: before_agent_start
-  api.on("before_agent_start", async (event, ctx) => {
+  // Legacy Hook 2: before_prompt_build (was before_agent_start)
+  api.on("before_prompt_build", async (event, ctx) => {
+    log.info?.("[nima-plugin] 🔥 before_prompt_build ENTERED");
+    log.info?.("[nima-plugin] 🔥 before_agent_start ENTERED");
     if (shouldSkip(ctx, cfg)) return;
     const conversationId = ctx?.conversationId || ctx?.channelId || null;
 
@@ -758,6 +822,8 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
 
   // Legacy Hook 3: agent_end
   api.on("agent_end", async (event, ctx) => {
+    log.info?.(`[nima-plugin] 🔥 agent_end ENTERED — shouldSkip=${shouldSkip(ctx, cfg)}`);
+    log.info?.(`[nima-plugin] 🔥 agent_end ENTERED — shouldSkip=${shouldSkip(ctx, cfg)}, sessionKey=${ctx?.sessionKey?.slice(0, 40)}`);
     if (shouldSkip(ctx, cfg)) return;
 
     if (cfg.affectEnabled) {
@@ -769,14 +835,29 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
     }
 
     if (cfg.memorizeEnabled) {
-      if (!event.success) return;
-      const messages = event.messages || ctx.conversation || [];
-      if (!messages.length) return;
+      // DEBUG: log what we receive
+      log.info?.(`[nima-plugin] agent_end fired — success=${event.success}, msgs=${(event.messages || ctx.conversation || []).length}`);
+      
+      // OpenClaw 2026.4.14+ does not set event.success — omitting the guard
+      // ensures storage runs regardless of gateway version.
+      const rawMessages = event.messages || ctx.conversation || [];
+      // User messages already captured individually by message_received; skip
+      // them here to avoid double-storage in the batch.
+      const messages = ctx._nimaImmediateMemorized
+        ? rawMessages.filter(m => m.role !== "user")
+        : rawMessages;
+      if (!messages.length) {
+        log.debug?.(`[nima-plugin] agent_end skipped — no messages`);
+        return;
+      }
       // Per-agent authorship — see matching block in onAfterModelResponse.
       const authorId = subagentIdFrom(ctx) || cfg.agentId || identityName || null;
       const nimaMessages = toNimaMessages(messages, ctx, { agentId: authorId });
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
-      if (!nimaMessages.length) return;
+      if (!nimaMessages.length) {
+        log.debug?.(`[nima-plugin] agent_end skipped — no nimaMessages after conversion`);
+        return;
+      }
       const workspacePath = deriveWorkspaceFromContext(ctx);
       try {
         const result = await nimaApi.memorize({
@@ -790,7 +871,9 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
           sessionEnded: event.sessionEnded === true || event.type === "session_end",
         });
         if (result.stored) {
-          log.debug?.(`[nima-plugin] Persisted turn (${nimaMessages.length} msgs)`);
+          log.info?.(`[nima-plugin] ✅ STORED ${nimaMessages.length} messages (ID: ${result.memory_id})`);
+        } else {
+          log.debug?.(`[nima-plugin] agent_end memorize not stored — ${result.message}`);
         }
       } catch (err) {
         log.warn?.(`[nima-plugin] memorize failed (non-fatal): ${err.message}`);

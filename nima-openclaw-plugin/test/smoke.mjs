@@ -49,22 +49,30 @@ let nimaPlugin;
 
 before(async () => {
   const mod = await import(PLUGIN_INDEX);
+  // Plain-module plugin shape: default export is an object with
+  // {id, name, register, activate}, matching the working
+  // skill-router plugin on the same gateway. The gateway calls
+  // `register(api)` and passes config via `api.pluginConfig`.
   nimaPlugin = mod.default;
-  // One-shot registration. Subsequent calls are no-ops because the
-  // plugin's pluginKey is `nima-plugin:${process.pid}` and the
-  // _registry Set lives at module scope.
-  nimaPlugin(fakeApi, {
+  fakeApi.pluginConfig = {
     enabled: true,
     retrieveEnabled: false,   // no live API
     memorizeEnabled: true,    // exercise hook 3
     affectEnabled: true,      // exercise hook 1
     skipSubagents: true,
     skipHeartbeats: true,
-  });
+  };
+  nimaPlugin.register(fakeApi);
 });
 
-test("plugin module loads and exports a function", () => {
-  assert.equal(typeof nimaPlugin, "function", "default export must be a function");
+test("plugin module loads and exports a plain-module plugin object", () => {
+  assert.equal(typeof nimaPlugin, "object", "default export must be an object");
+  assert.equal(typeof nimaPlugin.register, "function",
+    "default export must have a register(api) function");
+  assert.equal(typeof nimaPlugin.activate, "function",
+    "default export must have an activate(api) alias");
+  assert.equal(nimaPlugin.id, "nima-openclaw-plugin",
+    "default export must carry the manifest id");
 });
 
 test("modern api: onMessageReceived is registered", () => {
