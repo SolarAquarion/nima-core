@@ -55,6 +55,7 @@ Typical import::
 """
 
 from .hebbian_updater import HebbianGraphUpdater
+from .open           import open_nima_db, writer_lock
 from .protocol_store  import ProtocolStore, seed_protocols
 try:
     from .memory_graph import MemoryGraph
@@ -81,6 +82,9 @@ except ImportError:
     HAS_HYPERBOLIC = False
 
 __all__ = [
+    # Hardened DB entry point — every nima.db writer must use these.
+    "open_nima_db",
+    "writer_lock",
     # Core scoring primitives
     "ACTRDecayScorer",
     "HebbianGraphUpdater",

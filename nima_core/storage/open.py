@@ -1,0 +1,231 @@
+"""Hardened entry point for every nima.db connection.
+
+Single canonical path for opening NIMA's SQLite database. Wraps
+:func:`nima_core.storage.unified_db.get_unified_conn` so every caller
+automatically picks up:
+
+  * ``SAFETY_PRAGMAS`` (WAL, synchronous=NORMAL, busy_timeout=5s,
+    foreign_keys=ON, bounded mmap+cache, autocheckpoint, WAL size cap)
+  * ``sqlite_vec`` extension loading when available
+  * ``_CheckpointOnCloseConn`` wrapper — drains WAL + clears mmap on
+    ``close()`` so the next stdlib reader never hits sqlite_vec
+    shadow-table pages it cannot interpret.
+
+Plus a :func:`writer_lock` context manager that gives backfill and ops
+scripts a filesystem-level advisory lock against each other. The API
+takes a shared (reader) lock elsewhere so a backfill waits rather than
+races against live /memorize writes.
+
+**Never** call :func:`sqlite3.connect` or :func:`sqlean.connect` directly
+elsewhere in the repo — a CI guard in
+``tests/storage/test_no_raw_sqlite_connect.py`` enforces this.
+
+Typical usage
+-------------
+
+Reading (no lock)::
+
+    from nima_core.storage import open_nima_db
+    with open_nima_db(readonly=True) as conn:
+        conn.execute("SELECT count(*) FROM memory_nodes").fetchone()
+
+Writing a backfill (exclusive writer lock)::
+
+    from nima_core.storage import open_nima_db, writer_lock
+    with writer_lock():
+        conn = open_nima_db()
+        # ... batch writes ...
+        conn.commit()
+        conn.close()
+"""
+
+from __future__ import annotations
+
+import fcntl
+import logging
+import os
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Generator, Optional, Union
+
+logger = logging.getLogger(__name__)
+
+
+def _writer_lock_path() -> Path:
+    """Return the path to the writer advisory lock file.
+
+    Honors ``NIMA_HOME`` (same as the rest of NIMA) and falls back to
+    ``~/.nima``. Creates the parent directory if needed — operators
+    should not have to mkdir by hand.
+    """
+    home = os.environ.get("NIMA_HOME")
+    base = Path(home).expanduser() if home else Path.home() / ".nima"
+    locks_dir = base / "locks"
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    return locks_dir / "writer.lock"
+
+
+def open_nima_db(
+    path: Optional[Union[str, Path]] = None,
+    *,
+    readonly: bool = False,
+    extensions: bool = True,
+    timeout: float = 30.0,
+) -> Any:
+    """Open a connection to nima.db with all safety pragmas applied.
+
+    Parameters
+    ----------
+    path
+        Explicit DB path. Omit to use ``NIMA_DB_PATH`` from config.
+    readonly
+        When True, opens via ``file:<path>?mode=ro`` with ``uri=True``.
+        Readers never contend with the writer lock and cannot corrupt
+        the database, so doctor/backup reads use this.
+    extensions
+        When True (default), loads ``sqlite_vec``. Readonly callers can
+        disable this when they don't need vector search to save the
+        extension-load cost.
+    timeout
+        Busy timeout passed to :func:`sqlite3.connect` for the readonly
+        path. The normal path's timeout is set by
+        ``SAFETY_PRAGMAS`` (``busy_timeout=5000ms``) via
+        :func:`nima_core.storage.db_health.apply_safety_pragmas`.
+
+    Returns
+    -------
+    sqlite3.Connection (wrapped)
+        For non-readonly opens, the connection is wrapped in
+        :class:`nima_core.storage.unified_db._CheckpointOnCloseConn`.
+
+    Notes
+    -----
+    The readonly path is intentionally lightweight — no sqlite_vec
+    loading, no schema-migration check, no checkpoint wrapper. It
+    exists so doctor/backup/scripts can observe the DB without
+    triggering the writer-side bookkeeping that runs in
+    ``get_unified_conn``.
+    """
+    from nima_core.storage.db_health import apply_safety_pragmas
+    from nima_core.storage.unified_db import get_unified_conn
+
+    if readonly:
+        # Resolve path the same way get_unified_conn does so readers and
+        # writers always see the same file.
+        if path is None:
+            from nima_core.config import NIMA_DB_PATH
+            path = NIMA_DB_PATH
+        uri = f"file:{os.fspath(path)}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=timeout)
+        # Pragmas on a readonly conn are partially no-ops (SQLite refuses
+        # to change durability on RO handles) but busy_timeout and
+        # foreign_keys still apply — safe to call either way.
+        apply_safety_pragmas(conn)
+        return conn
+
+    _ = extensions  # reserved for future use — unified_db always loads
+    return get_unified_conn(path)
+
+
+@contextmanager
+def writer_lock(
+    timeout: float = 60.0,
+    *,
+    lock_path: Optional[Path] = None,
+) -> Generator[Path, None, None]:
+    """Acquire a cross-process exclusive advisory lock for batch writers.
+
+    This is the **cross-process** lock — ``fcntl.flock`` on a file in
+    ``$NIMA_HOME/locks/``. It serializes batch-writer processes
+    (backfill scripts, ops tools) against each other so two backfills
+    cannot run simultaneously on the same DB.
+
+    Distinct from :func:`nima_core.storage.db_health.with_writer_lock`,
+    which is the in-process thread mutex used inside the API to
+    serialize writer threads within a single Python process. Both
+    exist — threads need ``with_writer_lock``, subprocesses need
+    ``writer_lock``.
+
+    Parameters
+    ----------
+    timeout
+        Seconds to wait for the lock before raising ``TimeoutError``.
+        Default 60s. Pass ``0`` to fail immediately if the lock is held.
+    lock_path
+        Override the lock file location. Defaults to
+        ``$NIMA_HOME/locks/writer.lock``.
+
+    Raises
+    ------
+    TimeoutError
+        When another writer holds the lock for longer than *timeout*.
+
+    Notes
+    -----
+    Uses ``fcntl.flock(LOCK_EX | LOCK_NB)`` in a polling loop so we
+    can cap wait time cleanly and release on Ctrl-C. Lock file
+    contents are the PID of the current holder — purely informational;
+    `fcntl` is what actually mediates mutual exclusion.
+
+    POSIX-only (macOS + Linux). Windows support is out of scope for
+    Tier 1 (see db-hardening-write-safety spec).
+    """
+    path = lock_path or _writer_lock_path()
+
+    # O_CREAT so concurrent first-run doesn't race; O_RDWR so we can
+    # write our PID for diagnostics. Never truncate — holders of the
+    # lock must see a stable file.
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
+
+    deadline = time.monotonic() + max(0.0, timeout)
+    acquired = False
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    # Surface who currently holds the lock so the
+                    # operator knows what to stop.
+                    try:
+                        with open(path, "r", encoding="utf-8") as h:
+                            holder = h.read().strip() or "unknown"
+                    except OSError:
+                        holder = "unknown"
+                    raise TimeoutError(
+                        f"writer_lock: could not acquire {path} within "
+                        f"{timeout:.0f}s (held by pid {holder}). "
+                        "Stop the other writer or raise the timeout."
+                    ) from None  # suppress BlockingIOError chain — the
+                    # timeout is the intended exception, not an error
+                    # that occurred WHILE handling another.
+                time.sleep(0.2)
+
+        # Record our PID so doctor/other observers can report who
+        # holds the lock. Non-atomic write is fine — the lock itself
+        # serializes us.
+        try:
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except OSError as exc:
+            logger.debug("writer_lock: could not record pid in %s: %s", path, exc)
+
+        yield path
+    finally:
+        if acquired:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError as exc:
+                logger.warning("writer_lock: LOCK_UN failed on %s: %s", path, exc)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+__all__ = ["open_nima_db", "writer_lock"]

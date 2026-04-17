@@ -43,8 +43,8 @@ logger = logging.getLogger("nima.full_ner_backfill")
 
 
 def get_total_memories() -> int:
-    import sqlite3
-    conn = sqlite3.connect(str(NIMA_DB_PATH))
+    from nima_core.storage import open_nima_db
+    conn = open_nima_db(NIMA_DB_PATH, readonly=True)
     count = conn.execute(
         """SELECT COUNT(*) FROM memory_nodes
            WHERE is_ghost = 0 AND text IS NOT NULL AND LENGTH(text) > 20
@@ -64,6 +64,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
     import sqlite3
     from nima_core.cognition.ner_extractor import NERExtractor
     from nima_core.cognition.ontology import NIMA_ONTOLOGY
+    from nima_core.storage import open_nima_db
     from nima_core.storage.unified_db import (
         upsert_entity, upsert_edge, link_memory_to_entity,
         log_extraction, mark_enriched,
@@ -77,7 +78,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
     }
 
     extractor = NERExtractor()
-    conn = sqlite3.connect(str(NIMA_DB_PATH))
+    conn = open_nima_db(NIMA_DB_PATH)
     conn.row_factory = sqlite3.Row
 
     rows = conn.execute(
@@ -173,12 +174,29 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
 
 
 def main():
+    from nima_core.storage import writer_lock
+
     parser = argparse.ArgumentParser(description="Full NER Backfill")
     parser.add_argument("--batch-size", "-b", type=int, default=100, help="Batch size")
     parser.add_argument("--after-id", type=int, default=0, help="Start after this memory ID (cursor)")
     parser.add_argument("--limit", "-l", type=int, default=None, help="Max total memories to process")
+    parser.add_argument(
+        "--lock-timeout",
+        type=float,
+        default=60.0,
+        help="Seconds to wait for the cross-process writer lock before bailing",
+    )
     args = parser.parse_args()
 
+    # Serialize against other batch writers. The API takes no cross-process
+    # lock, so this only queues us behind other backfills/ops — not behind
+    # live /memorize traffic. A clear TimeoutError names the conflicting
+    # PID when the operator needs to intervene.
+    with writer_lock(timeout=args.lock_timeout):
+        _run_main(args)
+
+
+def _run_main(args):
     total_memories = get_total_memories()
     target_memories = min(args.limit or total_memories, total_memories)
 

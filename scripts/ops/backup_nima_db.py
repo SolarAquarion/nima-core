@@ -56,20 +56,48 @@ def main() -> int:
 
     # Use SQLite's online backup API. Unlike a filesystem copy, this
     # acquires SQLite's own page lock per chunk and produces a consistent
-    # snapshot even while other connections are mid-write. We pre-run a
-    # PASSIVE checkpoint so the WAL is compact going into the copy.
-    src_conn = sqlite3.connect(str(src), timeout=30.0)
+    # snapshot even while other connections are mid-write.
+    #
+    # Pre-run a FULL checkpoint so every committed WAL frame is folded
+    # into the main DB file before backup() starts. PASSIVE (the prior
+    # behavior) commits what it can but does not wait for active
+    # writers — the snapshot could silently omit the latest committed
+    # frames if a writer held the page lock during the passive sweep.
+    # FULL blocks new writers and waits for active ones to finish,
+    # giving us a strict "everything committed before this point lands
+    # in the backup" guarantee.
+    from nima_core.storage import open_nima_db
+    src_conn = open_nima_db(src)
     try:
         try:
-            src_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            src_conn.execute("PRAGMA wal_checkpoint(FULL)")
         except sqlite3.DatabaseError as exc:
             # Non-fatal: the backup itself is what matters. Log and
             # continue — backup() still produces a consistent copy.
-            print(f"WARN: pre-backup checkpoint failed: {exc}", file=sys.stderr)
-        dst_conn = sqlite3.connect(str(dst))
+            print(f"WARN: pre-backup checkpoint(FULL) failed: {exc}", file=sys.stderr)
+        # Destination must match the source's connection type — sqlean's
+        # backup() rejects a stdlib sqlite3 destination (TypeError:
+        # "backup() argument 1 must be sqlean.dbapi2.Connection, not
+        # sqlite3.Connection"). Routing the destination through
+        # open_nima_db keeps both ends on the same connection flavor and
+        # inherits SAFETY_PRAGMAS for the freshly created file.
+        dst_conn = open_nima_db(dst)
         try:
+            # sqlean.backup() does a strict C-level isinstance check for
+            # sqlean.Connection and rejects our _CheckpointOnCloseConn
+            # wrapper. Unwrap both ends to the raw sqlean handles for
+            # the single call. We still call close() on the wrappers
+            # below so the mmap-cleanup + journal-drain path runs.
+            # Coupling: reads _CheckpointOnCloseConn's private `_conn`
+            # slot defined in nima_core/storage/unified_db.py. A future
+            # refactor of that wrapper MUST preserve `_conn` or update
+            # this unwrap — otherwise sqlean.backup()'s C-level
+            # isinstance check will silently reject the wrapped handle.
+            def _unwrap(c):
+                raw = getattr(c, "_conn", None)
+                return raw if raw is not None else c
             try:
-                src_conn.backup(dst_conn)
+                _unwrap(src_conn).backup(_unwrap(dst_conn))
             except sqlite3.Error as exc:
                 print(f"ERROR: backup() failed: {exc}", file=sys.stderr)
                 return 3

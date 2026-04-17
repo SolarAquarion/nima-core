@@ -35,20 +35,22 @@ def run_backfill(limit: int = 10, offset: int = 0) -> dict:
     import os
     from nima_core.cognition.ner_extractor import NERExtractor
     from nima_core.cognition.ontology import NIMA_ONTOLOGY
-    
+    from nima_core.storage import open_nima_db
+
     stats = {
         "processed": 0,
         "entities_found": 0,
         "relations_found": 0,
         "failed": 0,
     }
-    
+
     # Initialize NER extractor with longer timeout via monkey patch
     logger.info(f"Initializing NER extractor with model: {NIMA_LLM_MODEL}")
     extractor = NERExtractor()
-    
-    # Connect to database
-    conn = sqlite3.connect(str(NIMA_DB_PATH))
+
+    # Hardened entry point — applies SAFETY_PRAGMAS (WAL, busy_timeout=5s,
+    # foreign_keys=ON, mmap cleanup-on-close).
+    conn = open_nima_db(NIMA_DB_PATH)
     conn.row_factory = sqlite3.Row
     
     # Get memories that haven't been successfully processed yet
@@ -100,11 +102,20 @@ def run_backfill(limit: int = 10, offset: int = 0) -> dict:
 
 
 def main():
+    from nima_core.storage import writer_lock
+
     parser = argparse.ArgumentParser(description="Simple NER Backfill")
     parser.add_argument("--limit", "-l", type=int, default=10, help="Max memories to process")
     parser.add_argument("--offset", "-o", type=int, default=0, help="Offset for pagination")
+    parser.add_argument("--lock-timeout", type=float, default=60.0,
+                        help="Seconds to wait for the cross-process writer lock")
     args = parser.parse_args()
 
+    with writer_lock(timeout=args.lock_timeout):
+        return _run_main(args)
+
+
+def _run_main(args):
     logger.info("=" * 60)
     logger.info("Simple NER Backfill")
     logger.info("=" * 60)
