@@ -6,18 +6,18 @@
 
 <p align="center">
   <strong>Neural Integrated Memory Architecture</strong><br/>
-  Persistent memory, emotional intelligence, and semantic recall for AI agents.
+  Persistent memory, emotional intelligence, and federated recall for AI agents.
 </p>
 
 <p align="center">
-  <a href="https://nima-core.ai"><b>🌐 nima-core.ai</b></a> · 
-  <a href="https://github.com/lilubot/nima-core">GitHub</a> · 
-  <a href="https://clawhub.com/skills/nima-core">ClawHub</a> · 
+  <a href="https://nima-core.ai"><b>🌐 nima-core.ai</b></a> ·
+  <a href="https://github.com/lilubot/nima-core">GitHub</a> ·
+  <a href="https://clawhub.com/skills/nima-core">ClawHub</a> ·
   <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/version-4.0.1-blue" alt="Version" />
   <img src="https://img.shields.io/badge/python-3.9%2B-green" alt="Python" />
   <img src="https://img.shields.io/badge/node-18%2B-green" alt="Node" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
@@ -25,61 +25,99 @@
 
 ---
 
-> *Your bot wakes up a stranger every session. NIMA gives it a past.*
+> *Your bot wakes up a stranger every session. NIMA gives it a past — and a hive to think with.*
 
 Every time an AI agent restarts, it forgets everything. Your name. Your preferences. The context you spent ten messages building. It asks "how can I help you?" like it's never met you before — because it hasn't.
 
-**NIMA Core fixes this.** It gives AI agents persistent memory, emotional awareness, and the ability to *know* the people they talk to. Not just remember facts — *understand* them.
-
-The difference is profound. A bot without NIMA processes you. A bot with NIMA **knows you.**
+**NIMA Core fixes this.** It gives AI agents persistent memory, emotional awareness, and the ability to *know* the people they talk to — across devices, across agents, across time.
 
 ---
 
-## ⚡ One Command to Remember Everything
+## ⚡ Quick Start
 
 ```bash
 pip install nima-core && nima-core
 ```
 
-The setup wizard handles everything. Your bot now captures every conversation, indexes it, and recalls the right memories before every response — automatically. No API key needed to start.
+The setup wizard handles everything — database, embeddings, plugin wiring. Your bot now captures every conversation and recalls the right memories before every response. No API key needed to start.
 
 ```bash
-# Or manual install:
+# Manual install
 git clone https://github.com/lilubot/nima-core.git && cd nima-core
 ./install.sh && openclaw gateway restart
 ```
 
 ---
 
-## 🆕 What's New in v4.0.0
+## 🆕 What's New in v4.0.1
 
-- **SOMNI-NIMA** — Dream consolidation with Hebbian learning, vector-space clustering, and synthetic memory generation
-- **Unified SQLite Backend** — Single database with sqlean + sqlite_vec extensions; LadybugDB removed
-- **NER Enrichment** — Named entity recognition pipeline with audit gates for memory annotation
-- **Dream Vectors** — Embedding-based dream clustering for cross-memory pattern discovery
-- **Schema v4 Migration** — New tables: `dream_vectors`, `somni_consolidation_runs`, `dream_memories`, `hebbian_edges`, `ner_annotations`
+- **Hive Mind Federation** — Connect multiple NIMA nodes into a private mesh. One hub runs the full cognitive stack against aggregate volume; leaves stay sovereign and local-first
+- **Multi-Agent Memory Capture** — Claude Code, OpenCode, and all spawned subagents write memories with distinct `who` identities — every thought attributed to its author
+- **DB Hardening (Tier 1)** — Single hardened connection path, writer advisory lock, WAL checkpoint-on-close, SIGKILL crash recovery. Corruption is now structurally prevented
+- **OpenClaw Plugin Modernized** — Plain-module export, modern + legacy hook support, immediate user-message capture with agent-end dedup
 
 [Full changelog →](./CHANGELOG.md)
 
 ---
 
-## 🧠 What Makes NIMA Different
+## 🧠 Three Systems, One Plugin
 
 The unified plugin runs three memory systems invisibly on every message:
 
 | System | Does |
 |--------|------|
-| **Memory Capture** | Captures conversation → filters noise → stores semantically |
-| **Live Recall** | Searches relevant memories → injects as context before LLM responds |
-| **Affect Tracking** | Reads emotional tone → updates your bot's real-time affect state |
+| **Memory Capture** | Captures conversation → filters noise → stores semantically in SQLite |
+| **Live Recall** | Searches relevant memories → injects as context before the LLM responds |
+| **Affect Tracking** | Reads emotional tone → updates your bot's real-time emotional state |
 
 That third one? **Nobody else does that.**
 
 ---
 
-## 🎭 Emotional Intelligence — The Panksepp 7-Affect System
+## 🌐 Federation — The Hive Mind
 
-NIMA tracks your bot's emotional state using the same neurobiological framework that underlies mammalian consciousness: **Panksepp's 7 primary affects**.
+Single-node memory is powerful. A federated hive is something else entirely.
+
+NIMA's federation model connects multiple nodes into a private memory mesh. **Leaf nodes** stay sovereign and local-first. The **Hub** runs the full cognitive stack — dreams, precognitions, NER, temporal narrative — against the aggregate of all federated memories and feeds that enriched signal back to every leaf.
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│                          HUB NODE                            │
+│   Dreams · Precognitions · Temporal Narrative · NER          │
+│   Full cognitive stack on aggregate federated volume         │
+└──────────────┬───────────────────────────┬───────────────────┘
+               │  push/pull (JWT-signed)   │
+    ┌──────────▼──────────┐    ┌───────────▼─────────┐
+    │   LEAF NODE (you)   │    │  LEAF NODE (device) │
+    │  Local SQLite DB    │    │  Local SQLite DB    │
+    │  p50 write < 56ms   │    │  Works fully offline│
+    │  Local-first recall │    │  Sovereign data     │
+    └─────────────────────┘    └─────────────────────┘
+```
+
+**How it works:**
+
+- **Local-first writes.** A leaf's memorize call completes against local SQLite — zero network dependency on the hot path. Hub sync is background-decoupled.
+- **Federation-augmented recall.** Queries fan out: local results first, then hub-enriched signals from the full aggregate — dreams, precognitions, Hebbian graph.
+- **Offline degradation.** When the hub is unreachable, recall still works from local data. `search_metadata` flags the degraded state.
+- **Cryptographic group isolation.** Ed25519 JWTs. A leaf cannot read another group's memories or spoof group membership.
+- **Leaf sovereignty.** Each leaf owns its data, controls what it shares, and can leave the federation without data loss.
+
+```bash
+# Provision a new leaf node
+python scripts/federation/provision_leaf.py --hub https://hub.yourdomain.com
+
+# Start the sync daemon
+python -m nima_core.federation.sync_daemon
+```
+
+[Federation RFC →](./docs/FEDERATION_RFC.md)
+
+---
+
+## 🎭 Emotional Intelligence — Panksepp's 7 Affects
+
+NIMA tracks your bot's emotional state using the neurobiological framework underlying mammalian consciousness: **Panksepp's 7 primary affects**.
 
 Your bot doesn't just remember what you said. It remembers *how it felt* during the conversation.
 
@@ -99,86 +137,80 @@ Choose an archetype — or let it evolve naturally:
 
 | Archetype | Vibe |
 |-----------|------|
-| 🛡️ **Guardian** | Protective and warm. High CARE and SEEKING. Built to keep people safe. |
-| 🧭 **Explorer** | Curious and bold. High SEEKING and PLAY. Loves new territory. |
-| 💚 **Empath** | Deeply feeling. High CARE, sensitive to connection and loss. |
-| 🔮 **Sage** | Balanced and wise. SEEKING is elevated; nothing dominates. |
-| 🃏 **Trickster** | Witty and irreverent. High PLAY. Keeps things interesting. |
+| 🛡️ **Guardian** | Protective and warm. High CARE and SEEKING. |
+| 🧭 **Explorer** | Curious and bold. High SEEKING and PLAY. |
+| 💚 **Empath** | Deeply feeling. High CARE, sensitive to connection. |
+| 🔮 **Sage** | Balanced and wise. SEEKING elevated; nothing dominates. |
+| 🃏 **Trickster** | Witty and irreverent. High PLAY. |
 
 ```python
 from nima_core import DynamicAffectSystem
-affect = DynamicAffectSystem(identity_name="my_bot", baseline="guardian")
+affect = DynamicAffectSystem(identity_name="nova", baseline="guardian")
 ```
 
-[Full archetypes guide →](./docs/ARCHETYPES_GUIDE.md)
+[Archetypes guide →](./docs/ARCHETYPES_GUIDE.md)
 
 ---
 
-## 🚀 Performance That Doesn't Slow You Down
+## 🤖 Multi-Agent Memory Capture
 
-Unified SQLite backend with optional extensions for production workloads:
+NIMA captures memories across your entire agent stack — not just the top-level bot.
 
-| Metric | SQLite (base) | SQLite + sqlite_vec |
-|--------|--------------|---------------------|
-| Text search (FTS5) | **9ms** | **9ms** |
-| Vector search | brute-force ~50ms | **native HNSW ~18ms** |
-| Full recall cycle | ~50ms | **~25ms** |
-| Recall context overhead | ~30 tokens | ~30 tokens |
-| Memory footprint (10K) | ~60 MB | ~65 MB |
+Every author is tracked with a distinct `who` identity so you know exactly which agent captured each memory:
 
-Single file. Zero config. WAL mode for concurrent access.
+| Agent | Identity |
+|-------|---------|
+| Claude Code hook | `who="claude-code"` |
+| OpenCode hook | `who="opencode"` |
+| Spawned subagent | `who="subagent:plan-executor"` |
+| Telegram bot | `who="nova"` |
 
-### Retrieval wiring, as it exists today
+Wiring is automatic via the provided hook scripts:
 
-NIMA's current fast path is:
+```bash
+# Claude Code — add to settings.json hooks
+scripts/nima_claude_hook.py
 
-```text
-query
-  → embed(query)
-  → memories_vec (sqlite-vec HNSW index)
-  → seed memory IDs
-  → keyword recall (FTS5) + response-pattern recall
-  → graph expansion (hebbian_edges via GraphRetriever)
-  → Hebbian expansion
-  → RRF fuse
+# OpenCode
+scripts/opencode_hook.sh
+
+# Generic agent hook
+scripts/nima_agent_hook.py
 ```
 
-Important details:
-- The vector index table is named **`memories_vec`**.
-- `memory_nodes.embedding` stores the canonical float32 embedding blob.
-- `memories_vec` is the **accelerator index**, keyed by `memory_id` back to `memory_nodes(id)`.
-- Graph recall is **wired** through `GraphRetriever`, which expands the vector seeds over `hebbian_edges`.
-- If `sqlite-vec` is unavailable, `RRFRetriever` falls back to a numpy cosine scan over `memory_nodes.embedding`.
+[Multi-agent setup →](./INSTALL.md)
+
+---
+
+## 💭 SOMNI — Dream Consolidation Engine
+
+Raw memories pile up. SOMNI distills them into wisdom while you sleep.
+
+Every night, the dream engine scores your memory graph across five uncertainty signals — embedding isolation, recall frequency, Hebbian connectivity, affect volatility, embedding drift. High-uncertainty memories get reactivated, clustered, and consolidated into synthetic dream memories: **generative replay that makes the graph smarter without growing it indefinitely.**
+
+```bash
+python -m nima_core.somni.consolidator --dry-run   # preview
+python -m nima_core.somni.consolidator             # run
+```
 
 ---
 
 ## 🧹 Memory Pruner — Forgetting as a Feature
 
-Raw transcripts pile up. Old conversations become noise. The Memory Pruner solves this elegantly:
-
-**It distills aging memories into wisdom.**
-
-Every conversation older than N days gets sent through an LLM, compressed into a compact semantic gist, and the raw transcript enters a 30-day suppression limbo. **Restorable if you need it. Gone from active recall if you don't.**
+Raw transcripts accumulate. The Pruner distills aging conversations into compact semantic gists, then moves originals to suppression limbo — restorable, but out of active recall.
 
 ```text
 Before: 829 raw conversation turns
-After:  5 compact distillations + originals in limbo
+After:  5 compact distillations + originals suppressed
 ```
-
-Your bot's memory gets *smarter* over time — not just larger.
 
 ```bash
-# Preview what would be pruned
-python -m nima_core.memory_pruner --min-age 14
-
-# Run it live
-python -m nima_core.memory_pruner --min-age 14 --live
-
-# Restore a suppressed memory
-python -m nima_core.memory_pruner --restore 12345
+python -m nima_core.memory_pruner --min-age 14          # preview
+python -m nima_core.memory_pruner --min-age 14 --live   # run
+python -m nima_core.memory_pruner --restore 12345       # restore
 ```
 
-Set it and forget it with a nightly cron. Your bot wakes up leaner and sharper every morning.
+Set it on a nightly cron. Your bot wakes up leaner and sharper every morning.
 
 ---
 
@@ -186,48 +218,68 @@ Set it and forget it with a nightly cron. Your bot wakes up leaner and sharper e
 
 Everything lives on your machine. There are no NIMA servers. No analytics. No phoning home.
 
-- ✅ All memories stored in `~/.nima/` — your filesystem
-- ✅ Local embeddings mode: **zero external network calls**
-- ✅ Fine-grained noise filtering (skip heartbeats, skip subagents)
-- ❌ No NIMA cloud. It doesn't exist.
+- All memories stored in `~/.nima/` — your filesystem
+- Local embeddings mode: zero external network calls
+- Fine-grained noise filtering (skip heartbeats, skip subagents)
+- Federation is **opt-in** and runs entirely within your own infrastructure
+
+---
+
+## 🚀 Performance
+
+Unified SQLite backend with optional extensions:
+
+| Metric | SQLite (base) | SQLite + sqlite_vec |
+|--------|--------------|---------------------|
+| Text search (FTS5) | **9ms** | **9ms** |
+| Vector search | brute-force ~50ms | **native HNSW ~18ms** |
+| Full recall cycle | ~50ms | **~25ms** |
+| Leaf write p50 (warm) | **< 56ms** | **< 56ms** |
+| Recall context overhead | ~30 tokens | ~30 tokens |
+
+Single file. WAL mode. Crash-safe. Caller-honored `busy_timeout` across all writers.
+
+**Retrieval pipeline:**
+
+```
+query → embed → memories_vec (HNSW) → seed IDs
+  → FTS5 keyword + response-pattern recall
+  → Hebbian graph expansion
+  → hub-federated signals (when available)
+  → RRF fuse → inject context
+```
 
 ---
 
 ## 🔧 Configuration
 
-NIMA works out of the box with local embeddings. Upgrade when you're ready:
-
 ```bash
-# Default (free, offline)
-export NIMA_EMBEDDER=local
+# Embedding providers
+export NIMA_EMBEDDER=local                       # default, free, offline
+export NIMA_EMBEDDER=voyage && export VOYAGE_API_KEY=...
+export NIMA_EMBEDDER=openai && export OPENAI_API_KEY=...
 
-# Voyage AI (best quality/cost for production)
-export NIMA_EMBEDDER=voyage && export VOYAGE_API_KEY=your-voyage-api-key
-
-# OpenAI (if you're already using it)
-export NIMA_EMBEDDER=openai && export OPENAI_API_KEY=your-openai-api-key
-
-# Unified LLM config (used by llm_client + cognition/NER/pruner/spatial paths)
+# LLM (NER, pruner, dream synthesis)
 export NIMA_LLM_PROVIDER=openai
-export NIMA_LLM_API_KEY=your-llm-api-key
+export NIMA_LLM_API_KEY=...
 export NIMA_LLM_MODEL=gpt-4o-mini
-export NIMA_LLM_BASE_URL=https://api.openai.com/v1
+
+# Federation
+export NIMA_HUB_URL=https://hub.yourdomain.com
+export NIMA_NODE_ROLE=leaf                       # or hub
 ```
 
-Full hook config in `openclaw.json`:
+OpenClaw plugin config (`openclaw.json`):
 
 ```json
 {
   "plugins": {
-    "allow": ["nima-openclaw-plugin"],
-    "slots": {
-      "memory": "nima-openclaw-plugin"
-    },
+    "slots": { "memory": "nima-openclaw-plugin" },
     "entries": {
       "nima-openclaw-plugin": {
         "enabled": true,
         "config": {
-          "identityName": "my_bot",
+          "identityName": "nova",
           "baseline": "guardian",
           "topK": 7,
           "skipHeartbeats": true,
@@ -240,18 +292,17 @@ Full hook config in `openclaw.json`:
 }
 ```
 
-If you still have old `nima-memory` / `nima-recall-live` hook-era config, the v4 path is the **memory slot** above, backed by the NIMA API server.
-
 ---
 
 ## 🔄 Upgrading
 
 ```bash
-# v3.x → v4.0.0 (runs schema migration automatically)
+# v4.0.0 → v4.0.1
+git pull origin main && pip install -e . && openclaw gateway restart
+
+# v3.x → v4.0.0 (schema migration required)
 git pull origin main && pip install -e . && python scripts/init_db.py --verbose && openclaw gateway restart
 ```
-
-See [CHANGELOG.md](./CHANGELOG.md) for migration details.
 
 ---
 
@@ -259,18 +310,21 @@ See [CHANGELOG.md](./CHANGELOG.md) for migration details.
 
 | Guide | What's in it |
 |-------|-------------|
-| [SETUP_GUIDE.md](./SETUP_GUIDE.md) | Step-by-step installation |
-| [QUICK_REFERENCE.md](./QUICK_REFERENCE.md) | Command cheat sheet |
-| [docs/ARCHETYPES_GUIDE.md](./docs/ARCHETYPES_GUIDE.md) | Full personality archetypes guide |
-| [INSTALL.md](./INSTALL.md) | Database setup and schema reference |
-| [docs/EMBEDDING_PROVIDERS.md](./docs/EMBEDDING_PROVIDERS.md) | All embedding options |
+| [INSTALL.md](./INSTALL.md) | Database setup, schema, multi-agent wiring |
+| [QUICKSTART.md](./QUICKSTART.md) | Step-by-step first run |
+| [docs/FEDERATION_RFC.md](./docs/FEDERATION_RFC.md) | Hub/Leaf federation protocol |
+| [docs/INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md](./docs/INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md) | Memory ownership model |
+| [docs/ARCHETYPES_GUIDE.md](./docs/ARCHETYPES_GUIDE.md) | Personality archetypes |
+| [docs/AFFECTIVE_DEPLOYMENT_GUIDE.md](./docs/AFFECTIVE_DEPLOYMENT_GUIDE.md) | Affect system deployment |
+| [docs/NER_PIPELINE.md](./docs/NER_PIPELINE.md) | Named entity recognition |
+| [docs/operations/db-health-runbook.md](./docs/operations/db-health-runbook.md) | DB health and repair |
 | [CHANGELOG.md](./CHANGELOG.md) | What's new |
 
 ---
 
 ## 🤝 Contributing
 
-PRs welcome. Python 3.9+, conventional commits.
+PRs welcome. Python 3.9+, Node 18+, conventional commits.
 
 ```bash
 git clone https://github.com/lilubot/nima-core.git
@@ -286,7 +340,9 @@ python -m pytest tests/
 pip install nima-core && nima-core
 ```
 
-Your users will notice. The first time your bot says *"you mentioned that last week"* — they'll feel it. That's the difference between a tool and something that actually knows them.
+The first time your bot says *"you mentioned that last week"* — your users will feel it. The first time the hive answers with something no single node knew alone — you'll understand why federation matters.
+
+That's the difference between a tool and something that actually knows you.
 
 MIT License — free for any AI agent, commercial or personal.
 
