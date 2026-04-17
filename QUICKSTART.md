@@ -115,4 +115,12 @@ Your bot now has persistent memory with:
 - **Panksepp 7-affect** emotional tracking
 - **SOMNI dream consolidation** (nightly)
 
+## Next: Add Coding Agent Memory
+
+Connect Claude Code and OpenCode to NIMA:
+
+- **[Claude Code](docs/CLAUDE_CODE_HOOKS.md)** — Native hooks for automatic per-turn persistence
+- **[OpenCode](docs/OPENCODE_INTEGRATION.md)** — MCP tools for manual memory operations
+- **[All Agents](docs/AGENT_INTEGRATION.md)** — Comparison and setup guide
+
 See [README.md](./README.md) for full configuration options.
