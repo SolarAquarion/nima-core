@@ -329,14 +329,26 @@ def _json_changed_fields(old_attrs, new_attrs):
 def _create_nima_conn(timeout: float = 5.0) -> sqlite3.Connection:
     """Create a NIMA-flavored SQLite connection with json_changed_fields registered.
 
-    Enables foreign-key enforcement so DELETE on memory_nodes cascades to
-    dependent tables (memory_entities, memory_turns, tool_call_memories,
-    etc.) instead of silently orphaning rows. SQLite's foreign_keys pragma
-    is connection-local, so every new connection must set it explicitly.
+    Routes through ``open_nima_db`` so every write path in the API uses
+    the same sqlean+sqlite_vec+_CheckpointOnCloseConn stack as the
+    long-lived retriever. Previously this opened a stdlib sqlite3 conn
+    in the SAME process that held a long-lived sqlean+sqlite_vec
+    conn (the _retriever created at startup). stdlib sqlite3 cannot
+    interpret sqlite_vec shadow-table pages; once sqlite_vec's mmap
+    populated those pages into the process address space, every
+    subsequent stdlib write raised ``sqlite3.OperationalError: disk
+    I/O error`` — surfaced in production as all /memorize calls
+    returning ``stored=false message="Skipped (filtered)"``.
+
+    Using ``open_nima_db`` here unifies the page-format interpretation
+    across all conns in the process. SAFETY_PRAGMAS (including
+    foreign_keys=ON and journal_mode=WAL) are applied automatically;
+    we still register the custom ``json_changed_fields`` SQL function
+    since that's NIMA-specific and lives outside the safety-pragma
+    policy.
     """
-    import sqlite3 as _sqlite3
-    conn = _sqlite3.connect(str(NIMA_DB_PATH), timeout=timeout)
-    conn.execute("PRAGMA foreign_keys = ON")
+    from nima_core.storage import open_nima_db
+    conn = open_nima_db(NIMA_DB_PATH, timeout=timeout)
     conn.create_function("json_changed_fields", 2, _json_changed_fields)
     return conn
 

@@ -89,10 +89,14 @@ def open_nima_db(
         disable this when they don't need vector search to save the
         extension-load cost.
     timeout
-        Busy timeout passed to :func:`sqlite3.connect` for the readonly
-        path. The normal path's timeout is set by
-        ``SAFETY_PRAGMAS`` (``busy_timeout=5000ms``) via
-        :func:`nima_core.storage.db_health.apply_safety_pragmas`.
+        Busy timeout in seconds, honored on BOTH paths. On the readonly
+        path it's passed as the ``timeout`` kwarg to
+        :func:`sqlite3.connect`; on the writable path we apply
+        ``PRAGMA busy_timeout = <timeout * 1000>`` after
+        :func:`get_unified_conn` so the caller-supplied value overrides
+        the 5000 ms default from ``SAFETY_PRAGMAS``. Pass a longer
+        timeout for batch writers that may contend with the API; a
+        shorter one for probe paths that should fail fast.
 
     Returns
     -------
@@ -126,7 +130,20 @@ def open_nima_db(
         return conn
 
     _ = extensions  # reserved for future use — unified_db always loads
-    return get_unified_conn(path)
+    conn = get_unified_conn(path)
+    # get_unified_conn applies SAFETY_PRAGMAS which hardcodes
+    # busy_timeout=5000ms. Overriding here means the caller-supplied
+    # `timeout` kwarg is actually honored — without this, callers
+    # passing timeout=10.0 or timeout=30.0 for backfills silently got
+    # 5s regardless, masking real contention bugs.
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+    except Exception:
+        # Non-fatal: leave whatever SAFETY_PRAGMAS set. Any backend
+        # that rejects PRAGMA mid-connection would also have rejected
+        # apply_safety_pragmas and we would never reach here anyway.
+        pass
+    return conn
 
 
 @contextmanager
