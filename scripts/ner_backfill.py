@@ -50,12 +50,14 @@ def _process_one(
     """
     if not text or not text.strip():
         if not dry_run:
+            from nima_core.storage.db_health import with_writer_lock, db_path_of
             with db_lock:
                 conn = get_unified_conn()
-                conn.execute(
-                    "UPDATE memory_nodes SET ner_status='enriched' WHERE id=?", (memory_id,)
-                )
-                conn.commit()
+                with with_writer_lock(db_path=db_path_of(conn)):
+                    conn.execute(
+                        "UPDATE memory_nodes SET ner_status='enriched' WHERE id=?", (memory_id,)
+                    )
+                    conn.commit()
                 conn.close()
         return {"id": memory_id, "status": "skipped", "entities": 0, "relations": 0, "latency_ms": 0}
 
@@ -136,26 +138,28 @@ def _process_one(
         if not dry_run:
             import hashlib as _hl_err
             from nima_core.storage.unified_db import log_extraction as _log_err
+            from nima_core.storage.db_health import with_writer_lock, db_path_of
             err_hash = _hl_err.sha256(text.encode()).hexdigest()[:16]
             with db_lock:
                 conn = get_unified_conn()
-                # Mirror the success-path audit — failed memories also belong
-                # in ner_extraction_log so diagnostics see them.
-                _log_err(
-                    conn, memory_id, err_hash,
-                    entities_found=0,
-                    relations_found=0,
-                    model_used=model or "nima-ner",
-                    latency_ms=latency_ms,
-                    status="error",
-                    error=str(exc)[:500],
-                    entities_added=0,
-                    relations_added=0,
-                )
-                conn.execute(
-                    "UPDATE memory_nodes SET ner_status='error' WHERE id=?", (memory_id,)
-                )
-                conn.commit()
+                with with_writer_lock(db_path=db_path_of(conn)):
+                    # Mirror the success-path audit — failed memories also belong
+                    # in ner_extraction_log so diagnostics see them.
+                    _log_err(
+                        conn, memory_id, err_hash,
+                        entities_found=0,
+                        relations_found=0,
+                        model_used=model or "nima-ner",
+                        latency_ms=latency_ms,
+                        status="error",
+                        error=str(exc)[:500],
+                        entities_added=0,
+                        relations_added=0,
+                    )
+                    conn.execute(
+                        "UPDATE memory_nodes SET ner_status='error' WHERE id=?", (memory_id,)
+                    )
+                    conn.commit()
                 conn.close()
         return {"id": memory_id, "status": "failed", "entities": 0, "relations": 0, "latency_ms": latency_ms}
 

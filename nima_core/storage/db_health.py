@@ -272,15 +272,26 @@ def writer_lock_held_count() -> int:
 
 
 def db_path_of(conn: Any) -> Optional[str]:
-    """Extract the db_path that was passed to ``get_unified_conn(path)``.
+    """Extract the db_path associated with a connection (or return a path as-is).
 
-    ``get_unified_conn`` stamps ``_nima_db_path`` on every connection it
-    returns; helpers read it to pass ``db_path=`` to ``with_writer_lock``
-    for cross-process safety. Raw ``sqlite3.connect`` connections (used
-    by a few tests and legacy code paths) lack the attribute; in that
-    case we return None and the caller falls back to the in-process
-    threading layer only.
+    Resolution order:
+      1. If ``conn`` is already a ``str`` or ``Path``, return its string form
+         — supports decorators on functions that take a path directly.
+      2. Connection wrappers (``_CheckpointOnCloseConn``, ``_StdlibConnWrapper``)
+         store ``_nima_db_path`` in their own slot.
+      3. Otherwise return ``None`` — caller's ``with_writer_lock`` engages
+         the in-process threading layer only.
+
+    The stdlib ``sqlite3.Connection`` type rejects both attribute
+    assignment AND weak references, so we can't stamp directly or use a
+    ``WeakKeyDictionary``. Wrapping is the only reliable way to thread
+    db_path through; ``get_unified_conn`` already does that.
     """
+    from pathlib import Path as _Path
+
+    if isinstance(conn, (str, _Path)):
+        return str(conn)
+
     return getattr(conn, "_nima_db_path", None)
 
 
@@ -319,13 +330,22 @@ def install_drift_detector(conn: Any) -> None:
             return
 
         def _trace(statement: str) -> None:
-            verb = statement.lstrip()[:7].upper()
+            normalized = statement.lstrip()
+            verb = normalized[:7].upper()
             if not any(verb.startswith(v) for v in _WRITE_VERBS):
                 return
             if writer_lock_held_count() == 0:
+                # Log only the first two tokens (verb + table name).
+                # SQL parameters bind separately from the statement text,
+                # but the statement body itself can still contain user-
+                # derived literals (comments, inlined text) — logging
+                # even the tail risks exposing memory content. Two
+                # tokens is enough to identify the site; full SQL text
+                # is available in source.
+                summary = " ".join(normalized.split(None, 2)[:2])
                 logger.warning(
                     "writer_lock_drift: write executed outside with_writer_lock: %s",
-                    statement[:200].replace("\n", " "),
+                    summary,
                 )
 
         set_trace(_trace)

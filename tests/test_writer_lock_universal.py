@@ -174,6 +174,96 @@ def test_drift_detector_flags_bypass(tmp_db, caplog):
     )
 
 
+def test_db_path_of_accepts_str_and_path(tmp_db):
+    """db_path_of takes a path directly (not just a conn) so decorators on
+    functions that receive a path argument still engage the cross-process lock."""
+    from pathlib import Path as _Path
+    from nima_core.storage.db_health import db_path_of
+
+    assert db_path_of(tmp_db) == tmp_db, "str path should round-trip"
+    assert db_path_of(_Path(tmp_db)) == tmp_db, "Path object should round-trip"
+
+
+def test_stdlib_connection_wrapper_carries_db_path():
+    """Stdlib sqlite3.Connection rejects both attribute assignment AND
+    weak references (both fail in Python 3.14). The `_StdlibConnWrapper`
+    route in get_unified_conn is the only reliable way to stamp
+    ``_nima_db_path`` on the stdlib-fallback path; db_path_of must
+    retrieve it through the wrapper."""
+    import sqlite3
+    from nima_core.storage.db_health import db_path_of
+    from nima_core.storage.unified_db import _StdlibConnWrapper
+
+    # Confirm the prerequisites the wrapper exists to work around.
+    raw = sqlite3.connect(":memory:")
+    setattr_failed = False
+    try:
+        raw._nima_db_path = "/x"
+    except AttributeError:
+        setattr_failed = True
+    weakref_failed = False
+    try:
+        import weakref
+        weakref.ref(raw)
+    except TypeError:
+        weakref_failed = True
+    raw.close()
+    assert setattr_failed and weakref_failed, (
+        "stdlib Connection behavior changed — revisit the wrapper rationale"
+    )
+
+    # The wrapper takes attribute assignment and db_path_of finds it.
+    wrapped = _StdlibConnWrapper(sqlite3.connect(":memory:"))
+    try:
+        wrapped._nima_db_path = "/tmp/example.db"
+        assert db_path_of(wrapped) == "/tmp/example.db"
+        # SQL passthrough still works.
+        wrapped.execute("CREATE TABLE t (id INTEGER)")
+        wrapped.execute("INSERT INTO t VALUES (1)")
+        wrapped.commit()
+        row = wrapped.execute("SELECT COUNT(*) FROM t").fetchone()
+        assert row[0] == 1
+    finally:
+        wrapped.close()
+
+
+def test_drift_detector_does_not_log_raw_sql(tmp_db, caplog):
+    """The drift warning must redact the statement body — memory text can
+    contain user-sensitive content and should never land in logs."""
+    from nima_core.storage.unified_db import (
+        get_unified_conn,
+        reset_schema_init_cache,
+    )
+
+    os.environ["NIMA_WRITE_LOCK_STRICT"] = "1"
+    try:
+        reset_schema_init_cache()
+        conn = get_unified_conn(tmp_db)
+        try:
+            caplog.set_level(logging.WARNING)
+            secret = "sensitive_user_text_abc123"
+            conn.execute(
+                "INSERT INTO entities (name, type, first_seen, last_seen, occurrence_count) "
+                f"VALUES ('{secret}', 'Person', 0, 0, 1)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    finally:
+        os.environ.pop("NIMA_WRITE_LOCK_STRICT", None)
+        reset_schema_init_cache()
+
+    drift_msgs = [
+        r.getMessage() for r in caplog.records
+        if "writer_lock_drift" in r.getMessage()
+    ]
+    assert drift_msgs, "drift detector should have fired"
+    combined = " | ".join(drift_msgs)
+    assert secret not in combined, (
+        f"drift log leaked user content: {combined!r} contains {secret!r}"
+    )
+
+
 def test_drift_detector_silent_when_disabled(tmp_db, caplog):
     """With the env var unset, even unguarded writes produce no drift log."""
     from nima_core.storage.unified_db import (

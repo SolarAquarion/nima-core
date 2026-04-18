@@ -207,6 +207,48 @@ def _migrate_federation_unique_index(conn: Any) -> None:
         _log.warning("federation unique index migration failed: %s", exc)
 
 
+class _StdlibConnWrapper:
+    """Forwarding wrapper around a stdlib ``sqlite3.Connection``.
+
+    Stdlib ``sqlite3.Connection`` rejects arbitrary attribute assignment
+    (no ``__dict__``) and weak references (not weak-ref-able), so we
+    can't stamp ``_nima_db_path`` directly and can't use a
+    ``WeakKeyDictionary`` either. Wrapping is the only reliable way to
+    thread the path through to ``with_writer_lock`` via ``db_path_of``.
+
+    Forwards every attribute, context manager, and ``close`` semantics
+    to the wrapped connection. All SQL methods (``execute``,
+    ``executemany``, ``commit``, ``rollback``, ``cursor``, iteration,
+    etc.) go through ``__getattr__`` so callers see the same API surface
+    as the raw connection.
+    """
+
+    __slots__ = ("_conn", "_nima_db_path")
+
+    def __init__(self, conn: Any) -> None:
+        object.__setattr__(self, "_conn", conn)
+        object.__setattr__(self, "_nima_db_path", None)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_conn"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_conn", "_nima_db_path"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_conn"), name, value)
+
+    def __enter__(self) -> "_StdlibConnWrapper":
+        object.__getattribute__(self, "_conn").__enter__()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+        return object.__getattribute__(self, "_conn").__exit__(exc_type, exc_val, exc_tb)
+
+    def close(self) -> None:
+        object.__getattribute__(self, "_conn").close()
+
+
 class _CheckpointOnCloseConn:
     """Thin wrapper around a sqlean connection that runs
     ``PRAGMA wal_checkpoint(PASSIVE)`` before ``close()``.
@@ -316,17 +358,15 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
             "sqlean not available — falling back to stdlib sqlite3 "
             "(FTS tokenizers and other extensions will be limited)"
         )
-        conn = _stdlib_sqlite3.connect(str(path))
+        # Wrap in _StdlibConnWrapper so _nima_db_path can be stamped —
+        # stdlib Connection rejects attribute assignment AND weak
+        # references, so a wrapper is the only reliable path.
+        conn = _StdlibConnWrapper(_stdlib_sqlite3.connect(str(path)))
 
-    # Stamp the db_path on the connection so write helpers can pass it
-    # to with_writer_lock(db_path=...) for cross-process safety without
-    # each caller needing to thread the path through. Read via
-    # db_health.db_path_of(conn).
-    try:
-        conn._nima_db_path = str(path)
-    except Exception:
-        pass  # sqlite3.Connection subclasses usually allow attribute set;
-              # fall through silently if a custom wrapper disallows it.
+    # Stamp the db_path so write helpers can pass it to
+    # with_writer_lock(db_path=...) via db_health.db_path_of(conn). Both
+    # wrapper types accept the assignment via their __slots__.
+    conn._nima_db_path = str(path)
 
     # Safety pragmas MUST run before any query — they affect durability,
     # locking, and mmap behavior that later queries depend on. See
