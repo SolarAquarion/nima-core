@@ -1882,7 +1882,9 @@ def upsert_entity(
 ) -> Tuple[int, bool]:
     """Upsert an entity and return (entity_id, is_new)."""
     import json as _json
+    from datetime import datetime, timezone
     now = int(time.time())
+    now_iso = datetime.now(timezone.utc).isoformat()
     name_lower = name.lower().strip()
 
     row = conn.execute(
@@ -1897,20 +1899,21 @@ def upsert_entity(
             UPDATE entities
             SET occurrence_count = occurrence_count + 1,
                 last_seen = ?,
-                attributes = COALESCE(?, attributes)
+                attributes = COALESCE(?, attributes),
+                updated_at = ?
             WHERE id = ?
             """,
-            (now, _json.dumps(attributes) if attributes else None, entity_id),
+            (now, _json.dumps(attributes) if attributes else None, now_iso, entity_id),
         )
         return entity_id, False
 
     cursor = conn.execute(
         """
         INSERT INTO entities
-        (name, type, attributes, first_seen, last_seen, occurrence_count)
-        VALUES (?, ?, ?, ?, ?, 1)
+        (name, type, attributes, first_seen, last_seen, occurrence_count, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
         """,
-        (name_lower, entity_type, _json.dumps(attributes) if attributes else None, now, now),
+        (name_lower, entity_type, _json.dumps(attributes) if attributes else None, now, now, now_iso, now_iso),
     )
     return int(cursor.lastrowid), True
 
