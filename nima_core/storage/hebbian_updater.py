@@ -35,6 +35,7 @@ from typing import Dict, List, Set, Tuple
 
 # Import connection pool components
 from nima_core.connection_pool import get_pool
+from nima_core.storage.db_health import with_writer_lock
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +191,11 @@ class HebbianGraphUpdater:
             return 0
 
         t0 = time.time()
-        with get_pool(self.db_path).get_connection() as conn:
+        # Serialize through the process-wide writer lock — hebbian updates
+        # fire on every retrieve() call, so contention with /memorize is a
+        # real risk without the wrap.
+        with with_writer_lock(db_path=self.db_path), \
+             get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             ts = self._now_ms()
 
@@ -307,7 +312,8 @@ class HebbianGraphUpdater:
         pairs = self._gen_pairs(node_ids)
         ts = self._now_ms()
 
-        with get_pool(self.db_path).get_connection() as conn:
+        with with_writer_lock(db_path=self.db_path), \
+             get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executemany(
                 "INSERT OR IGNORE INTO hebbian_edges"
@@ -334,7 +340,8 @@ class HebbianGraphUpdater:
         if not activated_node_ids:
             return 0
 
-        with get_pool(self.db_path).get_connection() as conn:
+        with with_writer_lock(db_path=self.db_path), \
+             get_pool(self.db_path).get_connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
 
             # Identify active pairs (either endpoint in activated set).

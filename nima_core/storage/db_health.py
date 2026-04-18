@@ -202,7 +202,13 @@ def guard_db_errors(*, path: str, default: Any) -> Callable[[F], F]:
 # the lock for a suspiciously long time (the telltale of a stuck
 # transaction).
 
-_WRITER_LOCK = threading.Lock()
+# Reentrant: helpers wrap their SQL in with_writer_lock(), and callers may
+# wrap whole transactions around several helper calls. An RLock lets both
+# layers acquire the lock without deadlocking the outer holder. The
+# advisory fcntl.flock below is also naturally reentrant on the same fd
+# (per-open-file-description lock, re-acquire is a no-op), so the two
+# layers are both safe under nested entry.
+_WRITER_LOCK = threading.RLock()
 _WRITER_HOLD_COUNT = 0
 _WRITER_HOLD_LOCK = threading.Lock()
 _LONG_HOLD_WARN_SECONDS = 1.0
@@ -253,14 +259,98 @@ def _get_or_open_flock_fd(db_path: "Path | str") -> Optional[int]:
 
 
 def writer_lock_held_count() -> int:
-    """Return the number of threads currently inside ``with_writer_lock``.
+    """Return the number of ``with_writer_lock`` frames currently active.
 
-    The writer lock is strictly non-reentrant (a plain ``threading.Lock``),
-    so this value is always 0 or 1 under normal use. Exposed for
-    observability / tests.
+    With the RLock migration this can be >1 when helpers that acquire
+    the lock internally are called from a caller that also holds it.
+    Still exposed for observability and for the drift detector
+    (``helpers should run inside a writer lock; zero means someone is
+    writing without wrapping``).
     """
     with _WRITER_HOLD_LOCK:
         return _WRITER_HOLD_COUNT
+
+
+def db_path_of(conn: Any) -> Optional[str]:
+    """Extract the db_path associated with a connection (or return a path as-is).
+
+    Resolution order:
+      1. If ``conn`` is already a ``str`` or ``Path``, return its string form
+         — supports decorators on functions that take a path directly.
+      2. Connection wrappers (``_CheckpointOnCloseConn``, ``_StdlibConnWrapper``)
+         store ``_nima_db_path`` in their own slot.
+      3. Otherwise return ``None`` — caller's ``with_writer_lock`` engages
+         the in-process threading layer only.
+
+    The stdlib ``sqlite3.Connection`` type rejects both attribute
+    assignment AND weak references, so we can't stamp directly or use a
+    ``WeakKeyDictionary``. Wrapping is the only reliable way to thread
+    db_path through; ``get_unified_conn`` already does that.
+    """
+    from pathlib import Path as _Path
+
+    if isinstance(conn, (str, _Path)):
+        return str(conn)
+
+    return getattr(conn, "_nima_db_path", None)
+
+
+# ---------------------------------------------------------------------------
+# Drift detector — flags writers that bypass ``with_writer_lock``.
+# ---------------------------------------------------------------------------
+#
+# Enabled when NIMA_WRITE_LOCK_STRICT=1. When enabled, install_drift_detector
+# hooks sqlite3's per-statement trace callback on a connection; any
+# INSERT/UPDATE/DELETE/REPLACE executed while writer_lock_held_count() == 0
+# triggers a WARNING. Zero overhead when the env var is unset.
+#
+# This is the production safety net for "some new writer forgot to wrap".
+# Cold-path writers that ship without the wrap will log a warning the
+# first time they fire — operators can then add the wrap or suppress if
+# deliberate.
+
+_WRITE_VERBS = ("INSERT", "UPDATE", "DELETE", "REPLACE")
+
+
+def _drift_detector_enabled() -> bool:
+    return os.environ.get("NIMA_WRITE_LOCK_STRICT", "").strip() in ("1", "true", "yes")
+
+
+def install_drift_detector(conn: Any) -> None:
+    """Install a tracer that warns if a write SQL runs without the writer lock.
+
+    Opt-in via ``NIMA_WRITE_LOCK_STRICT=1``. Zero overhead when disabled.
+    Call this once per connection; get_unified_conn does it automatically.
+    """
+    if not _drift_detector_enabled():
+        return
+    try:
+        set_trace = getattr(conn, "set_trace_callback", None)
+        if set_trace is None:
+            return
+
+        def _trace(statement: str) -> None:
+            normalized = statement.lstrip()
+            verb = normalized[:7].upper()
+            if not any(verb.startswith(v) for v in _WRITE_VERBS):
+                return
+            if writer_lock_held_count() == 0:
+                # Log only the first two tokens (verb + table name).
+                # SQL parameters bind separately from the statement text,
+                # but the statement body itself can still contain user-
+                # derived literals (comments, inlined text) — logging
+                # even the tail risks exposing memory content. Two
+                # tokens is enough to identify the site; full SQL text
+                # is available in source.
+                summary = " ".join(normalized.split(None, 2)[:2])
+                logger.warning(
+                    "writer_lock_drift: write executed outside with_writer_lock: %s",
+                    summary,
+                )
+
+        set_trace(_trace)
+    except Exception as exc:  # pragma: no cover - tracer is best-effort
+        logger.debug("install_drift_detector: failed to attach tracer: %s", exc)
 
 
 @contextmanager

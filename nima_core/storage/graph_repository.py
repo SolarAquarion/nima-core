@@ -21,11 +21,27 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from nima_core.config import NIMA_DB_PATH as _NIMA_DB_PATH
+from nima_core.storage.db_health import with_writer_lock
 from nima_core.storage.unified_db import get_unified_conn
 
 logger = logging.getLogger("nima.graph_repository")
 
 DB_PATH = str(_NIMA_DB_PATH)
+
+
+def _locked_write(fn):
+    """Wrap an instance method so it runs inside the process-wide writer
+    lock (reentrant; callers holding the lock for a multi-write cycle
+    re-enter cheaply). db_path is read from ``self.db_path`` — every
+    GraphRepository instance carries it.
+    """
+    import functools as _ft
+
+    @_ft.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with with_writer_lock(db_path=self.db_path):
+            return fn(self, *args, **kwargs)
+    return wrapper
 
 
 class GraphRepository:
@@ -54,6 +70,7 @@ class GraphRepository:
             name = _re.sub(r"\s+", " ", name).strip()
         return name
 
+    @_locked_write
     def upsert_entity(
         self,
         name: str,
@@ -228,6 +245,7 @@ class GraphRepository:
     # Edge operations
     # ------------------------------------------------------------------
 
+    @_locked_write
     def upsert_edge(
         self,
         source_id: int,
@@ -264,6 +282,7 @@ class GraphRepository:
     # Memory–entity link operations
     # ------------------------------------------------------------------
 
+    @_locked_write
     def link_memory_to_entity(
         self,
         memory_id: int,
@@ -288,6 +307,7 @@ class GraphRepository:
             if own_conn:
                 conn.close()
 
+    @_locked_write
     def mark_enriched(
         self, memory_id: int, entity_id: int, conn: Any | None = None
     ) -> bool:
@@ -308,6 +328,7 @@ class GraphRepository:
             if own_conn:
                 conn.close()
 
+    @_locked_write
     def mark_ner_status(self, memory_id: int, status: str) -> None:
         """Set ner_status on a memory_nodes row. status ∈ {'pending', 'enriched', 'error'}."""
         conn = get_unified_conn(self.db_path)
@@ -324,6 +345,7 @@ class GraphRepository:
     # Extraction logging
     # ------------------------------------------------------------------
 
+    @_locked_write
     def log_extraction(
         self,
         memory_id: int,
@@ -367,6 +389,7 @@ class GraphRepository:
     # Graph maintenance
     # ------------------------------------------------------------------
 
+    @_locked_write
     def clear_graph(self, conn: Any | None = None) -> None:
         own_conn = conn is None
         if own_conn:

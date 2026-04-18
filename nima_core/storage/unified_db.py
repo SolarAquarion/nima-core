@@ -76,11 +76,34 @@ except ImportError:
 from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH  # noqa: E402
 from nima_core.storage.db_health import (  # noqa: E402
     apply_safety_pragmas,
+    db_path_of,
+    install_drift_detector,
     run_integrity_check,
     set_db_health,
     mark_db_corrupt,
+    with_writer_lock,
     DBHealthStatus,
 )
+
+
+def _writer(fn):
+    """Wrap a module-level write helper so it holds the process-wide
+    ``with_writer_lock`` for the duration of its SQL. Reads db_path off
+    ``conn`` (stamped by ``get_unified_conn``) for cross-process safety;
+    a connection without the attribute still serializes via the
+    in-process RLock layer. Reentrant: callers may wrap a multi-helper
+    transaction in their own ``with_writer_lock`` block — the decorator
+    re-enters cheaply.
+
+    First positional arg must be ``conn``.
+    """
+    import functools as _ft
+
+    @_ft.wraps(fn)
+    def wrapper(conn, *args, **kwargs):
+        with with_writer_lock(db_path=db_path_of(conn)):
+            return fn(conn, *args, **kwargs)
+    return wrapper
 
 _log = logging.getLogger(__name__)
 
@@ -184,6 +207,48 @@ def _migrate_federation_unique_index(conn: Any) -> None:
         _log.warning("federation unique index migration failed: %s", exc)
 
 
+class _StdlibConnWrapper:
+    """Forwarding wrapper around a stdlib ``sqlite3.Connection``.
+
+    Stdlib ``sqlite3.Connection`` rejects arbitrary attribute assignment
+    (no ``__dict__``) and weak references (not weak-ref-able), so we
+    can't stamp ``_nima_db_path`` directly and can't use a
+    ``WeakKeyDictionary`` either. Wrapping is the only reliable way to
+    thread the path through to ``with_writer_lock`` via ``db_path_of``.
+
+    Forwards every attribute, context manager, and ``close`` semantics
+    to the wrapped connection. All SQL methods (``execute``,
+    ``executemany``, ``commit``, ``rollback``, ``cursor``, iteration,
+    etc.) go through ``__getattr__`` so callers see the same API surface
+    as the raw connection.
+    """
+
+    __slots__ = ("_conn", "_nima_db_path")
+
+    def __init__(self, conn: Any) -> None:
+        object.__setattr__(self, "_conn", conn)
+        object.__setattr__(self, "_nima_db_path", None)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_conn"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_conn", "_nima_db_path"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_conn"), name, value)
+
+    def __enter__(self) -> "_StdlibConnWrapper":
+        object.__getattribute__(self, "_conn").__enter__()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+        return object.__getattribute__(self, "_conn").__exit__(exc_type, exc_val, exc_tb)
+
+    def close(self) -> None:
+        object.__getattribute__(self, "_conn").close()
+
+
 class _CheckpointOnCloseConn:
     """Thin wrapper around a sqlean connection that runs
     ``PRAGMA wal_checkpoint(PASSIVE)`` before ``close()``.
@@ -200,16 +265,22 @@ class _CheckpointOnCloseConn:
     is handed back to the OS, keeping the file readable by stdlib.
     """
 
-    __slots__ = ("_conn",)
+    # _nima_db_path is stored on the wrapper itself (not forwarded to the
+    # sqlean connection, which is a C-extension object that rejects
+    # arbitrary attributes). Keeping it wrapper-local also means a conn
+    # that's been unwrapped via ``._conn`` won't see it — but the codebase
+    # always deals with the wrapper so that's fine.
+    __slots__ = ("_conn", "_nima_db_path")
 
     def __init__(self, conn: Any) -> None:
         object.__setattr__(self, "_conn", conn)
+        object.__setattr__(self, "_nima_db_path", None)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(object.__getattribute__(self, "_conn"), name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name == "_conn":
+        if name in ("_conn", "_nima_db_path"):
             object.__setattr__(self, name, value)
         else:
             setattr(object.__getattribute__(self, "_conn"), name, value)
@@ -287,12 +358,25 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
             "sqlean not available — falling back to stdlib sqlite3 "
             "(FTS tokenizers and other extensions will be limited)"
         )
-        conn = _stdlib_sqlite3.connect(str(path))
+        # Wrap in _StdlibConnWrapper so _nima_db_path can be stamped —
+        # stdlib Connection rejects attribute assignment AND weak
+        # references, so a wrapper is the only reliable path.
+        conn = _StdlibConnWrapper(_stdlib_sqlite3.connect(str(path)))
+
+    # Stamp the db_path so write helpers can pass it to
+    # with_writer_lock(db_path=...) via db_health.db_path_of(conn). Both
+    # wrapper types accept the assignment via their __slots__.
+    conn._nima_db_path = str(path)
 
     # Safety pragmas MUST run before any query — they affect durability,
     # locking, and mmap behavior that later queries depend on. See
     # nima_core.storage.db_health.SAFETY_PRAGMAS for the policy.
     apply_safety_pragmas(conn)
+
+    # Drift detector: when NIMA_WRITE_LOCK_STRICT=1, logs a WARNING the
+    # first time a write runs outside with_writer_lock. Zero overhead
+    # when the env var is unset.
+    install_drift_detector(conn)
 
     if _HAS_SQLITE_VEC:
         with _EXTENSION_LOAD_LOCK:
@@ -1000,6 +1084,7 @@ def _create_schema(conn: Any) -> None:
     conn.commit()
 
 
+@_writer
 def store_episodic_memory(
     db_path: str,
     text: str,
@@ -1053,6 +1138,7 @@ def store_episodic_memory(
         conn.close()
 
 
+@_writer
 def insert_memory_vec(conn: Any, memory_id: int, embedding_blob: bytes) -> None:
     """Insert or update the vector index entry for a memory node.
 
@@ -1223,6 +1309,7 @@ def get_memories_by_entity(
     ]
 
 
+@_writer
 def store_memory_affective_tag(
     conn: Any,
     memory_id: int,
@@ -1310,6 +1397,7 @@ def get_entity_affective_profile(conn: Any, entity_id: int) -> Optional[Dict[str
     }
 
 
+@_writer
 def update_entity_affective_profile(
     conn: Any,
     entity_id: int,
@@ -1437,6 +1525,7 @@ def retrieve_affectively_resonant_memories(
     return scored[:top_k]
 
 
+@_writer
 def record_response_pattern(
     conn: Any,
     user_affect_sig: str,
@@ -1712,6 +1801,7 @@ def fetch_candidate_memories(
     ]
 
 
+@_writer
 def ghost_memories(
     conn: Any,
     loser_ids: List[int],
@@ -1739,6 +1829,7 @@ def ghost_memories(
     )
 
 
+@_writer
 def boost_survivor(
     conn: Any,
     memory_id: int,
@@ -1761,6 +1852,7 @@ def boost_survivor(
 # ---------------------------------------------------------------------------
 
 
+@_writer
 def clear_graph(conn: Any) -> None:
     """Clear all graph data (entities, edges, memory_entities)."""
     conn.execute("DELETE FROM memory_entities")
@@ -1818,6 +1910,7 @@ def get_unenriched_memory_entities(conn: Any, limit: int = 50) -> List[int]:
     return [int(row[0]) for row in rows]
 
 
+@_writer
 def link_memory_to_entity(
     conn: Any,
     memory_id: int,
@@ -1838,6 +1931,7 @@ def link_memory_to_entity(
         return False
 
 
+@_writer
 def log_extraction(
     conn: Any,
     memory_id: int,
@@ -1893,6 +1987,7 @@ def log_extraction(
             logger.warning("log_extraction minimal fallback also failed: %s", _min_err)
 
 
+@_writer
 def mark_enriched(conn: Any, memory_id: int) -> None:
     """Mark a memory as enriched."""
     now = datetime.now().isoformat()
@@ -1906,6 +2001,7 @@ def mark_enriched(conn: Any, memory_id: int) -> None:
     )
 
 
+@_writer
 def upsert_entity(
     conn: Any,
     name: str,
@@ -1951,6 +2047,7 @@ def upsert_entity(
     return int(cursor.lastrowid), True
 
 
+@_writer
 def upsert_edge(
     conn: Any,
     source_id: int,

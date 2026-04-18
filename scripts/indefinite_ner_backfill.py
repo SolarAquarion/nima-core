@@ -123,7 +123,14 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
             entity_id_map: dict = {}
             entities_added = 0
             relations_added = 0
+            # Wrap the whole per-memory persist bundle in a single writer
+            # lock — entity upserts + link + edge + log_extraction +
+            # ner_status update + mark_enriched + commit are all one
+            # logical unit. RLock means the helpers' own `_writer` wraps
+            # re-enter cheaply.
+            from nima_core.storage.db_health import with_writer_lock, db_path_of
             try:
+              with with_writer_lock(db_path=db_path_of(conn)):
                 for ent in entities:
                     ename = ent.get("name", "")
                     etype = ent.get("type", "Entity")
