@@ -214,6 +214,13 @@ class _CheckpointOnCloseConn:
         else:
             setattr(object.__getattribute__(self, "_conn"), name, value)
 
+    def __enter__(self) -> "_CheckpointOnCloseConn":
+        object.__getattribute__(self, "_conn").__enter__()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+        return object.__getattribute__(self, "_conn").__exit__(exc_type, exc_val, exc_tb)
+
     def close(self) -> None:
         conn = object.__getattribute__(self, "_conn")
         # Disable mmap before checkpointing. sqlean connections set

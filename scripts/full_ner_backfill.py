@@ -116,7 +116,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
             # Persist extracted graph data
             text_hash = hashlib.md5(text.encode()).hexdigest()
             entity_id_map: dict = {}
-            with conn:
+            try:
                 for ent in entities:
                     ename = ent.get("name", "")
                     etype = ent.get("type", "Entity")
@@ -148,6 +148,10 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
                     (memory_id,),
                 )
                 mark_enriched(conn, memory_id)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
             stats["processed"] += 1
             stats["entities_found"] += len(entities)
