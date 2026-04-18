@@ -31,7 +31,6 @@ logger = logging.getLogger("nima.simple_ner_backfill")
 
 def run_backfill(limit: int = 10, offset: int = 0) -> dict:
     """Run NER backfill on memories."""
-    import sqlite3
     import os
     from nima_core.cognition.ner_extractor import NERExtractor
     from nima_core.cognition.ontology import NIMA_ONTOLOGY
@@ -51,7 +50,9 @@ def run_backfill(limit: int = 10, offset: int = 0) -> dict:
     # Hardened entry point — applies SAFETY_PRAGMAS (WAL, busy_timeout=5s,
     # foreign_keys=ON, mmap cleanup-on-close).
     conn = open_nima_db(NIMA_DB_PATH)
-    conn.row_factory = sqlite3.Row
+    # sqlite3.Row is bound to stdlib's C connection type and breaks on sqlean
+    # connections. Use a dict factory that works with both backends.
+    conn.row_factory = lambda cur, row: {col[0]: row[i] for i, col in enumerate(cur.description)}
     
     # Get memories that haven't been successfully processed yet
     rows = conn.execute(

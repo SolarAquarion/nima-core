@@ -61,7 +61,6 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
     next call. Returns last_id unchanged when no eligible rows remain.
     """
     import hashlib
-    import sqlite3
     from nima_core.cognition.ner_extractor import NERExtractor
     from nima_core.cognition.ontology import NIMA_ONTOLOGY
     from nima_core.storage import open_nima_db
@@ -79,7 +78,9 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
 
     extractor = NERExtractor()
     conn = open_nima_db(NIMA_DB_PATH)
-    conn.row_factory = sqlite3.Row
+    # sqlite3.Row is bound to stdlib's C connection type and breaks on sqlean
+    # connections. Use a dict factory that works with both backends.
+    conn.row_factory = lambda cur, row: {col[0]: row[i] for i, col in enumerate(cur.description)}
 
     rows = conn.execute(
         """
