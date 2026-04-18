@@ -281,4 +281,28 @@ def writer_lock(
             pass
 
 
-__all__ = ["open_nima_db", "writer_lock"]
+def fetch_as_dicts(
+    conn: Any,
+    query: str,
+    params: tuple = (),
+) -> list:
+    """Execute *query* and return rows as plain dicts keyed by column name.
+
+    Works with both stdlib sqlite3 and sqlean connections — avoids setting
+    ``conn.row_factory`` globally, which would break positional row access
+    in unified_db helpers called on the same connection.
+    """
+    cur = conn.execute(query, params)
+    col_names = [d[0] for d in cur.description]
+    rows = cur.fetchall()
+    if len(rows) == 0:
+        return []
+    if len(col_names) != len(rows[0]):
+        raise ValueError(
+            f"fetch_as_dicts: column count mismatch "
+            f"({len(col_names)} names vs {len(rows[0])} values)"
+        )
+    return [dict(zip(col_names, r)) for r in rows]
+
+
+__all__ = ["open_nima_db", "writer_lock", "fetch_as_dicts"]

@@ -63,7 +63,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
     import hashlib
     from nima_core.cognition.ner_extractor import NERExtractor
     from nima_core.cognition.ontology import NIMA_ONTOLOGY
-    from nima_core.storage import open_nima_db
+    from nima_core.storage import open_nima_db, fetch_as_dicts
     from nima_core.storage.unified_db import (
         upsert_entity, upsert_edge, link_memory_to_entity,
         log_extraction, mark_enriched,
@@ -78,11 +78,9 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
 
     extractor = NERExtractor()
     conn = open_nima_db(NIMA_DB_PATH)
-    # sqlite3.Row is bound to stdlib's C connection type and breaks on sqlean
-    # connections. Use a dict factory that works with both backends.
-    conn.row_factory = lambda cur, row: {col[0]: row[i] for i, col in enumerate(cur.description)}
 
-    rows = conn.execute(
+    rows = fetch_as_dicts(
+        conn,
         """
         SELECT id, text, who, timestamp
         FROM memory_nodes
@@ -93,7 +91,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
         LIMIT ?
         """,
         (last_id, batch_size),
-    ).fetchall()
+    )
 
     if not rows:
         conn.close()

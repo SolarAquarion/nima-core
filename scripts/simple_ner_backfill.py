@@ -34,7 +34,7 @@ def run_backfill(limit: int = 10, offset: int = 0) -> dict:
     import os
     from nima_core.cognition.ner_extractor import NERExtractor
     from nima_core.cognition.ontology import NIMA_ONTOLOGY
-    from nima_core.storage import open_nima_db
+    from nima_core.storage import open_nima_db, fetch_as_dicts
 
     stats = {
         "processed": 0,
@@ -43,19 +43,12 @@ def run_backfill(limit: int = 10, offset: int = 0) -> dict:
         "failed": 0,
     }
 
-    # Initialize NER extractor with longer timeout via monkey patch
     logger.info(f"Initializing NER extractor with model: {NIMA_LLM_MODEL}")
     extractor = NERExtractor()
 
-    # Hardened entry point — applies SAFETY_PRAGMAS (WAL, busy_timeout=5s,
-    # foreign_keys=ON, mmap cleanup-on-close).
     conn = open_nima_db(NIMA_DB_PATH)
-    # sqlite3.Row is bound to stdlib's C connection type and breaks on sqlean
-    # connections. Use a dict factory that works with both backends.
-    conn.row_factory = lambda cur, row: {col[0]: row[i] for i, col in enumerate(cur.description)}
-    
-    # Get memories that haven't been successfully processed yet
-    rows = conn.execute(
+    rows = fetch_as_dicts(
+        conn,
         """
         SELECT id, text, who, timestamp
         FROM memory_nodes
@@ -65,7 +58,7 @@ def run_backfill(limit: int = 10, offset: int = 0) -> dict:
         LIMIT ? OFFSET ?
         """,
         (limit, offset),
-    ).fetchall()
+    )
     
     logger.info(f"Processing {len(rows)} memories...")
     

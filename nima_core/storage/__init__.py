@@ -55,7 +55,7 @@ Typical import::
 """
 
 from .hebbian_updater import HebbianGraphUpdater
-from .open           import open_nima_db, writer_lock
+from .open           import open_nima_db, writer_lock, fetch_as_dicts
 from .protocol_store  import ProtocolStore, seed_protocols
 try:
     from .memory_graph import MemoryGraph
@@ -85,6 +85,7 @@ __all__ = [
     # Hardened DB entry point — every nima.db writer must use these.
     "open_nima_db",
     "writer_lock",
+    "fetch_as_dicts",
     # Core scoring primitives
     "ACTRDecayScorer",
     "HebbianGraphUpdater",
