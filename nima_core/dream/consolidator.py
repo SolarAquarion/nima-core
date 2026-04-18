@@ -426,16 +426,21 @@ class DreamConsolidator:
                     stats["skipped"] += 1
                     continue
 
+                # Compute text_hash up-front so the failure-path log_extraction
+                # below always has it, even if extract() itself raises before
+                # the old post-extract hash assignment ran.
+                text_hash = _hl.sha256(text.encode()).hexdigest()[:16]
                 started = time.perf_counter()
                 try:
                     result = self._knowledge_miner.extract(text, NIMA_ONTOLOGY)
                     latency_ms = int((time.perf_counter() - started) * 1000)
-                    text_hash = _hl.sha256(text.encode()).hexdigest()[:16]
                     entities = result.get("entities", [])
                     relations = result.get("relations", [])
 
                     _wconn = get_unified_conn(str(self.db_path))
                     _entity_id_map: dict = {}
+                    _entities_added = 0
+                    _relations_added = 0
                     for ent in entities:
                         _name = str(ent.get("name", "")).strip()
                         _etype = str(ent.get("type", "Entity")).strip() or "Entity"
@@ -443,13 +448,19 @@ class DreamConsolidator:
                             continue
                         _eid, _ = upsert_entity(_wconn, _name, _etype, extraction_method="ner")
                         _entity_id_map[_name.lower()] = _eid
-                        link_memory_to_entity(_wconn, memory_id, _eid)
+                        # Only count entity adds that actually produced a new
+                        # memory_entities row — link_memory_to_entity reports
+                        # failure via False rather than raising, so an
+                        # unconditional ++ would over-report success counts.
+                        if link_memory_to_entity(_wconn, memory_id, _eid, role=_etype.lower()):
+                            _entities_added += 1
                     for rel in relations:
                         _src = _entity_id_map.get(str(rel.get("source", "")).lower())
                         _tgt = _entity_id_map.get(str(rel.get("target", "")).lower())
                         _rtype = str(rel.get("type", "RELATED_TO"))
                         if _src and _tgt:
                             upsert_edge(_wconn, _src, _tgt, _rtype)
+                            _relations_added += 1
                     log_extraction(
                         _wconn, memory_id, text_hash,
                         entities_found=len(entities),
@@ -457,10 +468,15 @@ class DreamConsolidator:
                         model_used="nima-ner",
                         latency_ms=latency_ms,
                         status="success",
+                        entities_added=_entities_added,
+                        relations_added=_relations_added,
                     )
                     mark_enriched(_wconn, memory_id)
+                    # ner_status='enriched' so the server-side enrichment
+                    # worker (which scans ner_status != 'enriched') doesn't
+                    # re-fire NER on a row we just processed.
                     _wconn.execute(
-                        "UPDATE memory_nodes SET ner_status = 'success' WHERE id = ?",
+                        "UPDATE memory_nodes SET ner_status = 'enriched' WHERE id = ?",
                         (memory_id,),
                     )
                     _wconn.commit()
@@ -478,6 +494,22 @@ class DreamConsolidator:
                     )
                     try:
                         _econn = get_unified_conn(str(self.db_path))
+                        # Mirror the success-path audit so failed memories
+                        # also appear in ner_extraction_log. Without this,
+                        # overnight failures are invisible to diagnostics.
+                        log_extraction(
+                            _econn,
+                            memory_id,
+                            text_hash,
+                            entities_found=0,
+                            relations_found=0,
+                            model_used="nima-ner",
+                            latency_ms=0,
+                            status="error",
+                            error=str(exc)[:500],
+                            entities_added=0,
+                            relations_added=0,
+                        )
                         _econn.execute(
                             "UPDATE memory_nodes SET ner_status = 'error' WHERE id = ?",
                             (memory_id,),

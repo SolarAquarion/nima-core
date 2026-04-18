@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -69,12 +70,14 @@ class GraphRepository:
             conn = get_unified_conn(self.db_path)
         try:
             now_ts = int(time.time())
+            now_iso = datetime.now(timezone.utc).isoformat()
             attrs_json = json.dumps(attributes) if attributes else None
             cur = conn.execute(
                 "INSERT OR IGNORE INTO entities "
-                "(name, type, attributes, first_seen, last_seen, occurrence_count) "
-                "VALUES (?, ?, ?, ?, ?, 1)",
-                (name, entity_type, attrs_json, now_ts, now_ts),
+                "(name, type, attributes, first_seen, last_seen, occurrence_count, "
+                " created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+                (name, entity_type, attrs_json, now_ts, now_ts, now_iso, now_iso),
             )
             if cur.lastrowid and cur.rowcount > 0:
                 if own_conn:
@@ -85,9 +88,19 @@ class GraphRepository:
                 "SELECT id FROM entities WHERE name=? AND type=?", (name, entity_type)
             ).fetchone()
             if row:
+                # COALESCE(?, attributes) preserves whatever the row already
+                # has when the caller passes no attributes, and replaces
+                # when it does — matches unified_db.upsert_entity's contract
+                # so callers like upsert_entity_with_confidence continue to
+                # write their attributes on subsequent touches.
                 conn.execute(
-                    "UPDATE entities SET occurrence_count=occurrence_count+1, last_seen=? WHERE id=?",
-                    (now_ts, row[0]),
+                    "UPDATE entities "
+                    "SET occurrence_count=occurrence_count+1, "
+                    "    last_seen=?, "
+                    "    attributes=COALESCE(?, attributes), "
+                    "    updated_at=? "
+                    "WHERE id=?",
+                    (now_ts, attrs_json, now_iso, row[0]),
                 )
                 if own_conn:
                     conn.commit()

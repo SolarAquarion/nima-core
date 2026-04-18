@@ -321,6 +321,7 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
                     _migrate_edges_columns(conn)
                     _create_schema(conn)
                     _migrate_federation_unique_index(conn)
+                    _warn_if_nima_migrations_pending(path_key)
                 else:
                     mark_db_corrupt(
                         path_key,
@@ -339,6 +340,33 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
                 # reset_schema_init_cache().
                 _SCHEMA_INITIALIZED_PATHS.add(path_key)
     return conn
+
+
+def _warn_if_nima_migrations_pending(db_path: str) -> None:
+    """Emit a stderr warning when the standalone nima.db migration runner
+    has pending migrations. Never raises — a failing check never blocks
+    a connection, it just goes unreported. Call ``scripts/ops/run_nima_migrations.py``
+    to apply."""
+    try:
+        # Lazy import to avoid circular dep at module load.
+        from nima_core.storage.migrations.nima_runner import get_pending
+
+        pending = get_pending(db_path)
+        if pending:
+            versions = ", ".join(f"{m.version:03d}" for m in pending)
+            _log.warning(
+                "nima.db at %s has %d pending migration(s): %s. "
+                "Run `python scripts/ops/run_nima_migrations.py` to apply.",
+                db_path, len(pending), versions,
+            )
+    except Exception as exc:
+        # Never block a connection on a failed pending-check, but don't
+        # silence the failure either — if get_pending() starts breaking
+        # (e.g. runner import error, half-migrated schema), operators need
+        # to see it surface somewhere.
+        _log.debug(
+            "pending-migration check failed for %s: %s", db_path, exc,
+        )
 
 
 _EDGES_COLUMN_MIGRATIONS = (
@@ -723,6 +751,9 @@ def _create_schema(conn: Any) -> None:
         );
 
         -- NIMA 2.0: Knowledge Graph Entities (from KnowledgeMiner)
+        -- created_at/updated_at are ISO-8601 TEXT; populated by upsert_entity.
+        -- Kept nullable so migration 003 can ALTER-ADD them onto existing DBs
+        -- without a mandatory backfill pass (upsert_entity writes on next touch).
         CREATE TABLE IF NOT EXISTS entities (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
@@ -731,7 +762,9 @@ def _create_schema(conn: Any) -> None:
             first_seen INTEGER,
             last_seen INTEGER,
             occurrence_count INTEGER DEFAULT 1,
-            workspace_path TEXT
+            workspace_path TEXT,
+            created_at TEXT,
+            updated_at TEXT
         );
 
         CREATE TABLE IF NOT EXISTS edges (

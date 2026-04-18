@@ -57,7 +57,10 @@ def _json_changed_fields(old_attrs: Optional[str], new_attrs: Optional[str]) -> 
     try:
         old = _json.loads(old_attrs) if old_attrs else {}
         new = _json.loads(new_attrs) if new_attrs else {}
-    except Exception:
+    except (TypeError, ValueError):
+        # json.loads raises JSONDecodeError (ValueError subclass) on invalid
+        # JSON and TypeError on non-str/bytes input. Narrower than blind
+        # Exception so genuine bugs still surface.
         return "[]"
     if not isinstance(old, dict):
         old = {}

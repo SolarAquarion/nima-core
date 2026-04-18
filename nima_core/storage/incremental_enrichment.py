@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.storage.graph_repository import GraphRepository
 
 logger = logging.getLogger("nima.incremental_enrichment")
@@ -80,7 +81,7 @@ class IncrementalEnricher:
                 logger.warning("No NER extractor configured")
                 return
 
-            result = self.ner_extractor.extract(text)
+            result = self.ner_extractor.extract(text, NIMA_ONTOLOGY)
             latency_ms = int((time.perf_counter() - started) * 1000)
 
             entities_added = self._apply_entities(memory_id, result)

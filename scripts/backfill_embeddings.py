@@ -12,7 +12,7 @@ Usage:
     python3 scripts/backfill_embeddings.py [--db PATH] [--batch-size N] [--dry-run]
 
 Options:
-    --db PATH         Path to SQLite DB (default: $NIMA_DB_PATH or ~/.nima/memory/nima.db)
+    --db PATH         Path to SQLite DB (default: NIMA_DB_PATH env var or ~/.nima/memory/nima.db)
     --batch-size N    Nodes per batch (default: 64)
     --dry-run         Show counts without modifying the DB
     --verbose         Print each batch

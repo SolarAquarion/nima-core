@@ -78,6 +78,8 @@ def _process_one(
             with db_lock:
                 conn = get_unified_conn()
                 entity_id_map: dict = {}
+                entities_added = 0
+                relations_added = 0
                 for ent in entities:
                     name = str(ent.get("name", "")).strip()
                     etype = str(ent.get("type", "Entity")).strip() or "Entity"
@@ -85,13 +87,17 @@ def _process_one(
                         continue
                     eid, _ = upsert_entity(conn, name, etype, extraction_method="ner")
                     entity_id_map[name.lower()] = eid
-                    link_memory_to_entity(conn, memory_id, eid)
+                    # role=etype.lower() matches consolidator/incremental;
+                    # only count links that actually produced a new row.
+                    if link_memory_to_entity(conn, memory_id, eid, role=etype.lower()):
+                        entities_added += 1
                 for rel in relations:
                     src_id = entity_id_map.get(str(rel.get("source", "")).lower())
                     tgt_id = entity_id_map.get(str(rel.get("target", "")).lower())
                     rtype = str(rel.get("type", "RELATED_TO"))
                     if src_id and tgt_id:
                         upsert_edge(conn, src_id, tgt_id, rtype)
+                        relations_added += 1
                 log_extraction(
                     conn, memory_id, text_hash,
                     entities_found=len(entities),
@@ -99,6 +105,8 @@ def _process_one(
                     model_used=model or "nima-ner",
                     latency_ms=latency_ms,
                     status="success",
+                    entities_added=entities_added,
+                    relations_added=relations_added,
                 )
                 mark_enriched(conn, memory_id)
                 conn.execute(
@@ -119,8 +127,24 @@ def _process_one(
         latency_ms = int((time.perf_counter() - t0) * 1000)
         logger.warning("Failed memory_id=%d (%dms): %s", memory_id, latency_ms, exc)
         if not dry_run:
+            import hashlib as _hl_err
+            from nima_core.storage.unified_db import log_extraction as _log_err
+            err_hash = _hl_err.sha256(text.encode()).hexdigest()[:16]
             with db_lock:
                 conn = get_unified_conn()
+                # Mirror the success-path audit — failed memories also belong
+                # in ner_extraction_log so diagnostics see them.
+                _log_err(
+                    conn, memory_id, err_hash,
+                    entities_found=0,
+                    relations_found=0,
+                    model_used=model or "nima-ner",
+                    latency_ms=latency_ms,
+                    status="error",
+                    error=str(exc)[:500],
+                    entities_added=0,
+                    relations_added=0,
+                )
                 conn.execute(
                     "UPDATE memory_nodes SET ner_status='error' WHERE id=?", (memory_id,)
                 )
