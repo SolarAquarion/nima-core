@@ -1,25 +1,8 @@
-"""NIMA Storage Migrations Package
+"""nima.db schema migrations.
 
-Database schema migration system with version tracking.
-
-Usage:
-    from nima_core.storage.migrations import MigrationManager
-
-    mm = MigrationManager(db_path)
-    mm.initialize()
-    mm.run_migrations()
+Standalone migration scripts live in this package as ``NNN_*.py`` modules,
+each exposing a ``migrate(nima_db_path, dry_run)`` function. Because the
+numeric-prefixed filenames are not valid Python identifiers, import them
+via ``importlib.import_module`` — a runner that does so is added in a
+follow-up change.
 """
-
-from .definitions import Migration, get_default_migrations
-from .executor import MigrationExecutor
-from .helpers import SchemaHelpers
-from .manager import MigrationManager, run_all_migrations
-
-__all__ = [
-    "Migration",
-    "MigrationManager",
-    "MigrationExecutor",
-    "SchemaHelpers",
-    "get_default_migrations",
-    "run_all_migrations",
-]

@@ -14,7 +14,7 @@ Does NOT touch memory_graph.db (legacy, left dormant).
 
 Idempotent: if ux_entities_name_type_ws already exists the migration
 returns {"skipped": True} without touching data. Safe to register in
-run_all_migrations() — no-op after first successful run.
+any runner — no-op after first successful run.
 
 Usage:
     python -m nima_core.storage.migrations.002_dedup_entities [--dry-run]

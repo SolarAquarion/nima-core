@@ -20,11 +20,6 @@ from typing import Any, Dict, List, Optional, Set
 
 from nima_core.config import NER_ENABLED, NIMA_MEMORY_GRAPH_PATH
 
-try:
-    from nima_core.storage.migration_manager import run_all_migrations
-except ImportError:  # pragma: no cover
-    from .migration_manager import run_all_migrations
-
 DB_PATH = str(NIMA_MEMORY_GRAPH_PATH)
 logger = logging.getLogger("nima.memory_graph")
 
@@ -153,7 +148,6 @@ class MemoryGraph:
         self.db_path = db_path
         self.ner_extractor = ner_extractor
         self._init_db()
-        self._run_migrations()
         self._ner_enrichment_worker: Optional[NEREnrichmentWorker] = None
         if NER_ENABLED:
             # Validate lazy imports eagerly so failures surface at construction
@@ -173,12 +167,6 @@ class MemoryGraph:
         conn = sqlite3.connect(self.db_path)
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
-
-    def _run_migrations(self) -> None:
-        try:
-            run_all_migrations(self.db_path)
-        except Exception as exc:
-            logger.warning("Migration warning for %s: %s", self.db_path, exc)
 
     def _ensure_column(
         self,

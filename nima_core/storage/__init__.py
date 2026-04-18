@@ -40,9 +40,9 @@ persistent_memory
     Binary format persistence with auto-save and date-based checkpoints
     for VSA memory systems.
 
-migration_manager
-    Database schema migration manager with version tracking and
-    transaction-safe migrations.
+migrations
+    nima.db schema migrations as standalone ``NNN_name.py`` modules, each
+    exposing a ``migrate(nima_db_path, dry_run)`` function.
 
 Typical import::
 

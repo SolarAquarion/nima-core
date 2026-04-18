@@ -507,88 +507,29 @@ def test_composite_score_weighted(tmp_path):
 
 
 # ===========================================================================
-# 11. Migration v9 adds correct columns
+# 11. SOMNI uncertainty columns are applied to fresh DBs
 # ===========================================================================
 
 
-def test_migration_v9_adds_uncertainty_columns(tmp_path):
-    """Migration v9 should add SOMNI columns to memory_nodes."""
-    db = tmp_path / "mig9.db"
-    conn = sqlite3.connect(str(db))
+def test_unified_db_adds_uncertainty_columns(tmp_path):
+    """A fresh nima.db opened via get_unified_conn must have SOMNI columns
+    on memory_nodes — _create_schema and _migrate_memory_node_columns are
+    where this responsibility now lives."""
+    from nima_core.storage.unified_db import get_unified_conn, reset_schema_init_cache
 
-    # Create a bare memory_nodes table WITHOUT uncertainty columns
-    conn.execute("""
-        CREATE TABLE memory_nodes (
-            id INTEGER PRIMARY KEY,
-            timestamp INTEGER,
-            layer TEXT,
-            text TEXT,
-            embedding BLOB,
-            strength REAL,
-            last_accessed INTEGER,
-            is_ghost INTEGER DEFAULT 0,
-            affect_json TEXT
-        )
-    """)
-    # Also need hebbian_edges for migration 8 (prerequisite)
-    conn.execute("""
-        CREATE TABLE hebbian_edges (
-            node_a         INTEGER NOT NULL,
-            node_b         INTEGER NOT NULL,
-            weight         REAL    NOT NULL DEFAULT 0.0,
-            co_activations INTEGER NOT NULL DEFAULT 0,
-            last_updated   TEXT,
-            PRIMARY KEY (node_a, node_b)
-        )
-    """)
-    conn.commit()
-    conn.close()
-
-    from nima_core.storage.migration_manager import MigrationManager, get_default_migrations
-
-    mm = MigrationManager(str(db))
-    mm.initialize()
-
-    # Register only the SOMNI uncertainty migration (v11)
-    migrations = get_default_migrations()
-    v11 = [m for m in migrations if m.version == 11][0]
-    mm.register_migration(
-        version=v11.version,
-        name=v11.name,
-        description=v11.description,
-        sql=v11.sql,
-    )
-    applied = mm.run_migrations()
-
-    assert len(applied) == 1, f"Expected 1 migration applied, got {len(applied)}"
-
-    # Verify columns exist
-    conn = sqlite3.connect(str(db))
-    cols = {
-        row[1]
-        for row in conn.execute("PRAGMA table_info(memory_nodes)").fetchall()
-    }
-    conn.close()
+    db = tmp_path / "fresh.db"
+    conn = get_unified_conn(str(db))
+    try:
+        cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(memory_nodes)").fetchall()
+        }
+    finally:
+        conn.close()
+        reset_schema_init_cache()
 
     for col in ("uncertainty", "consolidation_epoch", "last_consolidated", "neighbor_mean_sim"):
-        assert col in cols, f"Missing column after migration v9: {col}"
-
-
-def test_migration_v9_sql_structure():
-    """SOMNI uncertainty migration SQL should reference the expected columns and indexes."""
-    from nima_core.storage.migration_manager import get_default_migrations
-
-    migrations = get_default_migrations()
-    v11 = [m for m in migrations if m.version == 11]
-    assert len(v11) == 1, "Migration v11 (SOMNI uncertainty) not found"
-
-    sql = v11[0].sql
-    assert "uncertainty" in sql
-    assert "consolidation_epoch" in sql
-    assert "last_consolidated" in sql
-    assert "neighbor_mean_sim" in sql
-    assert "idx_memory_nodes_uncertainty" in sql
-    assert "idx_memory_nodes_consolidation_epoch" in sql
+        assert col in cols, f"Missing SOMNI column on memory_nodes: {col}"
 
 
 # ===========================================================================

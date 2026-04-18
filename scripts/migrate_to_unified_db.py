@@ -36,7 +36,6 @@ _REPO_ROOT = os.path.abspath(os.path.join(_SCRIPTS_DIR, ".."))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from nima_core.storage.migration_manager import run_all_migrations  # noqa: E402
 
 # Import init_database to bootstrap the base schema (memory_nodes etc.)
 # init_db lives in scripts/ — import via importlib (not a package)
@@ -289,20 +288,9 @@ def main() -> int:
         print(f"❌ init_database failed: {exc}")
         return 1
 
-    # Step 2: Apply add-column migrations (idempotent ALTER TABLE passes)
-    print("⚙️  Running add-column migrations...")
-    try:
-        applied = run_all_migrations(str(target_path))
-        if applied:
-            print(
-                f"   Applied {len(applied)} migration(s): {[m.name for m in applied]}"
-            )
-        else:
-            print("   Migrations already up-to-date.")
-    except Exception as exc:
-        # Migration failures on ALTER TABLE are often benign (column already exists)
-        # Log and continue — schema may still be usable
-        print(f"⚠️  Migration step error (non-fatal): {exc}")
+    # Step 2: init_database above already applied the canonical unified schema.
+    # The legacy add-column migration pass (previously run here) targeted
+    # graph.sqlite's schema and has been removed.
     print()
 
     # ── Open connections ──────────────────────────────────────────────────────
