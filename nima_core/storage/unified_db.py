@@ -1851,10 +1851,10 @@ def log_extraction(
         try:
             conn.execute(
                 """
-                INSERT INTO ner_extraction_log (memory_id, status, timestamp, attempted_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO ner_extraction_log (memory_id, text_hash, status, timestamp, attempted_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (memory_id, status, now, now),
+                (memory_id, text_hash or "", status, now, now),
             )
         except Exception as _min_err:
             logger.warning("log_extraction minimal fallback also failed: %s", _min_err)
