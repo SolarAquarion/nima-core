@@ -26,13 +26,15 @@ Usage:
 """
 from __future__ import annotations
 
+import argparse
+import functools
 import importlib
 import json
 import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from nima_core.config import NIMA_DB_PATH as _NIMA_DB_PATH
 
@@ -198,3 +200,121 @@ def has_pending(nima_db_path: str = DEFAULT_DB_PATH) -> bool:
         # If the DB is corrupt or locked, silently say no — the integrity
         # gate in get_unified_conn will surface the real problem.
         return False
+
+
+# ---------------------------------------------------------------------------
+# Decorator + CLI helper — scaffold factored out of NNN_*.py migration files.
+# ---------------------------------------------------------------------------
+
+IdempotencyGuard = Callable[[sqlite3.Connection], Optional[Dict[str, Any]]]
+MigrationBody = Callable[[sqlite3.Connection], Optional[Dict[str, Any]]]
+
+
+def nima_migration(
+    *,
+    version: int,
+    name: str,
+    idempotency_guard: Optional[IdempotencyGuard] = None,
+) -> Callable[[MigrationBody], Callable[..., Dict[str, Any]]]:
+    """Wrap a migration body with connection + transaction + dry-run scaffolding.
+
+    The wrapped body receives an open connection already inside
+    ``BEGIN IMMEDIATE`` with ``PRAGMA foreign_keys = ON``, and may return a
+    partial audit dict that's merged into the final result. The decorator
+    handles:
+
+      * opening and closing the connection (timeout=30s, manual isolation),
+      * the ``idempotency_guard`` — a function taking the connection and
+        returning either ``None`` (proceed) or an audit dict (skip). The
+        returned dict should include ``{"skipped": True, "reason": ...}``.
+      * ``BEGIN IMMEDIATE`` → ``COMMIT`` on success, ``ROLLBACK`` on exception,
+      * ``dry_run``: ``ROLLBACK`` instead of ``COMMIT``; sets ``committed=False``,
+      * envelope keys (``dry_run``, ``committed``) in the audit dict.
+
+    Usage::
+
+        def _already_applied(conn):
+            if _column_exists(conn, "entities", "created_at"):
+                return {"skipped": True, "reason": "column already present"}
+            return None
+
+        @nima_migration(
+            version=3,
+            name="reconcile_entities_schema",
+            idempotency_guard=_already_applied,
+        )
+        def migrate(conn):
+            conn.execute("ALTER TABLE entities ADD COLUMN created_at TEXT")
+            return {"columns_added": ["created_at"]}
+    """
+    def decorator(body: MigrationBody) -> Callable[..., Dict[str, Any]]:
+        @functools.wraps(body)
+        def migrate(
+            nima_db_path: str = DEFAULT_DB_PATH,
+            dry_run: bool = False,
+        ) -> Dict[str, Any]:
+            conn = sqlite3.connect(nima_db_path, timeout=30.0)
+            conn.isolation_level = None
+            try:
+                conn.execute("PRAGMA foreign_keys = ON")
+
+                if idempotency_guard is not None:
+                    guard_result = idempotency_guard(conn)
+                    if guard_result:
+                        return guard_result
+
+                conn.execute("BEGIN IMMEDIATE")
+                audit: Dict[str, Any] = {"dry_run": dry_run}
+                try:
+                    body_audit = body(conn) or {}
+                    audit.update(body_audit)
+
+                    if dry_run:
+                        conn.execute("ROLLBACK")
+                        audit["committed"] = False
+                    else:
+                        conn.execute("COMMIT")
+                        audit["committed"] = True
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+                return audit
+            finally:
+                conn.close()
+
+        # Expose metadata for the registry + tests.
+        migrate.nima_migration_version = version  # type: ignore[attr-defined]
+        migrate.nima_migration_name = name  # type: ignore[attr-defined]
+        return migrate
+
+    return decorator
+
+
+def run_migration_cli(
+    migrate_fn: Callable[..., Dict[str, Any]],
+    *,
+    description: str,
+) -> None:
+    """Small CLI wrapper for a single migration module's ``__main__`` block.
+
+    Replaces ~15 lines of argparse + print scaffolding per file with a
+    2-line invocation::
+
+        if __name__ == "__main__":
+            run_migration_cli(migrate, description="Reconcile entities schema")
+    """
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to nima.db")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Preview without committing"
+    )
+    args = parser.parse_args()
+
+    result = migrate_fn(nima_db_path=args.db, dry_run=args.dry_run)
+    if result.get("skipped"):
+        print(f"Skipped: {result.get('reason', 'already applied')}")
+    else:
+        prefix = "[DRY RUN] " if args.dry_run else ""
+        print(f"{prefix}{result}")
