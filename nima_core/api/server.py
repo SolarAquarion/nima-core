@@ -309,25 +309,8 @@ class RetrieveRequest(BaseModel):
     currentAffect: Optional[List[float]] = None  # 7D Panksepp vector from current session
     affectWeight: float = Field(default=0.3, ge=0.0, le=1.0)  # Blend weight for affect resonance boost
 
-import json as _json  # noqa: E402
-
-
-def _json_changed_fields(old_attrs, new_attrs):
-    """Return a JSON array of field names that changed between old and new row JSON."""
-    try:
-        old = _json.loads(old_attrs) if old_attrs else {}
-        new = _json.loads(new_attrs) if new_attrs else {}
-    except Exception:
-        return "[]"
-    changed = sorted(
-        key for key in set(old) | set(new)
-        if old.get(key) != new.get(key)
-    )
-    return _json.dumps(changed)
-
-
 def _create_nima_conn(timeout: float = 5.0) -> sqlite3.Connection:
-    """Create a NIMA-flavored SQLite connection with json_changed_fields registered.
+    """Create a NIMA-flavored SQLite connection.
 
     Routes through ``open_nima_db`` so every write path in the API uses
     the same sqlean+sqlite_vec+_CheckpointOnCloseConn stack as the
@@ -342,16 +325,12 @@ def _create_nima_conn(timeout: float = 5.0) -> sqlite3.Connection:
 
     Using ``open_nima_db`` here unifies the page-format interpretation
     across all conns in the process. SAFETY_PRAGMAS (including
-    foreign_keys=ON and journal_mode=WAL) are applied automatically;
-    we still register the custom ``json_changed_fields`` SQL function
-    since that's NIMA-specific and lives outside the safety-pragma
-    policy.
+    foreign_keys=ON and journal_mode=WAL) are applied automatically.
+    NIMA custom SQL functions (json_changed_fields, etc.) are registered
+    inside open_nima_db so all callers get them automatically.
     """
     from nima_core.storage import open_nima_db
-    conn = open_nima_db(NIMA_DB_PATH, timeout=timeout)
-    conn.create_function("json_changed_fields", 2, _json_changed_fields)
-    return conn
-
+    return open_nima_db(NIMA_DB_PATH, timeout=timeout)
 
 
 

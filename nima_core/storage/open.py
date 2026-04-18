@@ -41,6 +41,7 @@ Writing a backfill (exclusive writer lock)::
 
 from __future__ import annotations
 
+import json as _json
 import logging
 import os
 import sqlite3
@@ -49,6 +50,22 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Generator, Optional, Union
+
+
+def _json_changed_fields(old_attrs: Optional[str], new_attrs: Optional[str]) -> str:
+    """Return a JSON array of field names that changed between two JSON blobs."""
+    try:
+        old = _json.loads(old_attrs) if old_attrs else {}
+        new = _json.loads(new_attrs) if new_attrs else {}
+    except Exception:
+        return "[]"
+    if not isinstance(old, dict):
+        old = {}
+    if not isinstance(new, dict):
+        new = {}
+    changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+    return _json.dumps(changed)
+
 
 # Platform-conditional file-locking helpers.
 # On POSIX (macOS + Linux) we use fcntl.flock — the kernel releases it
@@ -175,6 +192,13 @@ def open_nima_db(
         # that rejects PRAGMA mid-connection would also have rejected
         # apply_safety_pragmas and we would never reach here anyway.
         pass
+    # Register NIMA custom SQL functions on every writable connection so
+    # backfill scripts and the API server both have them without each
+    # caller needing to call create_function() manually.
+    try:
+        conn.create_function("json_changed_fields", 2, _json_changed_fields)
+    except sqlite3.Error as exc:
+        logger.warning("open_nima_db: failed to register json_changed_fields: %s", exc)
     return conn
 
 
