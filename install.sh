@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TARGET_DIR="${HOME}/.openclaw/workspace/nima-core"
 NIMA_HOME="${NIMA_HOME:-$HOME/.nima}"
 UPDATE_MODE=false
-BRANCH="release/v4.0.0"
+BRANCH="main"
 INTERACTIVE=true
 DB_BACKEND=""   # empty = prompt; "sqlite" = non-interactive
 
