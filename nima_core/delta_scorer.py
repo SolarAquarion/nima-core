@@ -162,17 +162,22 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
                 scored += 1
 
         if not DRY_RUN:
-            if updates:
-                conn.executemany(
-                    "UPDATE memory_nodes SET strength=?, fe_score=? WHERE id=?",
-                    updates
-                )
-            if ghost_ids:
-                conn.executemany(
-                    "UPDATE memory_nodes SET is_ghost=1, strength=0.0 WHERE id=?",
-                    [(gid,) for gid in ghost_ids]
-                )
-            conn.commit()
+            # Serialize the batch UPDATE through the process-wide writer
+            # lock so a concurrent memorize()/enrichment pass doesn't lose
+            # its turn to SQLite's native BUSY state.
+            from nima_core.storage.db_health import with_writer_lock
+            with with_writer_lock(db_path=str(db_path)):
+                if updates:
+                    conn.executemany(
+                        "UPDATE memory_nodes SET strength=?, fe_score=? WHERE id=?",
+                        updates
+                    )
+                if ghost_ids:
+                    conn.executemany(
+                        "UPDATE memory_nodes SET is_ghost=1, strength=0.0 WHERE id=?",
+                        [(gid,) for gid in ghost_ids]
+                    )
+                conn.commit()
     finally:
         conn.close()
 

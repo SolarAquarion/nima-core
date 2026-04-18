@@ -75,44 +75,51 @@ def _process_one(
             relations = result.get("relations", [])
             text_hash = _hl.sha256(text.encode()).hexdigest()[:16]
 
+            # Wrap the per-memory persist bundle in a single writer lock
+            # so entity+link+edge+log+status updates are one atomic unit
+            # against concurrent writers. db_lock serializes in-thread
+            # across this worker; with_writer_lock serializes across
+            # processes (API server, consolidator, migrations, etc.).
+            from nima_core.storage.db_health import with_writer_lock, db_path_of
             with db_lock:
                 conn = get_unified_conn()
-                entity_id_map: dict = {}
-                entities_added = 0
-                relations_added = 0
-                for ent in entities:
-                    name = str(ent.get("name", "")).strip()
-                    etype = str(ent.get("type", "Entity")).strip() or "Entity"
-                    if not name:
-                        continue
-                    eid, _ = upsert_entity(conn, name, etype, extraction_method="ner")
-                    entity_id_map[name.lower()] = eid
-                    # role=etype.lower() matches consolidator/incremental;
-                    # only count links that actually produced a new row.
-                    if link_memory_to_entity(conn, memory_id, eid, role=etype.lower()):
-                        entities_added += 1
-                for rel in relations:
-                    src_id = entity_id_map.get(str(rel.get("source", "")).lower())
-                    tgt_id = entity_id_map.get(str(rel.get("target", "")).lower())
-                    rtype = str(rel.get("type", "RELATED_TO"))
-                    if src_id and tgt_id:
-                        upsert_edge(conn, src_id, tgt_id, rtype)
-                        relations_added += 1
-                log_extraction(
-                    conn, memory_id, text_hash,
-                    entities_found=len(entities),
-                    relations_found=len(relations),
-                    model_used=model or "nima-ner",
-                    latency_ms=latency_ms,
-                    status="success",
-                    entities_added=entities_added,
-                    relations_added=relations_added,
-                )
-                mark_enriched(conn, memory_id)
-                conn.execute(
-                    "UPDATE memory_nodes SET ner_status='enriched' WHERE id=?", (memory_id,)
-                )
-                conn.commit()
+                with with_writer_lock(db_path=db_path_of(conn)):
+                    entity_id_map: dict = {}
+                    entities_added = 0
+                    relations_added = 0
+                    for ent in entities:
+                        name = str(ent.get("name", "")).strip()
+                        etype = str(ent.get("type", "Entity")).strip() or "Entity"
+                        if not name:
+                            continue
+                        eid, _ = upsert_entity(conn, name, etype, extraction_method="ner")
+                        entity_id_map[name.lower()] = eid
+                        # role=etype.lower() matches consolidator/incremental;
+                        # only count links that actually produced a new row.
+                        if link_memory_to_entity(conn, memory_id, eid, role=etype.lower()):
+                            entities_added += 1
+                    for rel in relations:
+                        src_id = entity_id_map.get(str(rel.get("source", "")).lower())
+                        tgt_id = entity_id_map.get(str(rel.get("target", "")).lower())
+                        rtype = str(rel.get("type", "RELATED_TO"))
+                        if src_id and tgt_id:
+                            upsert_edge(conn, src_id, tgt_id, rtype)
+                            relations_added += 1
+                    log_extraction(
+                        conn, memory_id, text_hash,
+                        entities_found=len(entities),
+                        relations_found=len(relations),
+                        model_used=model or "nima-ner",
+                        latency_ms=latency_ms,
+                        status="success",
+                        entities_added=entities_added,
+                        relations_added=relations_added,
+                    )
+                    mark_enriched(conn, memory_id)
+                    conn.execute(
+                        "UPDATE memory_nodes SET ner_status='enriched' WHERE id=?", (memory_id,)
+                    )
+                    conn.commit()
                 conn.close()
 
         return {

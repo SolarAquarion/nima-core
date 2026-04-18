@@ -72,15 +72,17 @@ def seed_hebbian_from_entity_cooccurrence(
         to_insert.append((key[0], key[1], weight, shared, now))
 
     if to_insert:
-        conn.executemany(
-            "INSERT OR IGNORE INTO hebbian_edges (node_a, node_b, weight, co_activations, last_updated) "
-            "VALUES (?, ?, ?, ?, ?)",
-            to_insert,
-        )
-    # Safe to commit here: engine.py passes conn for reads only to all other
-    # components (feedback writes go through PrecognitionStorage._conn, miners
-    # are read-only). No other pending writes exist on this conn at this point.
-    conn.commit()
+        from nima_core.storage.db_health import with_writer_lock, db_path_of
+        with with_writer_lock(db_path=db_path_of(conn)):
+            conn.executemany(
+                "INSERT OR IGNORE INTO hebbian_edges (node_a, node_b, weight, co_activations, last_updated) "
+                "VALUES (?, ?, ?, ?, ?)",
+                to_insert,
+            )
+            # Safe to commit inside the lock; engine.py passes conn for
+            # reads only to all other components (feedback writes go
+            # through PrecognitionStorage._conn, miners are read-only).
+            conn.commit()
 
     after = conn.execute("SELECT COUNT(*) FROM hebbian_edges").fetchone()[0]
     logger.info(
