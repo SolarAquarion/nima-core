@@ -5,6 +5,7 @@
 | Agent | Integration Type | Automation Level | Documentation |
 |-------|------------------|------------------|---------------|
 | **Claude Code** | Native Hooks | Automatic | [`CLAUDE_CODE_HOOKS.md`](CLAUDE_CODE_HOOKS.md) |
+| **Claude Desktop** | MCP + Prompt | Semi-Automatic | [`CLAUDE_DESKTOP_MCP.md`](CLAUDE_DESKTOP_MCP.md) |
 | **OpenCode** | MCP (Manual) | Manual | [`OPENCODE_INTEGRATION.md`](OPENCODE_INTEGRATION.md) |
 | **OpenClaw** | Plugin | Automatic | Built-in |
 
@@ -24,6 +25,23 @@
 ```
 
 **Result**: Fully automatic per-turn persistence + context injection
+
+### Claude Desktop (GUI App)
+
+**Quick Install:**
+```bash
+cd ~/nima-core
+./scripts/install-claude-desktop.sh
+```
+
+**Manual Setup:**
+1. Add MCP config to `~/Library/Application Support/Claude/claude_desktop_config.json`
+2. Add system prompt instructing Claude to use `nima_recall` and `nima_memorize`
+3. Restart Claude Desktop
+
+**Result**: Semi-automatic via MCP tools + system prompt instructions
+
+See full guide: [`CLAUDE_DESKTOP_MCP.md`](CLAUDE_DESKTOP_MCP.md)
 
 ### OpenCode
 
@@ -74,20 +92,27 @@ export NIMA_BOT_NAME="your-name"
 └──────────────┘    └─────────────┘    └──────┬──────┘
                                               │
 ┌──────────────┐    ┌─────────────┐          │
-│   OpenCode   │───▶│  MCP Tool   │──────────┘
-│   (manual)   │    │  (@nima-)   │
+│ Claude       │───▶│ MCP +       │          │
+│ Desktop      │    │ System      │──────────┘
+│ (prompt +    │    │ Prompt      │
+│  mcp tools)  │    │             │
 └──────────────┘    └─────────────┘
-
-                         │
-                         ▼
-                   ┌─────────────┐
-                   │ graph.sqlite│
-                   │ ( memories) │
-                   └─────────────┘
+                                              │
+┌──────────────┐    ┌─────────────┐          │
+│   OpenCode   │───▶│  MCP Tool   │          │
+│   (manual)   │    │  (@nima-)   │          │
+└──────────────┘    └─────────────┘          │
+                                              │
+                                              ▼
+                                        ┌─────────────┐
+                                        │ graph.sqlite│
+                                        │ ( memories) │
+                                        └─────────────┘
 ```
 
 ## See Also
 
 - `CLAUDE_CODE_HOOKS.md` - Full Claude Code setup guide
+- `CLAUDE_DESKTOP_MCP.md` - Claude Desktop GUI app setup
 - `OPENCODE_INTEGRATION.md` - OpenCode MCP setup
 - `FEDERATION_LEAF_SETUP.md` - Multi-node sync

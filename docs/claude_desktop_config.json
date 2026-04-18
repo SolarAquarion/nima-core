@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "nima-memory": {
+      "command": "python3",
+      "args": [
+        "/path/to/nima-core/mcp/claude_desktop_mcp.py"
+      ],
+      "env": {
+        "NIMA_API_URL": "http://127.0.0.1:8766",
+        "NIMA_BOT_NAME": "lilu"
+      }
+    }
+  }
+}

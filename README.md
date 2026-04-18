@@ -161,6 +161,7 @@ Every author is tracked with a distinct `who` identity so you know exactly which
 | Agent | Identity |
 |-------|---------|
 | Claude Code hook | `who="claude-code"` |
+| Claude Desktop (GUI) | `who="claude-desktop"` |
 | OpenCode hook | `who="opencode"` |
 | Spawned subagent | `who="subagent:plan-executor"` |
 | Telegram bot | `who="nova"` |
@@ -168,8 +169,11 @@ Every author is tracked with a distinct `who` identity so you know exactly which
 Wiring is automatic via the provided hook scripts:
 
 ```bash
-# Claude Code — add to settings.json hooks
+# Claude Code (CLI) — add to settings.json hooks
 scripts/nima_claude_hook.py
+
+# Claude Desktop (GUI app) — run installer
+scripts/install-claude-desktop.sh
 
 # OpenCode
 scripts/opencode_hook.sh
@@ -312,6 +316,10 @@ git pull origin main && pip install -e . && python scripts/init_db.py --verbose 
 |-------|-------------|
 | [INSTALL.md](./INSTALL.md) | Database setup, schema, multi-agent wiring |
 | [QUICKSTART.md](./QUICKSTART.md) | Step-by-step first run |
+| [docs/AGENT_INTEGRATION.md](./docs/AGENT_INTEGRATION.md) | Compare all agent integrations |
+| [docs/CLAUDE_CODE_HOOKS.md](./docs/CLAUDE_CODE_HOOKS.md) | Claude Code CLI automatic hooks |
+| [docs/CLAUDE_DESKTOP_MCP.md](./docs/CLAUDE_DESKTOP_MCP.md) | Claude Desktop GUI app MCP setup |
+| [docs/OPENCODE_INTEGRATION.md](./docs/OPENCODE_INTEGRATION.md) | OpenCode MCP setup |
 | [docs/FEDERATION_RFC.md](./docs/FEDERATION_RFC.md) | Hub/Leaf federation protocol |
 | [docs/INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md](./docs/INDEPENDENT_AND_FEDERATED_MEMORY_MODEL.md) | Memory ownership model |
 | [docs/ARCHETYPES_GUIDE.md](./docs/ARCHETYPES_GUIDE.md) | Personality archetypes |
