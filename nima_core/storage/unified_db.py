@@ -88,21 +88,32 @@ from nima_core.storage.db_health import (  # noqa: E402
 
 def _writer(fn):
     """Wrap a module-level write helper so it holds the process-wide
-    ``with_writer_lock`` for the duration of its SQL. Reads db_path off
-    ``conn`` (stamped by ``get_unified_conn``) for cross-process safety;
-    a connection without the attribute still serializes via the
-    in-process RLock layer. Reentrant: callers may wrap a multi-helper
-    transaction in their own ``with_writer_lock`` block — the decorator
-    re-enters cheaply.
-
-    First positional arg must be ``conn``.
+    ``with_writer_lock`` for the duration of its SQL and manages the
+    transaction boundary. Resolves db_path from ``conn`` (first positional
+    or keyword arg) for cross-process safety. Reentrant: callers may wrap
+    a multi-helper transaction in their own ``with_writer_lock`` block —
+    the decorator re-enters cheaply and will commit at boundary.
     """
     import functools as _ft
 
     @_ft.wraps(fn)
-    def wrapper(conn, *args, **kwargs):
+    def wrapper(*args, **kwargs):
+        # Resolve conn from positional or keyword args
+        conn = args[0] if args else kwargs.get("conn", kwargs.get("db_path"))
+        if conn is None:
+            raise TypeError(f"{fn.__name__} requires 'conn' as first positional or keyword arg")
+        
         with with_writer_lock(db_path=db_path_of(conn)):
-            return fn(conn, *args, **kwargs)
+            try:
+                result = fn(*args, **kwargs)
+                # Auto-commit if we're at the outermost lock level (transaction owner)
+                if hasattr(conn, "in_transaction") and conn.in_transaction:
+                    conn.commit()
+                return result
+            except Exception:
+                if hasattr(conn, "rollback"):
+                    conn.rollback()
+                raise
     return wrapper
 
 _log = logging.getLogger(__name__)

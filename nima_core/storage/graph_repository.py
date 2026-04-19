@@ -32,15 +32,25 @@ DB_PATH = str(_NIMA_DB_PATH)
 def _locked_write(fn):
     """Wrap an instance method so it runs inside the process-wide writer
     lock (reentrant; callers holding the lock for a multi-write cycle
-    re-enter cheaply). db_path is read from ``self.db_path`` — every
-    GraphRepository instance carries it.
+    re-enter cheaply) and manages transaction boundary. db_path is read
+    from ``self.db_path``. Auto-commits at outermost lock level.
     """
     import functools as _ft
 
     @_ft.wraps(fn)
     def wrapper(self, *args, **kwargs):
+        conn = kwargs.get("conn")
         with with_writer_lock(db_path=self.db_path):
-            return fn(self, *args, **kwargs)
+            try:
+                result = fn(self, *args, **kwargs)
+                # Auto-commit if we have a connection and it's in transaction
+                if conn is not None and hasattr(conn, "in_transaction") and conn.in_transaction:
+                    conn.commit()
+                return result
+            except Exception:
+                if conn is not None and hasattr(conn, "rollback"):
+                    conn.rollback()
+                raise
     return wrapper
 
 

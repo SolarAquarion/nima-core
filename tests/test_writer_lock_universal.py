@@ -92,13 +92,15 @@ def test_concurrent_writers_serialize(tmp_db):
                 c.commit()  # upsert_entity doesn't commit; caller's responsibility
             finally:
                 c.close()
-        except BaseException as exc:
+        except Exception as exc:
             errors.append(exc)
 
     t1 = threading.Thread(target=worker, args=("t1",))
     t2 = threading.Thread(target=worker, args=("t2",))
-    t1.start(); t2.start()
-    t1.join(timeout=30); t2.join(timeout=30)
+    t1.start()
+    t2.start()
+    t1.join(timeout=30)
+    t2.join(timeout=30)
 
     assert not t1.is_alive() and not t2.is_alive(), "threads hung — lock deadlock?"
     assert errors == [], f"concurrent writes raised: {errors}"

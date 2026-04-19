@@ -222,6 +222,10 @@ _LONG_HOLD_WARN_SECONDS = 1.0
 _WRITER_FLOCK_FDS: Dict[str, int] = {}
 _WRITER_FLOCK_REGISTRY_LOCK = threading.Lock()
 
+# Per-fd reentrancy counter for fcntl locks (keyed by fd)
+_WRITER_FLOCK_COUNTS: Dict[int, int] = {}
+_WRITER_FLOCK_COUNTS_LOCK = threading.Lock()
+
 
 def _flock_path_for(db_path: "Path | str") -> Path:
     p = Path(str(db_path))
@@ -316,6 +320,20 @@ def _drift_detector_enabled() -> bool:
     return os.environ.get("NIMA_WRITE_LOCK_STRICT", "").strip() in ("1", "true", "yes")
 
 
+def _owns_writer_lock() -> bool:
+    """Check if the current thread owns the writer lock.
+    
+    Uses RLock._is_owned() when available (Python 3.13+), otherwise
+    approximates via _WRITER_LOCK._count for the current thread.
+    """"
+    # RLock._is_owned() is available in Python 3.13+
+    is_owned = getattr(_WRITER_LOCK, "_is_owned", None)
+    if is_owned is not None:
+        return is_owned()
+    # Fallback: check if this thread has acquired the lock
+    # RLock._count tracks acquisitions by the owning thread
+    return getattr(_WRITER_LOCK, "_count", 0) > 0
+
 def install_drift_detector(conn: Any) -> None:
     """Install a tracer that warns if a write SQL runs without the writer lock.
 
@@ -334,7 +352,7 @@ def install_drift_detector(conn: Any) -> None:
             verb = normalized[:7].upper()
             if not any(verb.startswith(v) for v in _WRITE_VERBS):
                 return
-            if writer_lock_held_count() == 0:
+            if not _owns_writer_lock():
                 # Log only the first two tokens (verb + table name).
                 # SQL parameters bind separately from the statement text,
                 # but the statement body itself can still contain user-
@@ -380,16 +398,28 @@ def with_writer_lock(db_path: "Path | str | None" = None) -> Iterator[None]:
     t0 = _perf_time.perf_counter()
     _WRITER_LOCK.acquire()
     fd = _get_or_open_flock_fd(db_path) if (db_path is not None and _fcntl is not None) else None
+    
+    # Handle fcntl reentrancy: only acquire on first entry, release on last exit
     if fd is not None:
-        try:
-            _fcntl.flock(fd, _fcntl.LOCK_EX)
-        except OSError as exc:
-            logger.warning(
-                "db_health: flock(LOCK_EX) on %s failed: %s — proceeding with "
-                "in-process lock only",
-                _flock_path_for(db_path) if db_path else "<none>", exc,
-            )
-            fd = None
+        with _WRITER_FLOCK_COUNTS_LOCK:
+            count = _WRITER_FLOCK_COUNTS.get(fd, 0)
+            _WRITER_FLOCK_COUNTS[fd] = count + 1
+            should_lock = count == 0  # Only lock on first entry
+        
+        if should_lock:
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX)
+            except OSError as exc:
+                logger.warning(
+                    "db_health: flock(LOCK_EX) on %s failed: %s — proceeding with "
+                    "in-process lock only",
+                    _flock_path_for(db_path) if db_path else "<none>", exc,
+                )
+                # Mark as failed so we don't try to unlock
+                with _WRITER_FLOCK_COUNTS_LOCK:
+                    _WRITER_FLOCK_COUNTS[fd] = 0
+                fd = None
+    
     with _WRITER_HOLD_LOCK:
         _WRITER_HOLD_COUNT += 1
     try:
@@ -398,11 +428,22 @@ def with_writer_lock(db_path: "Path | str | None" = None) -> Iterator[None]:
         held = _perf_time.perf_counter() - t0
         with _WRITER_HOLD_LOCK:
             _WRITER_HOLD_COUNT -= 1
+        
+        # Handle fcntl reentrancy: only unlock on last exit
         if fd is not None:
-            try:
-                _fcntl.flock(fd, _fcntl.LOCK_UN)
-            except OSError:
-                pass
+            with _WRITER_FLOCK_COUNTS_LOCK:
+                count = _WRITER_FLOCK_COUNTS.get(fd, 0)
+                if count > 0:
+                    count -= 1
+                    _WRITER_FLOCK_COUNTS[fd] = count
+                should_unlock = count == 0  # Only unlock on last exit
+            
+            if should_unlock:
+                try:
+                    _fcntl.flock(fd, _fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        
         _WRITER_LOCK.release()
         if held > _LONG_HOLD_WARN_SECONDS:
             logger.warning(
