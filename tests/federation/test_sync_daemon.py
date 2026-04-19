@@ -23,6 +23,9 @@ def _make_db(tmp_path: Path) -> Path:
             created_at INTEGER,
             embedding BLOB,
             federation_sync_status TEXT DEFAULT 'local',
+            federation_retry_count INTEGER DEFAULT 0,
+            federation_next_retry_at INTEGER DEFAULT 0,
+            federation_last_error TEXT,
             hub_memory_id INTEGER
         )
     """)
@@ -145,6 +148,21 @@ async def test_failed_sync_marks_failed_then_retries(tmp_path: Path, monkeypatch
     status, _ = _get_status(db, row_id)
     assert status == "failed"
 
+    # Backoff guarantees federation_next_retry_at is in the future after
+    # a failure. The push phase only re-queues rows whose retry window
+    # has elapsed, so we rewind federation_next_retry_at to let the
+    # second iteration pick up the retry. This models the operator
+    # perspective: after the backoff window passes, a retry succeeds.
+    conn_mut = sqlite3.connect(str(db))
+    try:
+        conn_mut.execute(
+            "UPDATE memory_nodes SET federation_next_retry_at=0 WHERE id=?",
+            (row_id,),
+        )
+        conn_mut.commit()
+    finally:
+        conn_mut.close()
+
     # Second iteration: re-queue + succeed
     stop2 = asyncio.Event()
     task2 = asyncio.create_task(sdmod._sync_daemon_loop(stop2))
@@ -238,6 +256,9 @@ def _make_pull_db(tmp_path: Path) -> Path:
             origin_node TEXT,
             origin_local_id INTEGER,
             federation_sync_status TEXT DEFAULT 'local',
+            federation_retry_count INTEGER DEFAULT 0,
+            federation_next_retry_at INTEGER DEFAULT 0,
+            federation_last_error TEXT,
             hub_memory_id INTEGER,
             UNIQUE (origin_node, origin_local_id)
         );

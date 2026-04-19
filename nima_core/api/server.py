@@ -284,10 +284,73 @@ app.add_middleware(
 )
 
 # Federation hub router — mounted only when this node is acting as a hub (PR4)
+_hub_ner_worker = None
+_hub_embedding_worker = None
 if os.environ.get("NIMA_FEDERATION_ROLE") == "hub":
     from nima_core.federation.hub_endpoints import router as federation_router
     app.include_router(federation_router)
     logger.info("NIMA startup: federation hub endpoints mounted at /federation/*")
+
+    # Hub-side Apache AGE NER pipeline: ensure graph + start polling worker.
+    try:
+        from nima_core.config import NIMA_HUB_NER_ENABLED
+
+        if NIMA_HUB_NER_ENABLED:
+            from nima_core.federation import pg_graph as _pg_graph
+            from nima_core.federation.hub_ner_worker import HubNERWorker
+
+            _graph_ok = False
+            try:
+                _pg_graph.ensure_graph_exists()
+                _graph_ok = True
+            except Exception as _graph_exc:
+                logger.warning(
+                    "NIMA startup: hub AGE graph bootstrap failed (NER worker not started): %s",
+                    _graph_exc,
+                )
+            if _graph_ok:
+                _hub_ner_worker = HubNERWorker()
+                _hub_ner_worker.start()
+                logger.info("NIMA startup: hub NER worker started")
+            else:
+                logger.warning(
+                    "NIMA startup: hub NER worker skipped — AGE graph unavailable"
+                )
+        else:
+            logger.info("NIMA startup: hub NER worker disabled via NIMA_HUB_NER_ENABLED=0")
+    except Exception as _hub_ner_exc:
+        logger.warning(
+            "NIMA startup: hub NER worker init failed (non-fatal): %s",
+            _hub_ner_exc,
+        )
+
+    # Hub embedding backfill: fill NULL embeddings for newly-ingested memories.
+    try:
+        from nima_core.federation.hub_embedding_worker import HubEmbeddingWorker
+        _hub_embedding_worker = HubEmbeddingWorker()
+        _hub_embedding_worker.start()
+        logger.info("NIMA startup: hub embedding worker started")
+    except Exception as _hub_emb_exc:
+        logger.warning(
+            "NIMA startup: hub embedding worker init failed (non-fatal): %s",
+            _hub_emb_exc,
+        )
+
+    @app.on_event("shutdown")
+    def _shutdown_hub_workers() -> None:
+        """Stop hub NER and embedding background workers cleanly."""
+        if _hub_ner_worker is not None:
+            try:
+                _hub_ner_worker.stop(timeout=10.0)
+                logger.info("NIMA shutdown: hub NER worker stopped")
+            except Exception as exc:
+                logger.warning("NIMA shutdown: hub NER worker stop failed: %s", exc)
+        if _hub_embedding_worker is not None:
+            try:
+                _hub_embedding_worker.stop(timeout=10.0)
+                logger.info("NIMA shutdown: hub embedding worker stopped")
+            except Exception as exc:
+                logger.warning("NIMA shutdown: hub embedding worker stop failed: %s", exc)
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────
 

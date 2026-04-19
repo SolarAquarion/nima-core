@@ -19,3 +19,4 @@ sqlite-rembed>=0.0.1a7
 # HTTP client (used by scripts/reprocess_affect_llm.py and MCP server)
 requests>=2.31.0
 httpx>=0.27.0
+psycopg2-binary>=2.9.0

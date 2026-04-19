@@ -282,6 +282,16 @@ NIMA_FEDERATION_DEDUP_WINDOW_MULTIPLIER: int = _get_env_int(
 NIMA_FEDERATION_PULL_LIMIT: int = _get_env_int("NIMA_FEDERATION_PULL_LIMIT", 100)
 NIMA_GATEWAY_ID: str = os.environ.get("NIMA_GATEWAY_ID", "")
 
+# ── PostgreSQL (federation hub) ───────────────────────────────────────────────
+NIMA_PG_HOST: str = os.environ.get("NIMA_PG_HOST", "localhost")
+NIMA_PG_PORT: int = _get_env_int("NIMA_PG_PORT", 5433)
+NIMA_PG_DATABASE: str = os.environ.get("NIMA_PG_DATABASE", "nima")
+NIMA_PG_USER: str = os.environ.get("NIMA_PG_USER", "nima")
+NIMA_PG_PASSWORD: str = os.environ.get("NIMA_PG_PASSWORD", "")
+# JWT lifetime issued to admitted nodes (seconds). Default 86400 (24h).
+# Keep well above NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS.
+NIMA_FEDERATION_JWT_TTL_SECS: int = _get_env_int("NIMA_FEDERATION_JWT_TTL_SECS", 86400)
+
 # ── API keys (extended) ───────────────────────────────────────────────────────
 DEEPINFRA_API_KEY: str = os.environ.get("DEEPINFRA_API_KEY", "")
 
@@ -294,3 +304,8 @@ NIMA_EMBEDDING_CACHE: bool = _get_env_bool("NIMA_EMBEDDING_CACHE", True)
 # ── Monitoring ────────────────────────────────────────────────────────────────
 NIMA_MONITOR_BOT_TOKEN: str = os.environ.get("NIMA_MONITOR_BOT_TOKEN", "")
 NIMA_MONITOR_CHAT_ID: str = os.environ.get("NIMA_MONITOR_CHAT_ID", "")
+
+# ── Hub NER (federation hub AGE knowledge graph) ─────────────────────────────
+NIMA_HUB_NER_ENABLED: bool = _get_env_bool("NIMA_HUB_NER_ENABLED", True)
+NIMA_HUB_NER_BATCH_SIZE: int = _get_env_int("NIMA_HUB_NER_BATCH_SIZE", 10)
+NIMA_HUB_GRAPH_NAME: str = os.environ.get("NIMA_HUB_GRAPH_NAME", "nima_kg")

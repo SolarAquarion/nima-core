@@ -78,6 +78,11 @@ _MIGRATIONS: List[NimaMigration] = [
         name="cleanup_orphans",
         module="nima_core.storage.migrations.004_cleanup_orphans",
     ),
+    NimaMigration(
+        version=5,
+        name="federation_retry_columns",
+        module="nima_core.storage.migrations.005_federation_retry_columns",
+    ),
 ]
 
 

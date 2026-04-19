@@ -495,6 +495,9 @@ _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("origin_node", "TEXT"),
     ("origin_local_id", "INTEGER"),
     ("federation_sync_status", "TEXT DEFAULT 'local'"),
+    ("federation_retry_count", "INTEGER DEFAULT 0"),
+    ("federation_next_retry_at", "INTEGER DEFAULT 0"),
+    ("federation_last_error", "TEXT"),
     ("federation_forget_pending", "INTEGER DEFAULT 0"),
     ("hub_memory_id", "INTEGER"),
 )
@@ -599,6 +602,9 @@ def _create_schema(conn: Any) -> None:
             origin_node TEXT,
             origin_local_id INTEGER,
             federation_sync_status TEXT DEFAULT 'local',
+            federation_retry_count INTEGER DEFAULT 0,
+            federation_next_retry_at INTEGER DEFAULT 0,
+            federation_last_error TEXT,
             federation_forget_pending INTEGER DEFAULT 0,
             hub_memory_id INTEGER,
             UNIQUE (origin_node, origin_local_id)

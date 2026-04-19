@@ -323,10 +323,18 @@ async def _run_push_phase(conn, client, hub_url: str) -> None:
     """Push pending rows to the hub using the shared conn + client."""
     global _JWT_TOKEN
 
-    # Re-queue failed rows for retry (simple retry, no backoff in v1)
+    # Re-queue failed rows whose backoff window has elapsed and whose
+    # retry count hasn't exceeded the cap. Rows past the cap stay in
+    # 'failed' terminally so they stop consuming push attempts — the
+    # operator can inspect federation_last_error and either reset them
+    # manually or leave them dead-lettered.
+    now_ms = int(time.time() * 1000)
     conn.execute(
         "UPDATE memory_nodes SET federation_sync_status='pending' "
-        "WHERE federation_sync_status='failed'"
+        "WHERE federation_sync_status='failed' "
+        "  AND federation_retry_count < 10 "
+        "  AND federation_next_retry_at <= ?",
+        (now_ms,),
     )
     conn.commit()
 
@@ -381,15 +389,31 @@ async def _run_push_phase(conn, client, hub_url: str) -> None:
                     logger.debug(
                         "[sync_daemon] token refresh failed, retrying next loop"
                     )
+            # Exponential backoff: 30s, 60s, 120s, ... capped at 1 hour.
+            # Record the last error (truncated) so operators can diagnose
+            # a persistently-failing row without re-enabling DEBUG logs.
+            retry_count_row = conn.execute(
+                "SELECT federation_retry_count FROM memory_nodes WHERE id=?",
+                (row_id,),
+            ).fetchone()
+            retry_count = (
+                (retry_count_row[0] or 0) + 1 if retry_count_row else 1
+            )
+            backoff_ms = min(30_000 * (2 ** (retry_count - 1)), 3_600_000)
+            next_retry_at = int(time.time() * 1000) + backoff_ms
             conn.execute(
                 "UPDATE memory_nodes "
-                "SET federation_sync_status='failed' "
+                "SET federation_sync_status='failed', "
+                "    federation_retry_count=?, "
+                "    federation_next_retry_at=?, "
+                "    federation_last_error=? "
                 "WHERE id=?",
-                (row_id,),
+                (retry_count, next_retry_at, str(exc)[:500], row_id),
             )
             conn.commit()
             logger.debug(
-                "[sync_daemon] push failed for row %d: %s", row_id, exc
+                "[sync_daemon] push failed for row %d (retry %d, next in %dms): %s",
+                row_id, retry_count, backoff_ms, exc,
             )
 
 
