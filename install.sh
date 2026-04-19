@@ -1127,8 +1127,8 @@ echo "🔍 Verifying installation..."
 # Check essential files
 REQUIRED_FILES=(
     "nima_core/__init__.py"
-    "nima_core/cognition/sparse_retrieval.py"
-    "nima_core/storage/hybrid_search.py"
+    "nima_core/cognition/rrf_retriever.py"
+    "nima_core/storage/unified_db.py"
     "nima-openclaw-plugin/openclaw.plugin.json"
     "CHANGELOG.md"
     "scripts/doctor.sh"
@@ -1143,8 +1143,8 @@ done
 
 # Check Python syntax
 echo "🐍 Verifying Python syntax..."
-python3 -m py_compile nima_core/cognition/sparse_retrieval.py || exit 1
-python3 -m py_compile nima_core/storage/hybrid_search.py || exit 1
+python3 -m py_compile nima_core/cognition/rrf_retriever.py || exit 1
+python3 -m py_compile nima_core/storage/unified_db.py || exit 1
 
 # Make scripts executable
 chmod +x install.sh scripts/doctor.sh 2>/dev/null || true
@@ -1194,7 +1194,7 @@ echo ""
 echo "Next steps:"
 echo "  1. Verify: bash scripts/doctor.sh"
 echo "  2. Configure cron jobs (see INSTALL.md)"
-echo "  3. Rebuild VSA: python3 nima_core/cognition/sparse_retrieval.py --rebuild"
+echo "  3. Run doctor: bash scripts/doctor.sh"
 echo "  4. Restart OpenClaw: openclaw gateway restart"
 echo ""
 echo "Security fixes included:"
