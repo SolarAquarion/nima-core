@@ -20,7 +20,7 @@ _POOL_MAXCONN = int(os.environ.get("NIMA_PG_POOL_MAX", "10"))
 def pg_connect_kwargs() -> dict:
     """Return psycopg2 connection kwargs from environment variables.
 
-    Single source of truth for connection parameters — used by both the
+    Single source of truth for connection parameters - used by both the
     pool and the dedicated listener connection in pg_listener.py.
     """
     return dict(
@@ -97,8 +97,12 @@ def _clean(s) -> str | None:
     return str(s).replace("\x00", "")
 
 
-def ingest_memory(namespace, text, embedding_b64, created_at, origin_node, origin_local_id):
-    """Insert a memory node into PostgreSQL. Returns hub_memory_id."""
+def ingest_memory(namespace, text, embedding_b64, created_at, origin_node, origin_local_id, user_id=""):
+    """Insert or update a memory node in PostgreSQL. Returns hub_memory_id.
+
+    On conflict (same origin_node + origin_local_id), updates text, embedding,
+    who, and namespace so leaf-side edits propagate to the hub.
+    """
     emb_vec = None
     if embedding_b64:
         try:
@@ -106,31 +110,37 @@ def ingest_memory(namespace, text, embedding_b64, created_at, origin_node, origi
         except Exception as exc:
             logger.warning("[pg_storage] embedding_b64 decode failed: %s", exc)
 
+    clean_ns = _clean(namespace)
+    clean_text = _clean(text)
+    clean_on = _clean(origin_node)
+    clean_who = _clean(user_id) if user_id else clean_on
+
     with _PGConn() as conn:
         cur = conn.cursor()
         try:
             cur.execute(
                 "INSERT INTO memory_nodes "
-                "(namespace, text, embedding, created_at, origin_node, origin_local_id, federation_sync_status) "
-                "VALUES (%s, %s, %s::vector, %s, %s, %s, 'synced') "
+                "(namespace, text, embedding, created_at, origin_node, "
+                " origin_local_id, who, federation_sync_status) "
+                "VALUES (%s, %s, %s::vector, %s, %s, %s, %s, 'synced') "
                 "ON CONFLICT (origin_node, origin_local_id) "
                 "WHERE origin_node IS NOT NULL AND origin_local_id IS NOT NULL "
-                "DO NOTHING "
+                "DO UPDATE SET "
+                "  text = EXCLUDED.text, "
+                "  embedding = COALESCE(EXCLUDED.embedding, memory_nodes.embedding), "
+                "  who = EXCLUDED.who, "
+                "  namespace = EXCLUDED.namespace "
                 "RETURNING id",
-                (_clean(namespace), _clean(text), emb_vec, created_at,
-                 _clean(origin_node), origin_local_id),
+                (clean_ns, clean_text, emb_vec, created_at,
+                 clean_on, origin_local_id, clean_who),
             )
             conn.commit()
             row = cur.fetchone()
-            if row:
-                return row[0]
-            # Conflict — memory already exists, return its id
-            cur.execute(
-                "SELECT id FROM memory_nodes WHERE origin_node=%s AND origin_local_id=%s",
-                (_clean(origin_node), origin_local_id),
-            )
-            row = cur.fetchone()
-            return row[0] if row else None
+            if not row:
+                raise RuntimeError(
+                    f"ingest_memory upsert returned no row for {clean_on}/{origin_local_id}"
+                )
+            return row[0]
         except Exception:
             raise
         finally:

@@ -347,6 +347,7 @@ def ingest(
             created_at=ts,
             origin_node=origin_node,
             origin_local_id=req.memory_id_local,
+            user_id=req.user_id,
         )
     except Exception as exc:
         logger.warning("[hub] pg ingest failed, falling back to SQLite: %s", exc)
