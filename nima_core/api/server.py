@@ -286,6 +286,7 @@ app.add_middleware(
 # Federation hub router — mounted only when this node is acting as a hub (PR4)
 _hub_ner_worker = None
 _hub_embedding_worker = None
+_hub_er_worker = None
 if os.environ.get("NIMA_FEDERATION_ROLE") == "hub":
     from nima_core.federation.hub_endpoints import router as federation_router
     app.include_router(federation_router)
@@ -345,9 +346,28 @@ if os.environ.get("NIMA_FEDERATION_ROLE") == "hub":
             _hub_emb_exc,
         )
 
+    # Hub entity resolution worker: drains entity_resolution_pairs and
+    # auto-merges / flags near-duplicate entities in the AGE graph.
+    try:
+        from nima_core.config import NIMA_HUB_ER_ENABLED
+        if NIMA_HUB_ER_ENABLED:
+            from nima_core.federation.hub_entity_resolver import HubEntityResolver
+            _hub_er_worker = HubEntityResolver()
+            _hub_er_worker.start()
+            logger.info("NIMA startup: hub entity resolver started")
+        else:
+            logger.info(
+                "NIMA startup: hub entity resolver disabled via NIMA_HUB_ER_ENABLED=0"
+            )
+    except Exception as _hub_er_exc:
+        logger.warning(
+            "NIMA startup: hub entity resolver init failed (non-fatal): %s",
+            _hub_er_exc,
+        )
+
     @app.on_event("shutdown")
     def _shutdown_hub_workers() -> None:
-        """Stop hub NER and embedding background workers cleanly."""
+        """Stop hub NER, embedding, and entity-resolver background workers."""
         if _hub_ner_worker is not None:
             try:
                 _hub_ner_worker.stop(timeout=10.0)
@@ -360,6 +380,14 @@ if os.environ.get("NIMA_FEDERATION_ROLE") == "hub":
                 logger.info("NIMA shutdown: hub embedding worker stopped")
             except Exception as exc:
                 logger.warning("NIMA shutdown: hub embedding worker stop failed: %s", exc)
+        if _hub_er_worker is not None:
+            try:
+                _hub_er_worker.stop(timeout=10.0)
+                logger.info("NIMA shutdown: hub entity resolver stopped")
+            except Exception as exc:
+                logger.warning(
+                    "NIMA shutdown: hub entity resolver stop failed: %s", exc
+                )
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────
 

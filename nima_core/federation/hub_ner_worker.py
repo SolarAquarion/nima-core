@@ -238,6 +238,11 @@ class HubNERWorker:
             return
 
         # Step 1: AGE writes — one transaction.
+        # Collect inventory tuples during the loop so we can mirror them
+        # into entity_inventory AFTER the AGE transaction commits.  Calling
+        # upsert_entity_inventory inside the AGE transaction would create
+        # orphaned inventory rows if the AGE commit later fails.
+        inventory_tuples: list = []
         try:
             with pg_graph._age_conn() as conn:
                 try:
@@ -255,9 +260,18 @@ class HubNERWorker:
                         if not name:
                             continue
                         confidence = float(ent.get("confidence", 1.0) or 1.0)
-                        pg_graph.upsert_entity_vertex(conn, name, etype)
+                        pg_graph.upsert_entity_vertex(
+                            conn, name, etype, namespace=str(namespace or "")
+                        )
                         pg_graph.link_memory_to_entity(
                             conn, hub_id, name, etype, confidence
+                        )
+                        inventory_tuples.append(
+                            (
+                                str(name).lower().strip(),
+                                etype,
+                                str(namespace or ""),
+                            )
                         )
                     # Build a lookup for entity types so relation edges link
                     # to the same Entity vertices we just upserted.
@@ -298,6 +312,27 @@ class HubNERWorker:
             )
             self._mark_status(hub_id, "pending")
             return
+
+        # Step 1b: mirror entities into plain-PG inventory now that the AGE
+        # transaction has committed successfully.  Best-effort: a failure here
+        # should not block the ner_status flip.
+        # Deduplicate by (name, type) — NER may return duplicate mentions of
+        # the same entity, but AGE MERGE creates only one vertex; without
+        # deduplication each duplicate would increment mention_count again.
+        seen: set = set()
+        deduped: list = []
+        for tup in inventory_tuples:
+            key = (tup[0], tup[1])
+            if key not in seen:
+                seen.add(key)
+                deduped.append(tup)
+        for inv_name, inv_type, inv_ns in deduped:
+            try:
+                pg_graph.upsert_entity_inventory(inv_name, inv_type, inv_ns)
+            except Exception as exc:
+                logger.warning(
+                    "[hub-ner] inventory mirror failed for %r: %s", inv_name, exc
+                )
 
         # Step 2: flip ner_status in a separate plain PG transaction.
         # If this fails, AGE data is already there — next poll will

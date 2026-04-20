@@ -169,13 +169,22 @@ def upsert_hub_node_vertex(conn, node_id: str) -> None:
         cur.fetchall()
 
 
-def upsert_entity_vertex(conn, name: str, entity_type: str) -> None:
-    """MERGE an Entity vertex keyed by (name, entity_type)."""
+def upsert_entity_vertex(
+    conn, name: str, entity_type: str, namespace: str = ""
+) -> None:
+    """MERGE an Entity vertex keyed by (name, entity_type).
+
+    The AGE write is authoritative. Inventory mirroring is the caller's
+    responsibility and must happen AFTER the AGE transaction commits so
+    inventory rows are never orphaned by a subsequent rollback.
+    """
     if not name:
         return
+    norm_name = str(name).lower().strip()
+    norm_type = str(entity_type or "").strip() or "Entity"
     params = {
-        "name": str(name).lower().strip(),
-        "entity_type": str(entity_type or "Entity").strip(),
+        "name": norm_name,
+        "entity_type": norm_type,
     }
     query = f"""
         SELECT * FROM cypher('{NIMA_HUB_GRAPH_NAME}', $$
@@ -485,3 +494,111 @@ def get_cross_device_entities(limit: int = 20) -> List[Tuple[str, str, int, List
                 logger.warning("[pg_graph] get_cross_device_entities failed: %s", exc)
                 return []
     return results
+
+
+# ── Entity resolution helpers ────────────────────────────────────────────────
+
+
+def upsert_entity_inventory(name: str, entity_type: str, namespace: str) -> None:
+    """Mirror an entity into the plain-PG ``entity_inventory`` table.
+
+    Called from :func:`upsert_entity_vertex` after the AGE MERGE so the
+    hub entity resolver can run trigram similarity + blocking queries in
+    plain PostgreSQL (AGE lacks pg_trgm support inside Cypher).
+
+    Best-effort: logs and swallows exceptions so inventory failures never
+    abort the caller's AGE transaction. Uses its own ``_PGConn`` borrow so
+    it does not share a transaction with the graph write.
+    """
+    from nima_core.federation.pg_storage import _PGConn
+
+    norm_name = str(name).lower().strip()
+    norm_type = str(entity_type or "").strip() or "Entity"
+    norm_ns = str(namespace or "").strip()
+    with _PGConn() as conn:
+        cur = conn.cursor()
+        try:
+            if norm_ns:
+                cur.execute(
+                    "INSERT INTO entity_inventory (name, entity_type, namespaces, mention_count) "
+                    "VALUES (%s, %s, ARRAY[%s], 1) "
+                    "ON CONFLICT (name, entity_type) DO UPDATE SET "
+                    "namespaces = array(SELECT DISTINCT unnest(entity_inventory.namespaces || ARRAY[EXCLUDED.namespaces[1]])), "
+                    "mention_count = entity_inventory.mention_count + 1",
+                    (norm_name, norm_type, norm_ns),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO entity_inventory (name, entity_type, mention_count) "
+                    "VALUES (%s, %s, 1) "
+                    "ON CONFLICT (name, entity_type) DO UPDATE SET "
+                    "mention_count = entity_inventory.mention_count + 1",
+                    (norm_name, norm_type),
+                )
+            conn.commit()
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            logger.warning("[pg_graph] upsert_entity_inventory failed: %s", exc)
+        finally:
+            cur.close()
+
+
+def get_entity_shared_memories(
+    name_a: str, type_a: str, name_b: str, type_b: str
+) -> Tuple[int, int, int]:
+    """Return ``(shared_memories, count_a, count_b)`` for two entities.
+
+    Used by the hub entity resolver's graph-proximity scorer. ``shared`` is
+    the number of Memory vertices that MENTION both entities;  ``count_a``
+    / ``count_b`` are each entity's total Memory-mention count. The caller
+    forms a Jaccard-style ratio from these (shared / min(a, b)).
+
+    Returns ``(0, 0, 0)`` on any error so scoring degrades gracefully.
+    """
+    if not name_a or not name_b:
+        return (0, 0, 0)
+    params = {
+        "name_a": str(name_a).lower().strip(),
+        "type_a": str(type_a or "").strip() or "Entity",
+        "name_b": str(name_b).lower().strip(),
+        "type_b": str(type_b or "").strip() or "Entity",
+    }
+    query = f"""
+        SELECT * FROM cypher('{NIMA_HUB_GRAPH_NAME}', $$
+            MATCH (ea:Entity {{name: $name_a, entity_type: $type_a}}),
+                  (eb:Entity {{name: $name_b, entity_type: $type_b}})
+            OPTIONAL MATCH (ea)<-[:MENTIONS]-(ma:Memory)
+            WITH ea, eb, count(DISTINCT ma) AS count_a
+            OPTIONAL MATCH (eb)<-[:MENTIONS]-(mb:Memory)
+            WITH ea, eb, count_a, count(DISTINCT mb) AS count_b
+            OPTIONAL MATCH (ea)<-[:MENTIONS]-(m:Memory)-[:MENTIONS]->(eb)
+            RETURN count_a, count_b, count(DISTINCT m) AS shared
+        $$, %s) AS (count_a agtype, count_b agtype, shared agtype)
+    """
+    try:
+        with _age_conn() as conn:
+            with _age_cursor(conn) as cur:
+                try:
+                    cur.execute(query, (json.dumps(params),))
+                    row = cur.fetchone()
+                except Exception as exc:
+                    conn.rollback()
+                    logger.warning(
+                        "[pg_graph] get_entity_shared_memories failed: %s", exc
+                    )
+                    return (0, 0, 0)
+    except Exception as exc:
+        logger.warning("[pg_graph] get_entity_shared_memories conn failed: %s", exc)
+        return (0, 0, 0)
+    if not row:
+        return (0, 0, 0)
+    try:
+        count_a = int(_agtype_to_python(row[0]) or 0)
+        count_b = int(_agtype_to_python(row[1]) or 0)
+        shared = int(_agtype_to_python(row[2]) or 0)
+    except (TypeError, ValueError):
+        return (0, 0, 0)
+    return (shared, count_a, count_b)

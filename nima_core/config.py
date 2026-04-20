@@ -309,3 +309,13 @@ NIMA_MONITOR_CHAT_ID: str = os.environ.get("NIMA_MONITOR_CHAT_ID", "")
 NIMA_HUB_NER_ENABLED: bool = _get_env_bool("NIMA_HUB_NER_ENABLED", True)
 NIMA_HUB_NER_BATCH_SIZE: int = _get_env_int("NIMA_HUB_NER_BATCH_SIZE", 10)
 NIMA_HUB_GRAPH_NAME: str = os.environ.get("NIMA_HUB_GRAPH_NAME", "nima_kg")
+
+# ── Hub entity resolution (federation hub, post-NER) ─────────────────────────
+# The resolver drains entity_resolution_pairs rows seeded by the pg_trgm
+# trigger on entity_inventory. Thresholds apply to the combined score
+# (0.40*trgm + 0.25*token + 0.10*prefix + 0.25*graph) computed per pair.
+NIMA_HUB_ER_ENABLED: bool = _get_env_bool("NIMA_HUB_ER_ENABLED", True)
+NIMA_HUB_ER_BATCH_SIZE: int = _get_env_int("NIMA_HUB_ER_BATCH_SIZE", 25)
+NIMA_HUB_ER_THRESHOLD_AUTO: float = _get_env_float("NIMA_HUB_ER_THRESHOLD_AUTO", 0.85)
+NIMA_HUB_ER_THRESHOLD_REVIEW: float = _get_env_float("NIMA_HUB_ER_THRESHOLD_REVIEW", 0.65)
+NIMA_HUB_ER_CROSS_NAMESPACE: bool = _get_env_bool("NIMA_HUB_ER_CROSS_NAMESPACE", False)
