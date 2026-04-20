@@ -17,6 +17,21 @@ _POOL_MINCONN = int(os.environ.get("NIMA_PG_POOL_MIN", "2"))
 _POOL_MAXCONN = int(os.environ.get("NIMA_PG_POOL_MAX", "10"))
 
 
+def pg_connect_kwargs() -> dict:
+    """Return psycopg2 connection kwargs from environment variables.
+
+    Single source of truth for connection parameters — used by both the
+    pool and the dedicated listener connection in pg_listener.py.
+    """
+    return dict(
+        host=os.environ.get("NIMA_PG_HOST", "localhost"),
+        port=int(os.environ.get("NIMA_PG_PORT", "5433")),
+        database=os.environ.get("NIMA_PG_DATABASE", "nima"),
+        user=os.environ.get("NIMA_PG_USER", "nima"),
+        password=os.environ.get("NIMA_PG_PASSWORD", ""),
+    )
+
+
 def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
     global _POOL
     with _POOL_LOCK:
@@ -25,11 +40,7 @@ def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
         _POOL = psycopg2.pool.ThreadedConnectionPool(
             minconn=_POOL_MINCONN,
             maxconn=_POOL_MAXCONN,
-            host=os.environ.get("NIMA_PG_HOST", "localhost"),
-            port=int(os.environ.get("NIMA_PG_PORT", "5433")),
-            database=os.environ.get("NIMA_PG_DATABASE", "nima"),
-            user=os.environ.get("NIMA_PG_USER", "nima"),
-            password=os.environ.get("NIMA_PG_PASSWORD", ""),
+            **pg_connect_kwargs(),
         )
         return _POOL
 

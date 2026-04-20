@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from nima_core.cognition.ner_extractor import NERExtractor
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
@@ -46,6 +46,7 @@ class HubNERWorker:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._extractor: Optional[NERExtractor] = None
+        self._listener: Optional[Any] = None
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -69,30 +70,54 @@ class HubNERWorker:
 
     def run(self) -> None:
         """Poll-and-process loop. Exits cleanly when stop_event is set."""
-        # Lazy-init the extractor so start() doesn't trigger LLM adapter
-        # import on the caller's thread.
+        # Open the NOTIFY listener on this thread — psycopg2 connections must
+        # be used only from the thread that created them.
+        try:
+            from nima_core.federation.pg_listener import PGListener
+            self._listener = PGListener("nima_hub_ner")
+            self._listener.open()
+        except Exception as exc:
+            logger.warning("[hub-ner] LISTEN setup failed (falling back to sleep-poll): %s", exc)
+            self._listener = None
+
         try:
             self._extractor = NERExtractor()
         except Exception as exc:
             logger.error("[hub-ner] failed to init NERExtractor: %s", exc)
             return
+        finally:
+            pass
 
-        while not self._stop_event.is_set():
-            try:
-                processed = self._drain_batch()
-            except Exception as exc:
-                # Never let a batch-level failure kill the worker loop.
-                logger.warning("[hub-ner] batch failed: %s", exc)
-                processed = 0
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    processed = self._drain_batch()
+                except Exception as exc:
+                    logger.warning("[hub-ner] batch failed: %s", exc)
+                    processed = 0
 
-            if processed == 0:
-                self._wait(_IDLE_SLEEP_SECS)
-            else:
-                self._wait(_BUSY_SLEEP_SECS)
+                if processed == 0:
+                    self._wait_for_work()
+                else:
+                    self._stop_event.wait(timeout=_BUSY_SLEEP_SECS)
+        finally:
+            if self._listener is not None:
+                self._listener.close()
+                self._listener = None
 
-    def _wait(self, seconds: float) -> None:
-        """Sleep up to *seconds* but wake early on stop_event."""
-        self._stop_event.wait(timeout=seconds)
+    def _wait_for_work(self) -> None:
+        """Wait for a NOTIFY or fall back to sleep-poll if listener is unavailable."""
+        if self._listener is not None and self._listener.is_healthy:
+            fired = self._listener.wait_or_stop(self._stop_event, _IDLE_SLEEP_SECS)
+            if not fired and not self._stop_event.is_set() and not self._listener.is_healthy:
+                # Listener became unhealthy mid-wait — try to reconnect.
+                try:
+                    self._listener.close()
+                    self._listener.open()
+                except Exception:
+                    pass
+        else:
+            self._stop_event.wait(timeout=_IDLE_SLEEP_SECS)
 
     # ── Batch processing ──────────────────────────────────────────────────────
 

@@ -295,6 +295,15 @@ if os.environ.get("NIMA_FEDERATION_ROLE") == "hub":
     try:
         from nima_core.config import NIMA_HUB_NER_ENABLED
 
+        try:
+            from nima_core.federation import pg_triggers
+            pg_triggers.ensure_notify_triggers()
+        except Exception as _trg_exc:
+            logger.warning(
+                "NIMA startup: NOTIFY trigger install failed (non-fatal): %s",
+                _trg_exc,
+            )
+
         if NIMA_HUB_NER_ENABLED:
             from nima_core.federation import pg_graph as _pg_graph
             from nima_core.federation.hub_ner_worker import HubNERWorker

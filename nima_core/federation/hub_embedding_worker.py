@@ -21,7 +21,7 @@ import logging
 import os
 import threading
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import requests as _requests
 
@@ -65,6 +65,7 @@ class HubEmbeddingWorker:
         self._batch_size = max(1, int(batch_size))
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._listener: Optional[Any] = None
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -87,17 +88,46 @@ class HubEmbeddingWorker:
     # ── Main loop ─────────────────────────────────────────────────────────────
 
     def run(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                processed = self._drain_batch()
-            except Exception as exc:
-                logger.warning("[hub-embed] batch failed: %s", exc)
-                processed = 0
+        # Open the NOTIFY listener on this thread — psycopg2 connections must
+        # be used only from the thread that created them.
+        try:
+            from nima_core.federation.pg_listener import PGListener
+            self._listener = PGListener("nima_hub_embed")
+            self._listener.open()
+        except Exception as exc:
+            logger.warning("[hub-embed] LISTEN setup failed (falling back to sleep-poll): %s", exc)
+            self._listener = None
 
-            if processed == 0:
-                self._stop_event.wait(timeout=_IDLE_SLEEP_SECS)
-            else:
-                self._stop_event.wait(timeout=_BUSY_SLEEP_SECS)
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    processed = self._drain_batch()
+                except Exception as exc:
+                    logger.warning("[hub-embed] batch failed: %s", exc)
+                    processed = 0
+
+                if processed == 0:
+                    self._wait_for_work()
+                else:
+                    self._stop_event.wait(timeout=_BUSY_SLEEP_SECS)
+        finally:
+            if self._listener is not None:
+                self._listener.close()
+                self._listener = None
+
+    def _wait_for_work(self) -> None:
+        """Wait for a NOTIFY or fall back to sleep-poll if listener is unavailable."""
+        if self._listener is not None and self._listener.is_healthy:
+            fired = self._listener.wait_or_stop(self._stop_event, _IDLE_SLEEP_SECS)
+            if not fired and not self._stop_event.is_set() and not self._listener.is_healthy:
+                # Listener became unhealthy mid-wait — try to reconnect.
+                try:
+                    self._listener.close()
+                    self._listener.open()
+                except Exception:
+                    pass
+        else:
+            self._stop_event.wait(timeout=_IDLE_SLEEP_SECS)
 
     # ── Batch processing ──────────────────────────────────────────────────────
 
