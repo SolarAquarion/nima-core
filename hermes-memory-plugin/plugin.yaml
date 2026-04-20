@@ -1,0 +1,15 @@
+name: nima
+version: 1.0.0
+description: >-
+  NIMA v4.0 Memory Provider for Hermes Agent.
+  Bridges Hermes' MemoryProvider lifecycle into NIMA's persistent
+  memory mesh: vector+graph+Hebbian retrieval, Panksepp affect tagging,
+  Phase-8 boundary detection, and federation push/pull.
+  All heavy lifting happens inside NIMA; this plugin is a thin HTTP client.
+hooks:
+  - on_session_end
+  - on_memory_write
+  - on_delegation
+  - on_pre_compress
+author: Pinky 🌸
+license: MIT
