@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import threading
 from typing import Iterable, List, Tuple
 
 from nima_core.federation.pg_storage import _PGConn
@@ -31,6 +32,35 @@ logger = logging.getLogger(__name__)
 # accept a parameterized graph name), so we must validate it at load time
 # to prevent injection via the NIMA_HUB_GRAPH_NAME env var.
 _GRAPH_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+# Thread-safe counter for unique PREPARE statement names within a connection.
+_prepare_counter = 0
+_prepare_counter_lock = threading.Lock()
+
+
+def _cypher_execute(cur, query: str, params_json: str) -> list:
+    """Execute a cypher() call via PREPARE/EXECUTE for server-side binding.
+
+    psycopg2's ``%s`` performs client-side string substitution, but Apache AGE
+    requires the third argument of ``cypher()`` to be a **server-side parameter**
+    (``$1``).  This helper wraps the query in ``PREPARE`` / ``EXECUTE`` so the
+    JSON payload reaches AGE as a proper server parameter.
+    """
+    global _prepare_counter
+    with _prepare_counter_lock:
+        _prepare_counter += 1
+        n = _prepare_counter
+    stmt = f"_nima_cypher_{n}"
+    cur.execute(f"PREPARE {stmt}(ag_catalog.agtype) AS {query}")
+    try:
+        cur.execute(f"EXECUTE {stmt}(%s)", (params_json,))
+        result = cur.fetchall()
+    finally:
+        try:
+            cur.execute(f"DEALLOCATE {stmt}")
+        except Exception:
+            logger.debug("[pg_graph] DEALLOCATE %s failed", stmt, exc_info=True)
+    return result
 
 
 def _validate_graph_name(name: str) -> str:
@@ -146,11 +176,10 @@ def upsert_memory_vertex(conn, hub_id: int, namespace: str, origin_node) -> None
             MERGE (m:Memory {{hub_id: $hub_id}})
             SET m.namespace = $namespace, m.origin_node = $origin_node
             RETURN m
-        $$, %s) AS (result agtype)
+        $$, $1) AS (result agtype)
     """
     with _age_cursor(conn) as cur:
-        cur.execute(query, (json.dumps(params),))
-        cur.fetchall()
+        _cypher_execute(cur, query, json.dumps(params))
 
 
 def upsert_hub_node_vertex(conn, node_id: str) -> None:
@@ -162,11 +191,10 @@ def upsert_hub_node_vertex(conn, node_id: str) -> None:
         SELECT * FROM cypher('{NIMA_HUB_GRAPH_NAME}', $$
             MERGE (n:HubNode {{node_id: $node_id}})
             RETURN n
-        $$, %s) AS (result agtype)
+        $$, $1) AS (result agtype)
     """
     with _age_cursor(conn) as cur:
-        cur.execute(query, (json.dumps(params),))
-        cur.fetchall()
+        _cypher_execute(cur, query, json.dumps(params))
 
 
 def upsert_entity_vertex(
@@ -190,11 +218,10 @@ def upsert_entity_vertex(
         SELECT * FROM cypher('{NIMA_HUB_GRAPH_NAME}', $$
             MERGE (e:Entity {{name: $name, entity_type: $entity_type}})
             RETURN e
-        $$, %s) AS (result agtype)
+        $$, $1) AS (result agtype)
     """
     with _age_cursor(conn) as cur:
-        cur.execute(query, (json.dumps(params),))
-        cur.fetchall()
+        _cypher_execute(cur, query, json.dumps(params))
 
 
 # ── Edge upserts ──────────────────────────────────────────────────────────────
@@ -219,11 +246,10 @@ def link_memory_to_entity(
             MERGE (m)-[r:MENTIONS]->(e)
             SET r.confidence = $confidence
             RETURN r
-        $$, %s) AS (result agtype)
+        $$, $1) AS (result agtype)
     """
     with _age_cursor(conn) as cur:
-        cur.execute(query, (json.dumps(params),))
-        cur.fetchall()
+        _cypher_execute(cur, query, json.dumps(params))
 
 
 def link_memory_to_hub_node(conn, hub_id: int, node_id: str) -> None:
@@ -237,11 +263,10 @@ def link_memory_to_hub_node(conn, hub_id: int, node_id: str) -> None:
             MATCH (n:HubNode {{node_id: $node_id}})
             MERGE (m)-[r:AUTHORED_BY]->(n)
             RETURN r
-        $$, %s) AS (result agtype)
+        $$, $1) AS (result agtype)
     """
     with _age_cursor(conn) as cur:
-        cur.execute(query, (json.dumps(params),))
-        cur.fetchall()
+        _cypher_execute(cur, query, json.dumps(params))
 
 
 def upsert_relation_edge(
@@ -279,11 +304,10 @@ def upsert_relation_edge(
             MERGE (s)-[r:{label}]->(t)
             SET r.fact = $fact
             RETURN r
-        $$, %s) AS (result agtype)
+        $$, $1) AS (result agtype)
     """
     with _age_cursor(conn) as cur:
-        cur.execute(query, (json.dumps(params),))
-        cur.fetchall()
+        _cypher_execute(cur, query, json.dumps(params))
 
 
 # ── Query helpers ─────────────────────────────────────────────────────────────
@@ -327,14 +351,13 @@ def get_entity_mentions(
             RETURN e.name, e.entity_type, count(m) AS mentions
             ORDER BY mentions DESC
             LIMIT $limit
-        $$, %s) AS (name agtype, entity_type agtype, mentions agtype)
+        $$, $1) AS (name agtype, entity_type agtype, mentions agtype)
     """
     results: List[Tuple[str, str, int]] = []
     with _age_conn() as conn:
         with _age_cursor(conn) as cur:
             try:
-                cur.execute(query, (json.dumps(params),))
-                for row in cur.fetchall():
+                for row in _cypher_execute(cur, query, json.dumps(params)):
                     name = _agtype_to_python(row[0])
                     etype = _agtype_to_python(row[1])
                     count = _agtype_to_python(row[2])
@@ -382,14 +405,13 @@ def get_entity_neighbors(
             }}
             RETURN DISTINCT neighbor.name, neighbor.entity_type, type(r)
             LIMIT $limit
-        $$, %s) AS (name agtype, entity_type agtype, rel agtype)
+        $$, $1) AS (name agtype, entity_type agtype, rel agtype)
     """
     results: List[Tuple[str, str, str]] = []
     with _age_conn() as conn:
         with _age_cursor(conn) as cur:
             try:
-                cur.execute(query, (json.dumps(params),))
-                for row in cur.fetchall():
+                for row in _cypher_execute(cur, query, json.dumps(params)):
                     name = _agtype_to_python(row[0])
                     etype = _agtype_to_python(row[1])
                     rel = _agtype_to_python(row[2])
@@ -427,15 +449,14 @@ def get_memories_by_entity_pg(
             RETURN m.hub_id
             ORDER BY m.hub_id DESC
             LIMIT $limit
-        $$, %s) AS (hub_id agtype)
+        $$, $1) AS (hub_id agtype)
     """
     results: List[int] = []
     seen: set = set()
     with _age_conn() as conn:
         with _age_cursor(conn) as cur:
             try:
-                cur.execute(query, (json.dumps(params),))
-                for row in cur.fetchall():
+                for row in _cypher_execute(cur, query, json.dumps(params)):
                     hub_id = _agtype_to_python(row[0])
                     try:
                         hub_int = int(hub_id)
@@ -468,14 +489,13 @@ def get_cross_device_entities(limit: int = 20) -> List[Tuple[str, str, int, List
             RETURN e.name, e.entity_type, size(nodes) AS node_count, nodes
             ORDER BY node_count DESC
             LIMIT $limit
-        $$, %s) AS (name agtype, entity_type agtype, node_count agtype, nodes agtype)
+        $$, $1) AS (name agtype, entity_type agtype, node_count agtype, nodes agtype)
     """
     results: List[Tuple[str, str, int, List[str]]] = []
     with _age_conn() as conn:
         with _age_cursor(conn) as cur:
             try:
-                cur.execute(query, (json.dumps(params),))
-                for row in cur.fetchall():
+                for row in _cypher_execute(cur, query, json.dumps(params)):
                     name = _agtype_to_python(row[0])
                     etype = _agtype_to_python(row[1])
                     count = _agtype_to_python(row[2])
@@ -576,14 +596,14 @@ def get_entity_shared_memories(
             WITH ea, eb, count_a, count(DISTINCT mb) AS count_b
             OPTIONAL MATCH (ea)<-[:MENTIONS]-(m:Memory)-[:MENTIONS]->(eb)
             RETURN count_a, count_b, count(DISTINCT m) AS shared
-        $$, %s) AS (count_a agtype, count_b agtype, shared agtype)
+        $$, $1) AS (count_a agtype, count_b agtype, shared agtype)
     """
     try:
         with _age_conn() as conn:
             with _age_cursor(conn) as cur:
                 try:
-                    cur.execute(query, (json.dumps(params),))
-                    row = cur.fetchone()
+                    _cypher_rows = _cypher_execute(cur, query, json.dumps(params))
+                    row = _cypher_rows[0] if _cypher_rows else None
                 except Exception as exc:
                     conn.rollback()
                     logger.warning(
