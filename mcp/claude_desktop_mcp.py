@@ -298,29 +298,20 @@ _NOTIFICATION_METHODS = {"initialized", "notifications/initialized", "notificati
 
 
 def _read_message() -> Optional[dict]:
-    """Read one framed MCP message from stdin (Content-Length transport)."""
-    headers: dict = {}
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return None
-        if line in (b"\r\n", b"\n"):
-            break
-        name, _, value = line.decode("utf-8").partition(":")
-        headers[name.lower().strip()] = value.strip()
+    """Read one NDJSON message from stdin (MCP stdio transport).
 
-    length = int(headers.get("content-length", "0"))
-    if length <= 0:
-        raise ValueError("Missing or zero Content-Length header")
-    body = sys.stdin.buffer.read(length)
-    return json.loads(body.decode("utf-8"))
+    MCP stdio transport is newline-delimited JSON — one JSON object per line,
+    no Content-Length headers. See MCP spec protocolVersion 2024-11-05.
+    """
+    line = sys.stdin.buffer.readline()
+    if not line:
+        return None
+    return json.loads(line.decode("utf-8"))
 
 
 def _write_message(message: dict) -> None:
-    """Write one framed MCP message to stdout."""
-    body = json.dumps(message).encode("utf-8")
-    sys.stdout.buffer.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii"))
-    sys.stdout.buffer.write(body)
+    """Write one NDJSON message to stdout (MCP stdio transport)."""
+    sys.stdout.buffer.write((json.dumps(message) + "\n").encode("utf-8"))
     sys.stdout.buffer.flush()
 
 
