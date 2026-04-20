@@ -1440,8 +1440,13 @@ class RRFRetriever:
     # retrieve() stays lightning-fast; the non-keyword tail signals
     # (response_patterns, emotional, graph, hebbian) almost always
     # finish under 5 ms, so the budget only needs to cover them.
-    _VECTOR_BUDGET_SECONDS = 0.10
-    _TAIL_BUDGET_SECONDS = 0.025
+    #
+    # NOTE: These budgets must stay at or above embeddings._TIMEOUT
+    # (1.0s) so embed() calls complete before their futures time out.
+    # If _TIMEOUT exceeds these budgets, orphaned threads exhaust the
+    # ThreadPoolExecutor and retrieve() hangs indefinitely.
+    _VECTOR_BUDGET_SECONDS = 1.0  # embed() timeout + margin for cache lookup
+    _TAIL_BUDGET_SECONDS = 0.50  # 2x typical tail latency (5ms → 50ms buffer)
 
     def _run_parallel(
         self,

@@ -28,7 +28,10 @@ EMBEDDING_MODEL = "nomic-embed-text"
 EMBEDDING_DIM = 768
 
 _EMBED_URL = f"{OLLAMA_BASE_URL}/api/embed"
-_TIMEOUT = 30  # seconds
+_TIMEOUT = 1.0  # seconds — aligned with RRF vector signal budget (1.0s)
+# NIMA NOTE: reduced from 30s to prevent RRF thread-pool exhaustion.
+# Must stay at or below _VECTOR_BUDGET_SECONDS (1.0s) so abandoned embed
+# requests release executor threads before retrieve() times out.
 
 # ── Core functions ────────────────────────────────────────────────────────────
 
