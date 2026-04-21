@@ -5,7 +5,6 @@ Canonical embedding provider for NIMA — nomic-embed-text via Ollama.
 
 All bots, all modules must import from here.
 Do NOT call Voyage AI, OpenAI, or any external API directly.
-
 See docs/EMBEDDING_STANDARD.md for the full standard.
 """
 # EMBEDDING STANDARD: Use nima_core.embeddings — see docs/EMBEDDING_STANDARD.md
@@ -15,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import struct
+import threading
 import urllib.error
 import urllib.request
 
@@ -27,22 +27,13 @@ logger = logging.getLogger(__name__)
 EMBEDDING_MODEL = "nomic-embed-text"
 EMBEDDING_DIM = 768
 
-_EMBED_URL = f"{OLLAMA_BASE_URL}/api/embed"
+_EMBED_URL = f"{OLLAMA_BASE_URL}/api/embeddings"
 _TIMEOUT = 1.0  # seconds — aligned with RRF vector signal budget (1.0s)
-# NIMA NOTE: reduced from 30s to prevent RRF thread-pool exhaustion.
-# Must stay at or below _VECTOR_BUDGET_SECONDS (1.0s) so abandoned embed
+# NIMA NOTE: must stay ≤ _VECTOR_BUDGET_SECONDS so abandoned embed
 # requests release executor threads before retrieve() times out.
 
-# ── Core functions ────────────────────────────────────────────────────────────
+# ── LRU cache ────────────────────────────────────────────────────────────────
 
-
-import threading  # noqa: E402
-
-# LRU memo for the Ollama HTTP call. Each call is ~25 ms over a
-# local socket; duplicate queries within a session (bench runs,
-# the same /retrieve hit twice, RRF signals re-running across
-# parallel workers) skip the round-trip entirely. 512 entries is
-# ~1.5 MB at 768 float32 per vector.
 _EMBED_CACHE_MAX = 512
 _embed_cache: "dict[str, list[float]]" = {}
 _embed_cache_order: list[str] = []
@@ -72,6 +63,9 @@ def _embed_cache_clear() -> None:
         _embed_cache_order.clear()
 
 
+# ── Core functions ────────────────────────────────────────────────────────────
+
+
 def embed(text: str) -> list[float]:
     """Generate embedding via Ollama nomic-embed-text.
 
@@ -98,7 +92,10 @@ def embed(text: str) -> list[float]:
 def embed_batch(texts: list[str]) -> list[list[float]]:
     """Batch embed a list of texts.
 
-    Uses Ollama /api/embed with list input.
+    Uses Ollama /api/embeddings with "prompt" field (single string).
+    Ollama's /api/embeddings does not support true batching - we call
+    sequentially for each text.
+
     Empty/whitespace texts are replaced with zero vectors.
 
     Returns:
@@ -110,47 +107,42 @@ def embed_batch(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
 
-    # Replace empty strings with a placeholder so Ollama still returns positionally
-    safe_texts = [t if (t and t.strip()) else " " for t in texts]
+    results_list: list[list[float]] = []
+    for i, txt in enumerate(texts):
+        # Return zero vector for empty/whitespace strings to preserve contract
+        if not txt or not txt.strip():
+            results_list.append([0.0] * EMBEDDING_DIM)
+            continue
 
-    payload = json.dumps(
-        {"model": EMBEDDING_MODEL, "input": safe_texts}
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        _EMBED_URL,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
-            data = json.loads(resp.read())
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"[nima_core.embeddings] Ollama unreachable at {_EMBED_URL}: {exc}"
-        ) from exc
-    except Exception as exc:
-        raise RuntimeError(
-            f"[nima_core.embeddings] Embedding request failed: {exc}"
-        ) from exc
-
-    embeddings = data.get("embeddings")
-    if not embeddings:
-        raise RuntimeError(
-            f"[nima_core.embeddings] Unexpected Ollama response (no 'embeddings' key): {data}"
+        payload = json.dumps(
+            {"model": EMBEDDING_MODEL, "prompt": txt}
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            _EMBED_URL,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
         )
+        try:
+            with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+                data = json.loads(resp.read())
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"[nima_core.embeddings] Ollama unreachable at {_EMBED_URL}: {exc}"
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(
+                f"[nima_core.embeddings] Embedding request failed: {exc}"
+            ) from exc
 
-    # Zero out embeddings that corresponded to originally empty texts
-    result: list[list[float]] = []
-    for i, emb in enumerate(embeddings):
-        if not texts[i] or not texts[i].strip():
-            result.append([0.0] * EMBEDDING_DIM)
-        else:
-            result.append(list(emb))
+        embedding = data.get("embedding")
+        if not embedding:
+            raise RuntimeError(
+                f"[nima_core.embeddings] Ollama returned empty embedding: {data}"
+            )
+        results_list.append(list(embedding))
 
-    return result
+    return results_list
 
 
 def embed_to_bytes(text: str) -> bytes:
