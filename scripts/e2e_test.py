@@ -163,21 +163,6 @@ try:
 except Exception as e:
     report("MiniMax-M2.5 call", False, str(e)[:200])
 
-# OmniCoder on ddorta (opt-in — requires NIMA_OMNICODER_URL env var)
-omnicoder_url = os.environ.get("NIMA_OMNICODER_URL")
-if not omnicoder_url:
-    report("OmniCoder (ddorta)", True, "skipped — NIMA_OMNICODER_URL not set")
-else:
-    try:
-        import requests
-        r = requests.post(omnicoder_url, timeout=30,
-            json={"model": "zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest",
-                  "messages": [{"role": "user", "content": "Reply with OMNI_OK only."}],
-                  "stream": False, "options": {"num_think": 0}})
-        text = r.json().get("message", {}).get("content", "").strip()
-        report("OmniCoder (ddorta)", "OMNI_OK" in text, text[:60])
-    except Exception as e:
-        report("OmniCoder (ddorta)", False, str(e)[:200])
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 5. API SERVER
@@ -244,12 +229,12 @@ asyncio.run(api_test())
 # ═══════════════════════════════════════════════════════════════════════════════
 # 6. NER EXTRACTION
 # ═══════════════════════════════════════════════════════════════════════════════
-print("\n━━━ 6. NER Extraction (OmniCoder) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+print("\n━━━ 6. NER Extraction ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 time.sleep(12)  # Wait for async extraction
 conn = db_conn()
 ner_complete = row_count("ner_extraction_log")
-omni_entities = conn.execute(
-    "SELECT COUNT(*) FROM entities WHERE extraction_method='omnicoder_live'").fetchone()[0]
+ner_entities = conn.execute(
+    "SELECT COUNT(*) FROM entities WHERE extraction_method != 'keyword'").fetchone()[0]
 relations = conn.execute("SELECT COUNT(*) FROM knowledge_relations").fetchone()[0]
 complete = conn.execute(
     "SELECT COUNT(*) FROM ner_extraction_log WHERE status='complete'").fetchone()[0]
@@ -258,7 +243,7 @@ failed = conn.execute(
 
 report("NER complete extractions", complete > 0, f"{complete}")
 report("NER failed extractions", True, f"{failed} (tolerable if recent fixes applied)")
-report("OmniCoder entities", omni_entities > 0, f"{omni_entities} entities")
+report("NER entities", ner_entities > 0, f"{ner_entities} entities")
 report("Knowledge relations", relations > 0, f"{relations} relations")
 
 # Show sample
@@ -268,7 +253,7 @@ try:
         FROM knowledge_relations kr
         JOIN entities e1 ON kr.source_entity_id=e1.id
         JOIN entities e2 ON kr.target_entity_id=e2.id
-        WHERE e1.extraction_method='omnicoder_live'
+        WHERE e1.extraction_method != 'keyword'
         LIMIT 6
     """).fetchall()
     for r in rows:
