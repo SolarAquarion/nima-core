@@ -221,17 +221,19 @@ class ProfileManager:
         self,
         db_path: Optional[str] = None,
         api_key: Optional[str] = None,
-        model: str = "claude-haiku-4-5-20251001",
+        model: Optional[str] = None,
     ) -> None:
+        from nima_core.llm_config import resolve_llm_config
+        llm_cfg = resolve_llm_config(model=model)
         self._db_path = db_path or str(Path(get_db_path()).parent / "profiles.sqlite")
-        self._model = model
-        self._api_key = api_key or self._resolve_api_key()
+        self._model = llm_cfg.model
+        self._api_key = api_key or llm_cfg.api_key or self._resolve_api_key()
         self._available = bool(self._api_key)
         self._ensure_db()
 
         if not self._available:
             logger.warning(
-                "[profile_mgr] No Anthropic API key — profile extraction disabled"
+                "[profile_mgr] No API key — profile extraction disabled"
             )
 
     # ------------------------------------------------------------------

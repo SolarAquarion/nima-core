@@ -124,7 +124,7 @@ class BoundaryDetector:
         message_limit: int = DEFAULT_MESSAGE_LIMIT,
         enable_llm_detection: bool = True,
         api_key: Optional[str] = None,
-        model: str = "claude-haiku-4-5-20251001",
+        model: Optional[str] = None,
         db_path: Optional[str] = None,
     ) -> None:
         """
@@ -139,8 +139,9 @@ class BoundaryDetector:
         self.token_limit = token_limit
         self.message_limit = message_limit
         self.enable_llm_detection = enable_llm_detection
-        self._model = model
-        self._api_key = api_key or self._resolve_api_key()
+        llm_cfg = resolve_llm_config(model=model)
+        self._model = llm_cfg.model
+        self._api_key = api_key or llm_cfg.api_key or self._resolve_api_key()
         self._llm_available = bool(self._api_key) and enable_llm_detection
         self._db_path = db_path or str(
             Path(get_db_path()).parent / "conv_buffers.sqlite"

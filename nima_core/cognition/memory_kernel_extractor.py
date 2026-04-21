@@ -253,17 +253,19 @@ class MemCellExtractor:
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "claude-haiku-4-5-20251001",
+        model: Optional[str] = None,
         db_path: Optional[str] = None,
     ) -> None:
         """
         Args:
-            api_key:  Anthropic API key. Resolved via doppler or env if not provided.
-            model:    Claude model to use for extraction.
+            api_key:  API key (Anthropic/OpenAI/Ollama). Resolved via env if not provided.
+            model:    LLM model to use for extraction.
             db_path:  Path to nima.db for storing extracted fields.
         """
-        self._model = model
-        self._api_key = api_key or self._resolve_api_key()
+        from nima_core.llm_config import resolve_llm_config
+        llm_cfg = resolve_llm_config(model=model)
+        self._model = llm_cfg.model
+        self._api_key = api_key or llm_cfg.api_key or self._resolve_api_key()
         from nima_core.config import NIMA_DB_PATH
         self._db_path = db_path or str(NIMA_DB_PATH)
         self._available = bool(self._api_key)
