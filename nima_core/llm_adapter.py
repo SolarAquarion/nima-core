@@ -311,7 +311,35 @@ class LLMClient:
         except Exception:
             pass
 
-        # If provider prepended preamble text before JSON, recover the first
+        # 5. Truncation recovery: if JSON starts with { or [ but is missing
+        # closing delimiters, attempt to append common suffixes (small models
+        # often hit token limits mid-object).
+        if cleaned.startswith("{") and cleaned.count("{") > cleaned.count("}"):
+            for suffix in ["}]}", "}]", "}"]:
+                try:
+                    json.loads(cleaned + suffix)
+                    cleaned = cleaned + suffix
+                    break
+                except (json.JSONDecodeError, ValueError):
+                    continue
+        elif cleaned.startswith("[") and cleaned.count("[") > cleaned.count("]"):
+            for suffix in ["]}", "]"]:
+                try:
+                    json.loads(cleaned + suffix)
+                    cleaned = cleaned + suffix
+                    break
+                except (json.JSONDecodeError, ValueError):
+                    continue
+
+        # If truncation recovery produced valid JSON, return immediately
+        # so step 6 doesn't slice a valid array into an object.
+        try:
+            json.loads(cleaned)
+            return cleaned.strip()
+        except Exception:
+            pass
+
+        # 6. If provider prepended preamble text before JSON, recover the first
         # top-level JSON by slicing from the first '{' to the last '}'.
         first = cleaned.find("{")
         last = cleaned.rfind("}")

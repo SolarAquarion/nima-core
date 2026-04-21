@@ -57,12 +57,15 @@ load_nima_env()
 
 def _openai_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
     base = base_url.rstrip("/")
+    headers = {"Content-Type": APPLICATION_JSON}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     return {
         "provider": "openai",
         "base_url": base,
         "model": model,
         "key": key,
-        "headers": {"Authorization": f"Bearer {key}", "Content-Type": APPLICATION_JSON},
+        "headers": headers,
         "endpoint": f"{base}/chat/completions",
         "response_path": ["choices", 0, "message", "content"],
     }
@@ -82,12 +85,15 @@ def _find_text_block(content: list) -> str:
 def _anthropic_config(key: str, base_url: str, model: str) -> Dict[str, Any]:
     base = base_url.rstrip("/")
     endpoint = (base + "/messages") if base.endswith("/v1") else (base + "/v1/messages")
+    headers = {"anthropic-version": "2023-06-01", "content-type": APPLICATION_JSON}
+    if key:
+        headers["x-api-key"] = key
     return {
         "provider": "anthropic",
         "base_url": base,
         "model": model,
         "key": key,
-        "headers": {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": APPLICATION_JSON},
+        "headers": headers,
         "endpoint": endpoint,
         "response_path": ["content"],
     }
@@ -103,7 +109,11 @@ def get_llm_config(
         model=model_override,
         api_key=api_key,
     )
-    if not resolved.api_key:
+    base_url = (resolved.base_url or "").lower()
+    is_local = resolved.provider in ("ollama", "vllm") or any(
+        h in base_url for h in ("localhost", "127.0.0.1", "ollama")
+    )
+    if not resolved.api_key and not is_local:
         return None
     if resolved.provider == "anthropic":
         return _anthropic_config(resolved.api_key, resolved.base_url, resolved.model)

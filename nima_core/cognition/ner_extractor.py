@@ -103,8 +103,9 @@ class NERExtractor:
             {"role": "user", "content": user_msg},
         ]
 
-        # Token budget: cap * ~40 tokens/entity + relations buffer
-        max_tokens = min(512 + cap * 30, 1024)
+        # Token budget: cap * ~80 tokens/entity + relations buffer
+        # Small models (e.g. ministral-3:8b) need extra headroom for verbose JSON
+        max_tokens = min(2048 + cap * 80, 4096)
 
         last_error = None
         for attempt in range(self.max_retries + 1):
