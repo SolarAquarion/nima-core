@@ -308,6 +308,37 @@ class ProfileManager:
         """Get compressed profile summary for context injection."""
         return self.load(user_id).get_summary(max_facts=max_facts)
 
+    def get_top_facts(self, user_id: str, max_facts: int = 10) -> List[Dict[str, Any]]:
+        """Get top profile facts for /retrieve injection."""
+        profile = self.load(user_id)
+        facts = profile.facts or []
+        # Wire Issue 15: filter empty/invalid facts and normalize confidence
+        # to floats before sorting — prevents crashes on bad data and ensures
+        # invalid facts cannot displace valid ones.
+        def _normalize_confidence(val):
+            if isinstance(val, (int, float)):
+                return float(val)
+            if isinstance(val, str):
+                try:
+                    return float(val)
+                except ValueError:
+                    return 0.0
+            return 0.0
+
+        cleaned = [
+            {
+                "fact": str(f.get("fact", "")),
+                "confidence": _normalize_confidence(f.get("confidence")),
+            }
+            for f in facts
+            if f and f.get("fact")
+        ]
+        cleaned.sort(key=lambda f: f["confidence"], reverse=True)
+        return [
+            {"fact": f["fact"], "confidence": f["confidence"], "source": "profile"}
+            for f in cleaned[:max_facts]
+        ]
+
     def seed_from_user_md(self, user_md_path: str, user_id: str = "nova") -> bool:
         """
         Seed the profile from an existing USER.md file.

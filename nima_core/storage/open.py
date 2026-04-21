@@ -252,13 +252,42 @@ def writer_lock(
     """
     path = lock_path or _writer_lock_path()
 
-    # O_CREAT so concurrent first-run doesn't race; O_RDWR so we can
-    # write our PID for diagnostics. Never truncate — holders of the
-    # lock must see a stable file.
-    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
+    def _open_lock_fd(p: Path) -> int:
+        # O_CREAT so concurrent first-run doesn't race; O_RDWR so we can
+        # write our PID for diagnostics. Never truncate — holders of the
+        # lock must see a stable file.
+        fd = os.open(str(p), os.O_RDWR | os.O_CREAT, 0o644)
+        # FD_CLOEXEC: prevent child processes (subprocess.Popen, fork) from
+        # inheriting this fd. An inherited flock fd keeps the lock alive
+        # after the parent dies, which is the root cause of stale locks.
+        try:
+            import fcntl as _fcntl_mod
+            flags = _fcntl_mod.fcntl(fd, _fcntl_mod.F_GETFD)
+            _fcntl_mod.fcntl(fd, _fcntl_mod.F_SETFD, flags | _fcntl_mod.FD_CLOEXEC)
+        except (ImportError, OSError):
+            pass  # Windows / fallback — best-effort
+        return fd
 
+    def _read_holder_pid(p: Path) -> Optional[int]:
+        try:
+            raw = p.read_text(encoding="utf-8").strip()
+            return int(raw) if raw else None
+        except (OSError, ValueError):
+            return None
+
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True  # no permission to signal = process exists
+
+    fd = _open_lock_fd(path)
     deadline = time.monotonic() + max(0.0, timeout)
     acquired = False
+    stale_rotated = False
     try:
         while True:
             try:
@@ -269,20 +298,48 @@ def writer_lock(
                 if not _is_lock_contention(_lock_exc):
                     raise
                 if time.monotonic() >= deadline:
-                    # Surface who currently holds the lock so the
-                    # operator knows what to stop.
-                    try:
-                        with open(path, "r", encoding="utf-8") as h:
-                            holder = h.read().strip() or "unknown"
-                    except OSError:
-                        holder = "unknown"
+                    holder_pid = _read_holder_pid(path)
+                    holder = str(holder_pid) if holder_pid else "unknown"
+                    # Auto-recover: if the holder PID is dead, the flock
+                    # may be stuck on an inherited fd (fork-inherited
+                    # file descriptions keep flocks alive after the
+                    # parent exits). Rotate the lock file so we get a
+                    # fresh inode — inherited fds still point to the old
+                    # inode and cannot block us on the new one.
+                    if holder_pid and not _pid_alive(holder_pid) and not stale_rotated:
+                        logger.warning(
+                            "writer_lock: stale lock from dead PID %d — rotating %s",
+                            holder_pid, path,
+                        )
+                        # Wire Issue 17: verify flock is actually gone before
+                        # rotating — try non-blocking acquire on the current fd.
+                        # If EWOULDBLOCK, the lock is still live (fork-inherited fd
+                        # from a sibling we can't see); don't rotate in that case.
+                        try:
+                            _flock_exclusive_nb(fd)
+                            # We got the lock — nothing is actually blocking us;
+                            # the prior holder simply exited. No rotation needed.
+                            acquired = True
+                            break
+                        except OSError:
+                            pass  # lock still held — safe to rotate
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                        try:
+                            path.unlink()
+                        except OSError:
+                            pass
+                        fd = _open_lock_fd(path)
+                        stale_rotated = True
+                        deadline = time.monotonic() + 5.0  # short retry window
+                        continue
                     raise TimeoutError(
                         f"writer_lock: could not acquire {path} within "
                         f"{timeout:.0f}s (held by pid {holder}). "
                         "Stop the other writer or raise the timeout."
-                    ) from None  # suppress BlockingIOError chain — the
-                    # timeout is the intended exception, not an error
-                    # that occurred WHILE handling another.
+                    ) from None
                 time.sleep(0.2)
 
         # Record our PID so doctor/other observers can report who

@@ -9,13 +9,13 @@ from typing import Dict
 class SQLiteConnectionPool:
     """Thread-safe SQLite connection pool with WAL mode support."""
 
-    def __init__(self, db_path: str, max_connections: int = 5, timeout: float = 30.0):
+    def __init__(self, db_path: str, max_connections: int = 10, timeout: float = 30.0):
         """
         Initialize the connection pool.
-        
+
         Args:
             db_path: Path to the SQLite database file
-            max_connections: Maximum number of connections in the pool (default 5)
+            max_connections: Maximum number of connections in the pool (default 10)
             timeout: Connection timeout in seconds (default 30)
         """
         self._db_path = db_path
@@ -134,15 +134,15 @@ _pools: Dict[str, SQLiteConnectionPool] = {}
 _pools_lock = threading.Lock()
 
 
-def get_pool(db_path: str, max_connections: int = 5, timeout: float = 30.0) -> SQLiteConnectionPool:
+def get_pool(db_path: str, max_connections: int = 10, timeout: float = 30.0) -> SQLiteConnectionPool:
     """
     Get or create a connection pool for the given database path.
-    
+
     Args:
         db_path: Path to the SQLite database file
-        max_connections: Maximum number of connections (default 5)
+        max_connections: Maximum number of connections (default 10)
         timeout: Connection timeout in seconds (default 30)
-    
+
     Returns:
         The SQLiteConnectionPool instance
     """

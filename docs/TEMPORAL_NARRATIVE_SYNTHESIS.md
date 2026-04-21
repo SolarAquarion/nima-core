@@ -190,7 +190,7 @@ The synthesizer is wired into NIMA's dream consolidation pipeline. Every night, 
 1. Collects recent memories (last 24h or since last run)
 2. Groups them by topic/domain
 3. Calls `TemporalNarrativeSynthesizer.synthesize()` for each group
-4. Stores the resulting narrative arcs back into memory as `hall_discoveries`
+4. Stores the resulting narrative arcs back into memory as `discoveries`
 
 ```python
 # Inside DreamConsolidator
@@ -267,7 +267,7 @@ The Temporal Narrative Synthesizer is part of the **Dream Engine** — NIMA's ni
 2. Pattern detection
 3. NER enrichment
 
-The synthesizer receives the output of pattern detection (grouped memories by topic) and produces narrative arcs that are then stored as high-level `hall_discoveries` memories.
+The synthesizer receives the output of pattern detection (grouped memories by topic) and produces narrative arcs that are then stored as high-level `discoveries` memories.
 
 ```
 Dream Consolidation Flow:

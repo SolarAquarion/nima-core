@@ -117,6 +117,12 @@
       },
       "baseline": {
         "description": "Affect baseline: archetype name (string) or 7-element array"
+      },
+      "formatMode": {
+        "type": "string",
+        "enum": ["raw", "structured", "hybrid", "compact"],
+        "default": "hybrid",
+        "description": "Wire Issue 1: structured context format mode for memory injection. hybrid=entity map + relationship web + annotated memory blocks"
       }
     }
   },

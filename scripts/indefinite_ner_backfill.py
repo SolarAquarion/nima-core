@@ -57,11 +57,19 @@ def get_pending_count() -> int:
     return count
 
 
-def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
+def run_backfill_batch(
+    batch_size: int = 100,
+    last_id: int = 0,
+    min_confidence: float = 0.7,
+    max_entities: int = 10,
+) -> tuple:
     """Run NER backfill on a batch of memories using cursor-based pagination.
-    
-    Returns (stats dict, last_seen_id). Pass last_seen_id as last_id on the
-    next call. Returns last_id unchanged when no eligible rows remain.
+
+    LLM inference runs WITHOUT the cross-process writer lock; the lock is
+    acquired only for the DB-write phase. This drops average lock-hold time
+    from ~100s (50 sequential LLM calls) to ~1-2s (batch DB commit).
+
+    Returns (stats dict, last_seen_id).
     """
     import hashlib
     from nima_core.cognition.ner_extractor import NERExtractor
@@ -71,6 +79,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
         upsert_entity, upsert_edge, link_memory_to_entity,
         log_extraction, mark_enriched,
     )
+    from nima_core.storage.db_health import with_writer_lock, db_path_of
 
     stats = {
         "processed": 0,
@@ -79,7 +88,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
         "failed": 0,
     }
 
-    extractor = NERExtractor()
+    extractor = NERExtractor(max_entities=max_entities, min_confidence=min_confidence)
     conn = open_nima_db(NIMA_DB_PATH)
 
     rows = fetch_as_dicts(
@@ -100,126 +109,136 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
         conn.close()
         return stats, last_id
 
-    logger.info(f"Processing batch of {len(rows)} memories (after id: {last_id})...")
+    logger.info(f"Processing batch of {len(rows)} memories (after id: {last_id}, conf>={min_confidence}, cap={max_entities})...")
     last_seen_id = last_id
 
+    # ── Phase 1: LLM inference (no lock held) ──────────────────────────────
+    llm_results: list[dict] = []
     for i, row in enumerate(rows):
         memory_id = row["id"]
         text = row["text"]
         last_seen_id = memory_id
-
         try:
             start = time.perf_counter()
             result = extractor.extract(text, NIMA_ONTOLOGY)
             latency_ms = int((time.perf_counter() - start) * 1000)
-
-            entities = result.get("entities", [])
-            relations = result.get("relations", [])
-
-            # Persist extracted graph data. Use sha256 prefix to match
-            # incremental_enrichment / consolidator / ner_backfill — diverging
-            # hash algorithms cause duplicate ner_extraction_log rows.
-            text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
-            entity_id_map: dict = {}
-            entities_added = 0
-            relations_added = 0
-            # Wrap the whole per-memory persist bundle in a single writer
-            # lock — entity upserts + link + edge + log_extraction +
-            # ner_status update + mark_enriched + commit are all one
-            # logical unit. RLock means the helpers' own `_writer` wraps
-            # re-enter cheaply.
-            from nima_core.storage.db_health import with_writer_lock, db_path_of
-            try:
-              with with_writer_lock(db_path=db_path_of(conn)):
-                for ent in entities:
-                    ename = ent.get("name", "")
-                    etype = ent.get("type", "Entity")
-                    if not ename:
-                        continue
-                    eid, _ = upsert_entity(conn, ename, etype)
-                    entity_id_map[ename.lower()] = eid
-                    # role=etype.lower() matches the canonical pipeline in
-                    # consolidator.py / incremental_enrichment.py so downstream
-                    # retrieval sees consistent role labels.
-                    if link_memory_to_entity(conn, memory_id, eid, role=etype.lower()):
-                        entities_added += 1
-
-                for rel in relations:
-                    src = rel.get("source", "").lower()
-                    tgt = rel.get("target", "").lower()
-                    rtype = rel.get("type", "RELATED_TO")
-                    src_id = entity_id_map.get(src)
-                    tgt_id = entity_id_map.get(tgt)
-                    if src_id and tgt_id:
-                        upsert_edge(conn, src_id, tgt_id, rtype)
-                        relations_added += 1
-
-                log_extraction(
-                    conn, memory_id, text_hash,
-                    entities_found=len(entities),
-                    relations_found=len(relations),
-                    model_used=NIMA_LLM_MODEL or "unknown",
-                    latency_ms=latency_ms,
-                    status="success",
-                    entities_added=entities_added,
-                    relations_added=relations_added,
-                )
-                # ner_status='enriched' (not 'success'): the enrichment worker
-                # in server.py scans ner_status != 'enriched' to decide what
-                # needs NER. Anything else re-fires the pipeline needlessly.
-                conn.execute(
-                    "UPDATE memory_nodes SET ner_status = 'enriched' WHERE id = ?",
-                    (memory_id,),
-                )
-                mark_enriched(conn, memory_id)
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-
-            stats["processed"] += 1
-            stats["entities_found"] += len(entities)
-            stats["relations_found"] += len(relations)
-
+            llm_results.append({
+                "row": row,
+                "result": result,
+                "latency_ms": latency_ms,
+                "error": None,
+            })
             if (i + 1) % 10 == 0:
-                logger.info(f"  [{i+1}/{len(rows)}] Memory {memory_id}: {len(entities)} entities, {len(relations)} relations ({latency_ms}ms)")
-
+                logger.info(
+                    f"  [{i+1}/{len(rows)}] Memory {memory_id}: "
+                    f"{len(result.get('entities',[]))} entities, "
+                    f"{len(result.get('relations',[]))} relations ({latency_ms}ms)"
+                )
         except Exception as e:
-            stats["failed"] += 1
-            logger.error(f"  Memory {memory_id} failed: {e}")
-            try:
-                # Mirror the success-path audit: record the failure in
-                # ner_extraction_log so overnight diagnostics see it too.
-                _err_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
-                log_extraction(
-                    conn,
-                    memory_id,
-                    _err_hash,
-                    entities_found=0,
-                    relations_found=0,
-                    model_used=NIMA_LLM_MODEL or "unknown",
-                    latency_ms=0,
-                    status="error",
-                    error=str(e)[:500],
-                    entities_added=0,
-                    relations_added=0,
-                )
-                conn.execute(
-                    "UPDATE memory_nodes SET ner_status = 'error' WHERE id = ?",
-                    (memory_id,),
-                )
-                conn.commit()
-            except Exception:
-                pass
+            logger.error(f"  LLM failed for memory {memory_id}: {e}")
+            llm_results.append({"row": row, "result": None, "latency_ms": 0, "error": str(e)})
 
-    conn.close()
+    # ── Phase 2: DB writes (lock held only for this phase) ─────────────────
+    try:
+        with with_writer_lock(db_path=db_path_of(conn)):
+            for item in llm_results:
+                row = item["row"]
+                memory_id = row["id"]
+                text = row["text"]
+                text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
+
+                if item["error"] or item["result"] is None:
+                    try:
+                        log_extraction(
+                            conn, memory_id, text_hash,
+                            entities_found=0, relations_found=0,
+                            model_used=NIMA_LLM_MODEL or "unknown",
+                            latency_ms=0, status="error",
+                            error=(item["error"] or "unknown")[:500],
+                            entities_added=0, relations_added=0,
+                        )
+                        conn.execute(
+                            "UPDATE memory_nodes SET ner_status = 'error' WHERE id = ?",
+                            (memory_id,),
+                        )
+                        stats["failed"] += 1
+                    except Exception as exc:
+                        # Wire Issue 19: log exceptions instead of silent pass —
+                        # swallowed errors make DB write failures invisible.
+                        logger.error(
+                            "[indefinite_ner_backfill] failed to persist NER result for memory %s: %s",
+                            memory_id, exc,
+                        )
+                    continue
+
+                entities = item["result"].get("entities", [])
+                relations = item["result"].get("relations", [])
+                latency_ms = item["latency_ms"]
+                entity_id_map: dict = {}
+                entities_added = 0
+                relations_added = 0
+
+                try:
+                    for ent in entities:
+                        ename = ent.get("name", "")
+                        etype = ent.get("type", "Entity")
+                        if not ename:
+                            continue
+                        eid, _ = upsert_entity(conn, ename, etype)
+                        entity_id_map[ename.lower()] = eid
+                        if link_memory_to_entity(conn, memory_id, eid, role=etype.lower()):
+                            entities_added += 1
+
+                    for rel in relations:
+                        src = rel.get("source", "").lower()
+                        tgt = rel.get("target", "").lower()
+                        rtype = rel.get("type", "RELATED_TO")
+                        src_id = entity_id_map.get(src)
+                        tgt_id = entity_id_map.get(tgt)
+                        if src_id and tgt_id:
+                            upsert_edge(conn, src_id, tgt_id, rtype)
+                            relations_added += 1
+
+                    log_extraction(
+                        conn, memory_id, text_hash,
+                        entities_found=len(entities),
+                        relations_found=len(relations),
+                        model_used=NIMA_LLM_MODEL or "unknown",
+                        latency_ms=latency_ms,
+                        status="success",
+                        entities_added=entities_added,
+                        relations_added=relations_added,
+                    )
+                    conn.execute(
+                        "UPDATE memory_nodes SET ner_status = 'enriched' WHERE id = ?",
+                        (memory_id,),
+                    )
+                    mark_enriched(conn, memory_id)
+
+                    stats["processed"] += 1
+                    stats["entities_found"] += len(entities)
+                    stats["relations_found"] += len(relations)
+                except Exception as e:
+                    logger.error(f"  DB write failed for memory {memory_id}: {e}")
+                    stats["failed"] += 1
+
+            conn.commit()
+    except Exception as e:
+        logger.error(f"Batch DB write failed: {e}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
     return stats, last_seen_id
 
 
 def main():
     parser = argparse.ArgumentParser(description="Indefinite NER Backfill - Run all night")
     parser.add_argument("--batch-size", "-b", type=int, default=50, help="Batch size")
-    parser.add_argument("--sleep", "-s", type=int, default=30, help="Seconds to sleep between batches")
+    parser.add_argument("--sleep", "-s", type=int, default=5, help="Seconds to sleep between batches")
     parser.add_argument("--sleep-empty", type=int, default=300, help="Seconds to sleep when no work found")
     parser.add_argument(
         "--lock-timeout",
@@ -227,20 +246,32 @@ def main():
         default=60.0,
         help="Seconds to wait for the cross-process writer lock before bailing",
     )
+    parser.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.7,
+        help="Minimum confidence score to keep an entity/relation (0.0-1.0)",
+    )
+    parser.add_argument(
+        "--max-entities",
+        type=int,
+        default=10,
+        help="Maximum entities to extract per memory",
+    )
     args = parser.parse_args()
 
     _run_indefinite(args)
 
 
 def _run_indefinite(args):
-    from nima_core.storage import writer_lock
-
     logger.info("=" * 70)
     logger.info("INDEFINITE NER BACKFILL - ALL NIGHT MODE")
     logger.info("=" * 70)
     logger.info(f"Model: {NIMA_LLM_MODEL}")
     logger.info(f"Database: {NIMA_DB_PATH}")
     logger.info(f"Batch size: {args.batch_size}")
+    logger.info(f"Min confidence: {args.min_confidence}")
+    logger.info(f"Max entities/memory: {args.max_entities}")
     logger.info(f"Sleep between batches: {args.sleep}s")
     logger.info(f"Sleep when empty: {args.sleep_empty}s")
     logger.info("Press Ctrl+C to stop")
@@ -281,10 +312,14 @@ def _run_indefinite(args):
             logger.info(f"🌙 {'='*70}")
 
             batch_start = time.time()
-            # Hold writer_lock ONLY for the batch itself. Releasing it before
-            # the inter-batch sleep lets migrations acquire the lock while we wait.
-            with writer_lock(timeout=args.lock_timeout):
-                stats, last_id = run_backfill_batch(batch_size=args.batch_size, last_id=last_id)
+            # LLM inference is now outside the cross-process writer lock;
+            # run_backfill_batch acquires it only for the DB-write phase.
+            stats, last_id = run_backfill_batch(
+                batch_size=args.batch_size,
+                last_id=last_id,
+                min_confidence=args.min_confidence,
+                max_entities=args.max_entities,
+            )
             batch_elapsed = time.time() - batch_start
 
             # Accumulate stats

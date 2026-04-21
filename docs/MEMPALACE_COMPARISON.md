@@ -88,11 +88,11 @@ WING (person / project)
   └─ HALL (memory type corridor)
 
 HALLS (universal across all wings):
-  hall_facts       — decisions made, choices locked in
-  hall_events      — sessions, milestones, debugging
-  hall_discoveries — breakthroughs, new insights
-  hall_preferences — habits, likes, opinions
-  hall_advice      — recommendations and solutions
+  facts       — decisions made, choices locked in
+  events      — sessions, milestones, debugging
+  discoveries — breakthroughs, new insights
+  preferences — habits, likes, opinions
+  advice      — recommendations and solutions
 
 TUNNELS — automatic cross-lobe connections:
   When the same region name appears in different lobes, a tunnel connects them.
@@ -219,11 +219,11 @@ AAAK is not a compression algorithm in the traditional sense (not Huffman or LZ)
 **MemPalace halls (universal memory types):**
 | Hall | Content |
 |------|---------|
-| `hall_facts` | Decisions made, choices locked in |
-| `hall_events` | Sessions, milestones, debugging |
-| `hall_discoveries` | Breakthroughs, new insights |
-| `hall_preferences` | Habits, likes, opinions |
-| `hall_advice` | Recommendations and solutions |
+| `facts` | Decisions made, choices locked in |
+| `events` | Sessions, milestones, debugging |
+| `discoveries` | Breakthroughs, new insights |
+| `preferences` | Habits, likes, opinions |
+| `advice` | Recommendations and solutions |
 
 **NIMA layers (cognitive tiers):**
 | Layer | Content |

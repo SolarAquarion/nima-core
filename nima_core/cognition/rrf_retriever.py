@@ -32,7 +32,6 @@ Date: 2026-03-27
 
 import concurrent.futures
 import logging
-import os
 import re
 import sqlite3
 import struct
@@ -40,7 +39,7 @@ import threading
 import time as _perf_time
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple, Union
+from typing import ClassVar, Dict, List, Optional, Set, Tuple, Union
 
 from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
 from nima_core.cognition.embedding_cache import get_embedding_cache
@@ -388,6 +387,8 @@ class RRFRetriever:
         response_pattern_top_k: int = 40,
         emotional_top_k: int = 40,
         parallel: bool = True,
+        keyword_first: bool = True,
+        keyword_vector_threshold: int = 8,
     ) -> None:
         """
         Args:
@@ -400,6 +401,14 @@ class RRFRetriever:
             response_pattern_top_k: Max candidates from learned response patterns.
             emotional_top_k:        Max candidates from emotional resonance retrieval.
             parallel:      Run retrieval sources concurrently.
+            keyword_first:  Run keyword FTS5 synchronously in the main thread
+                           first; use its top-N IDs to constrain/shortcut vector
+                           search. Trades slight latency for much better recall on
+                           queries with specific terms. Default True.
+            keyword_vector_threshold: When keyword finds ≥ this many hits, skip
+                           vector search entirely and return keyword results as
+                           the primary signal. Set lower for more keyword reliance,
+                           higher for more semantic depth. Default 20.
         """
         self._k = k
         self._vector_top_k = vector_top_k
@@ -408,6 +417,8 @@ class RRFRetriever:
         self._response_pattern_top_k = response_pattern_top_k
         self._emotional_top_k = emotional_top_k
         self._parallel = parallel
+        self._keyword_first = keyword_first
+        self._keyword_vector_threshold = keyword_vector_threshold
         self._db_path = str(graph_db or fts_db or NIMA_DB_PATH)
 
         # Sub-retrievers
@@ -419,7 +430,9 @@ class RRFRetriever:
         self._cortical_filter = CorticalFilterEngine()
         self._hippocampal_builder = HippocampalQueryBuilder()
 
-        # Persistent executor for parallel signal fan-out.
+        # Wire Issue 25: cache layer mapping to avoid a DB round-trip every retrieve
+        self._layer_cache: Dict[int, Tuple[str, float]] = {}  # memory_id → (layer, cached_at)
+        self._layer_cache_ttl = 30.0  # seconds
         #
         # Lazily constructed. Kept for the lifetime of the retriever
         # because ``ThreadPoolExecutor.__exit__`` calls
@@ -506,7 +519,10 @@ class RRFRetriever:
         """
         try:
             cache = get_embedding_cache(self._db_path)
+            # Force load now so the first user request doesn't pay
+            # the ~180ms cold-path cost of loading 33k embeddings.
             cache.load_or_refresh()
+            logger.debug("[rrf_retriever] prewarm: embedding_cache loaded %d rows", cache.row_count)
         except Exception as exc:
             logger.debug("[rrf_retriever] prewarm cache failed: %s", exc)
         # Kick the pool so worker threads exist before the first real submit.
@@ -531,9 +547,9 @@ class RRFRetriever:
             with self._pool_lock:
                 if self._pool is None:
                     self._pool = concurrent.futures.ThreadPoolExecutor(
-                        max_workers=12,
-                        thread_name_prefix="rrf-fast",
-                    )
+                        max_workers=24,  # Increased for concurrent burst: keyword-first means
+                        thread_name_prefix="rrf-fast",  # graph/hebbian fire after vector resolves,
+                    )  # so we need more headroom for the fan-out
         return self._pool
 
     def _get_slow_pool(self) -> concurrent.futures.ThreadPoolExecutor:
@@ -1380,6 +1396,9 @@ class RRFRetriever:
         # Downweight generic prompts (Issue 3 fix)
         fused = self._downweight_generic_prompts(fused)
 
+        # Boost consolidated/distilled layers over raw input/output turns
+        fused = self._apply_layer_boost(fused)
+
         return fused[:top_k]
 
     def retrieve_ids(
@@ -1456,62 +1475,117 @@ class RRFRetriever:
         spatial_ids: Optional[set] = None,
         query_vec: Optional[list] = None,
     ) -> Tuple[List[List[int]], Optional[int]]:
-        """Run all enabled retrieval methods concurrently.
+        """Run all enabled retrieval methods.
 
-        Uses a persistent ``ThreadPoolExecutor`` (see ``_get_pool``) so
-        this function never blocks on ``shutdown(wait=True)``. Stragglers
-        that exceed the wall-clock budget are orphaned — their threads
-        keep running but the caller returns immediately with whatever
-        signals finished in time.
+        When ``_keyword_first`` is True (default), keyword FTS5 runs
+        SYNCHRONOUSLY in the main thread first (~1 ms) and its top-K
+        results become the search space for vector search. This avoids
+        scanning all 33k memories when keyword already found targeted
+        hits — keyword recall for specific-term queries (e.g., "David
+        reminders") is often better than semantic search and 100× faster.
+
+        The signal ordering is:
+          1. keyword (sync, main thread) → keyword_ids
+          2. vector  (async, pool)       → scoped to keyword_ids if available
+          3. graph / hebbian (async, pool) → seeded from vector_ids
+          4. response_patterns / emotional (async, pool)
+          5. entity (async, pool)
+
+        If keyword finds ≥ ``_keyword_vector_threshold`` hits, vector
+        search is SKIPPED entirely (keyword results are returned directly).
+        This gives a sub-10ms first response for keyword-heavy queries.
         """
         pool = self._get_pool()
         ranked_lists: List[List[int]] = []
         entity_idx: Optional[int] = None
         futures: Dict[str, concurrent.futures.Future] = {}
+        keyword_ids: List[int] = []
 
+        # ── Fire embed on pool (runs in parallel with keyword main-thread) ──
+        embed_future: Optional[concurrent.futures.Future] = None
         if "vector" in enabled:
-            futures["vector"] = self._submit_signal(
-                pool, "vector", self._retrieve_vector,
-                query, self._vector_top_k, namespaces, spatial_ids, query_vec,
-            )
-        if "keyword" in enabled and self._keyword.available:
-            # Keyword FTS5 is on the same fast pool for now. The
-            # earlier pool split (slow_pool for keyword orphans)
-            # introduced a sqlite-vec / FTS5 concurrency race that
-            # segfaulted tests — to be revisited as follow-up.
-            futures["keyword"] = pool.submit(
-                self._timed_signal("keyword", self._keyword.retrieve),
-                query, self._keyword_top_k, namespaces,
-            )
-        # response_patterns and emotional both short-circuit to [] when
-        # the query has no detected affect. Detecting is ~0.01 ms,
-        # submitting to the pool is ~1 ms per future. Check once and
-        # only submit when there's something to do.
+            embed_future = pool.submit(lambda: embed(query))
+
+        # ── Keyword (synchronous, main thread) ─────────────────────────────
+        # Runs while embed computes on the pool. ~1 ms on 33k rows.
+        if self._keyword_first and "keyword" in enabled and self._keyword.available:
+            try:
+                keyword_ids = self._keyword.retrieve(
+                    query, self._keyword_top_k, namespaces,
+                )
+            except Exception as exc:
+                logger.debug("[rrf_retriever] keyword sync failed: %s", exc)
+
+            # Wire Issue 5: always contribute keyword_ids to ranked_lists when non-empty,
+            # even if below threshold — sub-threshold hits still narrow vector search
+            # and improve exact-match recall.
+            if keyword_ids:
+                ranked_lists.append(keyword_ids)
+
+        # ── Keyword hits → skip vector (keyword IS the vector signal) ────────
+        # Still fire remaining signals for RRF diversity, using keyword_ids
+        # as the graph/hebbian seed instead of vector_ids.
+        keyword_skip_vector = len(keyword_ids) >= self._keyword_vector_threshold
+
+        # ── Resolve embed + fire vector (blocking on embed) ──────────────────
+        vector_ids: List[int] = []
+        if "vector" in enabled:
+            if keyword_skip_vector:
+                # Skip vector entirely — keyword replaced it
+                pass
+            else:
+                # Block on embed (~28 ms), then submit vector retrieval.
+                # This fires ~28 ms after keyword started, vs ~29 ms sequential.
+                query_vec_actual: Optional[list] = None
+                if embed_future:
+                    try:
+                        query_vec_actual = embed_future.result(timeout=5.0)
+                    except Exception as exc:
+                        logger.debug("[rrf_retriever] embed future failed: %s", exc)
+                        query_vec_actual = None
+
+                # Build spatial narrowing from keyword or spatial_ids
+                vector_spatial_ids: Optional[set] = None
+                if keyword_ids and len(keyword_ids) < self._keyword_vector_threshold:
+                    vector_spatial_ids = set(keyword_ids)
+                elif spatial_ids:
+                    vector_spatial_ids = spatial_ids
+
+                if query_vec_actual is not None:
+                    futures["vector"] = self._submit_signal(
+                        pool, "vector", self._retrieve_vector,
+                        query, self._vector_top_k, namespaces,
+                        vector_spatial_ids, query_vec_actual,
+                    )
+
+        # ── response_patterns + emotional ───────────────────────────────────
         _has_affect = False
         if "response_patterns" in enabled or "emotional" in enabled:
             try:
                 _has_affect = bool(detect_affect_from_text(query))
             except Exception:
-                _has_affect = True  # be conservative on detector failure
+                # Wire Issue 11: default to False on exception — True forces
+                # unnecessary affect signal processing on parse/infra errors.
+                _has_affect = False
         if _has_affect and "response_patterns" in enabled:
             futures["response_patterns"] = self._submit_signal(
                 pool, "response_patterns", self._retrieve_response_patterns,
-                query,
-                self._response_pattern_top_k,
-                namespaces,
+                query, self._response_pattern_top_k, namespaces,
             )
         if _has_affect and "emotional" in enabled:
             futures["emotional"] = self._submit_signal(
                 pool, "emotional", self._retrieve_emotional,
-                query,
-                self._emotional_top_k,
-                namespaces,
+                query, self._emotional_top_k, namespaces,
             )
 
-        # Resolve vector results first so graph can use them as seeds.
-        # Bounded by its own budget so a slow vector scan can't starve
-        # the tail budget of the other signals.
-        vector_ids: List[int] = []
+        # ── entity ──────────────────────────────────────────────────────────
+        if "entity" in enabled:
+            futures["entity"] = self._submit_signal(
+                pool, "entity", self._retrieve_entity,
+                query, namespaces, 50,
+            )
+
+        # ── Resolve vector future ───────────────────────────────────────────
         if "vector" in futures:
             try:
                 vector_ids = futures["vector"].result(
@@ -1521,60 +1595,29 @@ class RRFRetriever:
                     ranked_lists.append(vector_ids)
             except concurrent.futures.TimeoutError:
                 logger.debug(
-                    "[rrf_retriever] vector signal exceeded %.1fs budget — orphaning",
+                    "[rrf_retriever] vector exceeded %.1fs budget — orphaning",
                     self._VECTOR_BUDGET_SECONDS,
                 )
             except Exception as exc:
                 logger.debug("[rrf_retriever] vector future failed: %s", exc)
 
-        if (
-            "graph" in enabled
-            and self._graph.available
-            and vector_ids
-            and self._graph_signal_enabled
-        ):
-            # GraphRetriever.retrieve self-wraps with guard_db_errors;
-            # we only add timing here. Skipped when hebbian_edges is
-            # too sparse for 2-hop traversal to add value beyond the
-            # 1-hop hebbian boost (see threshold in __init__).
+        # ── graph + hebbian (seeded from vector_ids OR keyword_ids) ─────────
+        # If vector was skipped, use keyword_ids as the seed for graph/hebbian.
+        seed_ids = vector_ids if vector_ids else (keyword_ids if keyword_ids else [])
+        if "graph" in enabled and self._graph.available and seed_ids and self._graph_signal_enabled:
             futures["graph"] = pool.submit(
                 self._timed_signal("graph", self._graph.retrieve),
-                vector_ids[:20], self._graph_top_k, namespaces,
+                seed_ids[:20], self._graph_top_k, namespaces,
             )
-
-        if (
-            "hebbian" in enabled
-            and vector_ids
-            and self._hebbian_signal_enabled
-        ):
-            # Hebbian 1-hop boost. Cheaper than the 2-hop graph
-            # signal and net positive on any non-trivial graph
-            # (~3 ms / top_k hits per call). Threshold is lower
-            # than graph's: see RRFRetriever.__init__.
+        if "hebbian" in enabled and seed_ids and self._hebbian_signal_enabled:
             futures["hebbian"] = self._submit_signal(
                 pool, "hebbian", self._get_hebbian_ranked,
-                vector_ids, namespaces,
+                seed_ids, namespaces,
             )
 
-        if "entity" in enabled:
-            # Entity signal: memory_entities JOIN by token match.
-            # Plain SQL — fast and corruption-safe.
-            futures["entity"] = self._submit_signal(
-                pool, "entity", self._retrieve_entity,
-                query, namespaces, 50,
-            )
-
-        # Tail wait is split into two groups:
-        #   * fast_tail: response_patterns, emotional, graph, hebbian, entity
-        #     — typically <5 ms each. Waited on with the main tail
-        #     budget (~25 ms) so the caller returns promptly.
-        #   * slow_tail: keyword. Checked with timeout=0 only — we
-        #     never block on FTS5 because it is inherently ~900 ms on
-        #     30k rows. If it happens to have finished by the time
-        #     the fast tail completes (rare), we take the result for
-        #     free; otherwise we orphan its thread on the slow pool.
+        # ── Tail wait ────────────────────────────────────────────────────────
         fast_names = ("response_patterns", "emotional", "graph", "hebbian", "entity")
-        fast_remaining = [(name, futures[name]) for name in fast_names if name in futures]
+        fast_remaining = [(n, f) for n, f in futures.items() if n in fast_names]
         if fast_remaining:
             concurrent.futures.wait(
                 [f for _, f in fast_remaining],
@@ -1584,10 +1627,6 @@ class RRFRetriever:
             for name, fut in fast_remaining:
                 if not fut.done():
                     record_nima_signal_orphaned(name)
-                    logger.debug(
-                        "[rrf_retriever] %s signal exceeded %.1fs tail budget — orphaning",
-                        name, self._TAIL_BUDGET_SECONDS,
-                    )
                     continue
                 try:
                     result = fut.result()
@@ -1597,18 +1636,6 @@ class RRFRetriever:
                         ranked_lists.append(result)
                 except Exception as exc:
                     logger.debug("[rrf_retriever] %s future failed: %s", name, exc)
-
-        if "keyword" in futures:
-            kfut = futures["keyword"]
-            if kfut.done():
-                try:
-                    kresult = kfut.result()
-                    if kresult:
-                        ranked_lists.append(kresult)
-                except Exception as exc:
-                    logger.debug("[rrf_retriever] keyword future failed: %s", exc)
-            else:
-                record_nima_signal_orphaned("keyword")
 
         return ranked_lists, entity_idx
 
@@ -2110,3 +2137,83 @@ class RRFRetriever:
         if any_generic:
             result.sort(key=lambda x: x[1], reverse=True)
         return result
+
+    # ------------------------------------------------------------------
+    # Layer-quality boost
+    # ------------------------------------------------------------------
+
+    # Consolidated/distilled layers carry higher signal than raw turns.
+    _LAYER_BOOST: ClassVar[dict] = {
+        "episodic": 1.6,
+        "insight": 1.5,
+        "semantic": 1.3,
+        "contemplation": 1.2,
+        "milestone": 1.4,
+        "core": 1.4,
+        "skill": 1.1,
+        "procedural": 1.1,
+    }
+
+    def _apply_layer_boost(
+        self,
+        fused: List[Tuple[int, float]],
+    ) -> List[Tuple[int, float]]:
+        """Boost RRF scores for consolidated memory layers.
+
+        Raw input/output turns dominate by sheer count (35K vs a few
+        hundred episodic distillations). Applying a multiplier to
+        higher-signal layers lets them surface ahead of raw conversation
+        noise without replacing the RRF fusion signal.
+
+        Wire Issue 25: layer mapping is cached per memory_id with a 30s TTL
+        to avoid a DB round-trip on every retrieve call.
+        """
+        if not fused:
+            return fused
+
+        now = _perf_time.monotonic()
+        memory_ids = [mid for mid, _ in fused]
+
+        # Try to satisfy from cache first
+        layer_map: dict[int, str] = {}
+        uncached_ids: list[int] = []
+        for mid in memory_ids:
+            entry = self._layer_cache.get(mid)
+            if entry is not None:
+                layer, cached_at = entry
+                if now - cached_at < self._layer_cache_ttl:
+                    layer_map[mid] = layer
+                else:
+                    uncached_ids.append(mid)
+            else:
+                uncached_ids.append(mid)
+
+        # Fetch uncached IDs from DB
+        if uncached_ids:
+            placeholders = ",".join("?" * len(uncached_ids))
+            try:
+                conn = get_unified_conn(self._db_path)
+                try:
+                    # SECURITY FIX: Use fixed column list (id, layer) instead of
+                    # dynamic _cols to prevent SQL injection via column manipulation.
+                    rows = conn.execute(
+                        "SELECT id, layer FROM memory_nodes WHERE id IN ("
+                        + placeholders
+                        + ")",
+                        uncached_ids,
+                    ).fetchall()
+                    for row in rows:
+                        layer_map[row[0]] = row[1] or ""
+                        self._layer_cache[row[0]] = (row[1] or "", now)
+                finally:
+                    conn.close()
+            except Exception as exc:
+                logger.debug("[rrf_retriever] Layer boost lookup failed: %s", exc)
+                # Fallback: treat uncached as unknown layer
+
+        boosted = [
+            (mid, score * self._LAYER_BOOST.get(layer_map.get(mid, ""), 1.0))
+            for mid, score in fused
+        ]
+        boosted.sort(key=lambda x: x[1], reverse=True)
+        return boosted

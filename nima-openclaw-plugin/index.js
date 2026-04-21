@@ -138,6 +138,8 @@ const DEFAULTS = {
   affectEnabled: true,
   identityName: "nova",
   baseline: null, // uses archetype or DEFAULT_BASELINE
+  // Wire Issue 1: structured context format mode ("raw" | "structured" | "hybrid" | "compact")
+  formatMode: "hybrid",
 };
 
 // ── Session filter helpers ─────────────────────────────────────────────────────
@@ -575,9 +577,20 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
         const affect = getCurrentAffect(identityName, baseline, conversationId);
         const affectContext = formatAffectContext(affect);
         writeAffectOverlay(affect, baseline);
-        // Inject affect into prompt context
+        // Wire Issue 4: inject affect into prompt.text so LLM actually reads it
         if (!prompt.context) prompt.context = {};
-        prompt.context.affect = affectContext;
+        // Use affect_map to avoid overwriting structured affect context
+        prompt.context.affect_map = affectContext;
+        // Merge with existing affect object if present, don't overwrite
+        if (typeof prompt.context.affect === "string") {
+          // Already a string — keep it, affect_map has the structured data
+        } else if (!prompt.context.affect) {
+          prompt.context.affect = affectContext;
+        }
+        // Format: [Affect State] SEEKING(0.72) CARE(0.15) | FEAR(0.02) | Overall: Seeking/Active
+        const affectBlock = `[Affect State] ${affect.named ? Object.entries(affect.named).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, v]) => `${n}(${v.toFixed(2)})`).join(" ") : ""} | Overall: ${affect.dominant?.name || "neutral"}/${affect.deviation > 0.2 ? "elevated" : "balanced"}`;
+        // Wire Issue 4: prepend affectBlock to prompt.text so the LLM actually sees it
+        prompt.text = affectBlock + "\n\n" + (prompt.text || "");
       } catch (err) {
         log.warn?.("[nima-plugin/affect] prompt build affect error: " + err.message);
       }
@@ -595,6 +608,9 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
       if (precogContext && precogContext !== "No context available.") {
         if (!prompt.context) prompt.context = {};
         prompt.context.precognition = precogContext;
+        // Wire Issue 5: prepend precognition to prompt.text so LLM actually reads it
+        const precogBlock = `[Precognition] ${precogContext}`;
+        prompt.text = precogBlock + "\n\n" + (prompt.text || "");
         log.debug?.("[nima-plugin] Injected precog prep context");
       }
     } catch (err) {
@@ -606,6 +622,16 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
       const query = extractQueryFromPrompt(prompt, ctx);
       if (!query) return prompt;
       try {
+        // Wire Issue 8: load dream insights before retrieve
+        const dreamInsights = loadDreamInsights();
+        if (dreamInsights) {
+          if (!prompt.context) prompt.context = {};
+          prompt.context.dreamInsights = dreamInsights;
+          // Wire Issue 8: prepend dream insights to prompt.text so LLM reads them
+          prompt.text = dreamInsights + "\n\n" + (prompt.text || "");
+          log.debug?.("[nima-plugin] Injected dream insights");
+        }
+
         const memories = await nimaApi.retrieve({
           query,
           topK: cfg.topK,
@@ -614,11 +640,15 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
           userId: cfg.userId,
         });
         if (!memories || memories.length === 0) return prompt;
-        const block = format(memories, { title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}` });
+        // Wire Issue 1: pass formatMode so format() uses formatStructured internally
+        const block = format(memories, {
+          title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}`,
+          formatMode: cfg.formatMode || "hybrid",
+        });
         if (block) {
           if (!prompt.context) prompt.context = {};
           prompt.context.memories = block;
-          log.debug?.(`[nima-plugin] Injected ${memories.length} memories`);
+          log.debug?.(`[nima-plugin] Injected ${memories.length} memories (formatMode=${cfg.formatMode || "hybrid"})`);
         }
       } catch (err) {
         log.warn?.(`[nima-plugin] retrieve failed (non-fatal): ${err.message}`);
@@ -809,7 +839,7 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
           userId: cfg.userId,
         });
         if (!memories || memories.length === 0) return;
-        const block = format(memories, { title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}` });
+        const block = format(memories, { title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}`, formatMode: cfg.formatMode || "hybrid" });
         if (block) {
           ctx.inject?.(block);
           log.debug?.(`[nima-plugin] Injected ${memories.length} memories`);
@@ -883,6 +913,59 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
 }
 
 // ── Internal helpers ───────────────────────────────────────────────────────────
+
+/**
+ * Wire Issue 8: Load dream insights from dream consolidation output.
+ * Reads ~/.nima/dreams/insights.json and patterns.json.
+ * Returns formatted string or null.
+ */
+function loadDreamInsights() {
+  try {
+    const nimaHome = process.env.NIMA_HOME || join(os.homedir(), ".nima");
+    const dreamsDir = join(nimaHome, "dreams");
+    const insightsPath = join(dreamsDir, "insights.json");
+    const patternsPath = join(dreamsDir, "patterns.json");
+
+
+    if (!existsSync(insightsPath) && !existsSync(patternsPath)) {
+      return null;
+    }
+
+    const lines = [];
+    let count = 0;
+
+    if (existsSync(insightsPath)) {
+      try {
+        const insightsData = JSON.parse(readFileSync(insightsPath, "utf-8"));
+        const insights = Array.isArray(insightsData) ? insightsData : insightsData.insights || [];
+        for (const insight of insights.slice(0, 3)) {
+          if (insight.pattern || insight.text) {
+            lines.push(`Pattern: ${insight.pattern || insight.text}`.slice(0, 150));
+            count++;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (existsSync(patternsPath)) {
+      try {
+        const patternsData = JSON.parse(readFileSync(patternsPath, "utf-8"));
+        const patterns = Array.isArray(patternsData) ? patternsData : patternsData.patterns || [];
+        for (const pat of patterns.slice(0, 2)) {
+          if (pat.name || pat.description) {
+            lines.push(`Recurring: ${pat.name || pat.description}`.slice(0, 150));
+            count++;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (lines.length === 0) return null;
+    return `[Dream Insights] ${lines.join(" | ")}`;
+  } catch (err) {
+    return null;
+  }
+}
 
 function extractQueryFromPrompt(prompt, ctx) {
   const text = prompt?.text || "";

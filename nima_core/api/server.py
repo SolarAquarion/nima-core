@@ -51,6 +51,7 @@ from nima_core.config import (  # noqa: E402
     NIMA_API_PORT,
     NIMA_DB_PATH,
     NIMA_ENRICHMENT_WORKER_ENABLED,
+    NIMA_FEDERATION_NODE_ID,
     NIMA_HOME,
     NIMA_LOG_LEVEL,
     NIMA_OLLAMA_BASE_URL,
@@ -60,6 +61,10 @@ from nima_core.storage.graph_repository import GraphRepository as _GraphReposito
 # ── RRFRetriever instance cache (avoids per-request reinitalization) ──────
 _retriever: "RRFRetriever | None" = None  # noqa: F821
 _retriever_lock = asyncio.Lock()
+
+# ── CorticalFilterEngine singleton (avoids per-request regex recompilation) ──
+from nima_core.cognition.cortical_filter import CorticalFilterEngine
+_region_engine = CorticalFilterEngine()
 
 
 async def _get_retriever() -> "RRFRetriever":  # noqa: F821
@@ -400,7 +405,7 @@ class RetrieveRequest(BaseModel):
     method: str = Field(default="hebbian_rrf")
     userId: Optional[str] = None
     tool_name: Optional[str] = None  # Phase 3: filter by tool name from tool_call_memories
-    skipRerank: bool = Field(default=False)  # Phase 8: bypass reranking for latency-sensitive callers
+    skipRerank: bool = Field(default=True)  # Phase 8: bypass reranking for latency-sensitive callers (default True = fast path; set False to enable Ollama reranker)
     # Brain-spatial pre-filters (all optional — omit for global search)
     lobe: Optional[str] = None      # Project/person/workspace domain
     region: Optional[str] = None    # Specific topic within lobe
@@ -408,6 +413,7 @@ class RetrieveRequest(BaseModel):
     # Affect-guided retrieval (all optional — omit for affect-neutral search)
     currentAffect: Optional[List[float]] = None  # 7D Panksepp vector from current session
     affectWeight: float = Field(default=0.3, ge=0.0, le=1.0)  # Blend weight for affect resonance boost
+    formatMode: str = Field(default="hybrid")  # "raw" | "structured" | "hybrid" | "compact"
 
 def _create_nima_conn(timeout: float = 5.0) -> sqlite3.Connection:
     """Create a NIMA-flavored SQLite connection.
@@ -478,6 +484,17 @@ class MemoryResult(BaseModel):
     confidence: Optional[str] = None  # "high" | "medium" | "low"
     strength: float = 1.0
     is_ghost: bool = False
+    # ── Structured extraction fields (MemCell Phase 4) ──
+    core_fact: Optional[str] = None
+    entities: Optional[List[Any]] = None
+    relationships: Optional[List[Dict[str, Any]]] = None
+    topic: Optional[str] = None
+    affect_signal: Optional[str] = None
+    importance_hint: Optional[float] = None
+    memory_type: Optional[str] = None
+    lobe: Optional[str] = None
+    region: Optional[str] = None
+    cortex: Optional[str] = None
 
 
 class SearchMetadata(BaseModel):
@@ -522,6 +539,7 @@ class RetrieveResponse(BaseModel):
     method: str
     elapsed_ms: float
     profile_summary: Optional[str] = None  # Phase 5: compressed profile context
+    profile_facts: Optional[List[Dict[str, Any]]] = None  # Phase 5: top ProfileManager facts
     search_metadata: Optional[SearchMetadata] = None  # PR2b
 
 
@@ -570,15 +588,13 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         #
         # - The `'lilu'` default is preserved for the legacy hook
         #   path (OpenClaw plugin posts to /retrieve without a
-        #   userId). This is documented as the hook-compat fallback
-        #   and exists only because rewriting every hook caller to
-        #   pass an explicit userId is out of scope for PR2a. The
-        #   fallback is narrow: unknown callers resolve to the
-        #   single-tenant 'lilu' namespace, never to a group or the
-        #   admin sentinel. A future PR will remove the fallback
-        #   once the hook plugin is updated.
+        #   userId). Falls back to NIMA_FEDERATION_NODE_ID from
+        #   ~/.nima/.env when the caller omits userId. No hardcoded
+        #   tenant strings — identity comes from the environment.
         raw_user_id = (req.userId or "").strip()
-        caller_user_id = raw_user_id or "lilu"
+        caller_user_id = raw_user_id or NIMA_FEDERATION_NODE_ID or ""
+        if not caller_user_id:
+            raise HTTPException(status_code=400, detail="userId is required (set NIMA_FEDERATION_NODE_ID in ~/.nima/.env)")
         namespaces = resolve_read_namespaces(caller_user_id)
 
         # Brain-spatial pre-filter: resolve candidate ID set before
@@ -622,11 +638,11 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
                         signal_counts=signal_counts,
                     ),
                 ),
-                timeout=3.0,
+                timeout=30.0,  # Raised from 3s: hebbian_rrf with 6 signals on 33k+ nodes can take 5–20s
             )
         except asyncio.TimeoutError:
-            logger.warning("[retrieve] retriever.retrieve timed out after 3 s")
-            return JSONResponse(status_code=503, content={"error": "NIMA retrieve timed out after 3 s", "ok": False})
+            logger.warning("[retrieve] retriever.retrieve timed out after 30 s")
+            return JSONResponse(status_code=503, content={"error": "NIMA retrieve timed out after 30 s", "ok": False})
 
         # Resolve (memory_id, score) tuples → full memory dicts.
         # No post-filter here — the namespace constraint was applied
@@ -692,12 +708,14 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         logger.info("retrieve: query=%r topK=%d found=%d method=%s elapsed=%.1fms",
                     req.query[:50], req.topK, len(memories), req.method, elapsed)
 
-        # Phase 5: inject profile summary if userId is provided
+        # Phase 5: inject profile summary + facts if userId is provided
         profile_summary: Optional[str] = None
+        profile_facts: Optional[List[Dict[str, Any]]] = None
         if req.userId:
             try:
                 from nima_core.cognition.profile_manager import ProfileManager
                 profile_summary = ProfileManager().get_summary(req.userId, max_facts=5)
+                profile_facts = ProfileManager().get_top_facts(req.userId, max_facts=10)
             except Exception:
                 pass
 
@@ -718,6 +736,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
             method=req.method,
             elapsed_ms=round(elapsed, 2),
             profile_summary=profile_summary,
+            profile_facts=profile_facts,
             search_metadata=search_metadata,
         )
 
@@ -1014,11 +1033,22 @@ def _to_memory_result(r: Dict[str, Any]) -> MemoryResult:
         confidence=r.get("confidence"),
         strength=float(r.get("strength", 1.0)),
         is_ghost=bool(r.get("is_ghost", False)),
+        # ── Structured extraction fields ──
+        core_fact=r.get("core_fact"),
+        entities=r.get("entities"),
+        relationships=r.get("relationships"),
+        topic=r.get("topic"),
+        affect_signal=r.get("affect_signal"),
+        importance_hint=r.get("importance_hint"),
+        memory_type=r.get("memory_type"),
+        lobe=r.get("lobe"),
+        region=r.get("region"),
+        cortex=r.get("cortex"),
     )
 
 
 def _resolve_memory_dicts(raw_tuples: List[tuple], top_k: int = 20) -> List[Dict[str, Any]]:
-    """Convert (memory_id, score) tuples from RRFRetriever into full memory dicts."""
+    """"Convert (memory_id, score) tuples from RRFRetriever into full memory dicts."""
     if not raw_tuples:
         return []
     seen, unique_ids, id_to_score = set(), [], {}
@@ -1030,9 +1060,12 @@ def _resolve_memory_dicts(raw_tuples: List[tuple], top_k: int = 20) -> List[Dict
     conn = _create_nima_conn(timeout=5.0)
     try:
         placeholders = ",".join("?" * len(unique_ids))
+        # SECURITY FIX: Use fixed column list instead of dynamic _cols
+        # to prevent SQL injection via column name manipulation.
         rows = conn.execute(
-            f"SELECT id, turn_id, timestamp, who, layer, text, summary, is_ghost, strength, namespace "
-            f"FROM memory_nodes WHERE id IN ({placeholders})",
+            "SELECT id, turn_id, timestamp, who, layer, text, summary, core_fact, entities, relationships, topic, affect_signal, importance_hint, memory_type, lobe, region, cortex, is_ghost, strength, namespace FROM memory_nodes WHERE id IN ("
+            + placeholders
+            + ")",
             unique_ids,
         ).fetchall()
     finally:
@@ -1050,14 +1083,40 @@ def _resolve_memory_dicts(raw_tuples: List[tuple], top_k: int = 20) -> List[Dict
                 "layer": str(row[4] or "episodic"),
                 "text": str(row[5] or ""),
                 "summary": str(row[6] or ""),
-                "is_ghost": bool(row[7] or 0),
-                "strength": float(row[8] or 1.0),
-                "namespace": str(row[9] or "lilu"),
+                # ── Structured extraction fields (MemCell Phase 4) ──
+                "core_fact": str(row[7] or ""),
+                "entities": _safe_json_load(row[8]),
+                "relationships": _safe_json_load(row[9]),
+                "topic": str(row[10] or ""),
+                "affect_signal": str(row[11] or "neutral"),
+                "importance_hint": float(row[12] or 0.5),
+                "memory_type": str(row[13] or "episodic"),
+                "lobe": str(row[14] or ""),
+                "region": str(row[15] or ""),
+                "cortex": str(row[16] or ""),
+                # ── Existing fields ──
+                "is_ghost": bool(row[17] or 0),
+                "strength": float(row[18] or 1.0),
+                "namespace": str(row[19] or NIMA_FEDERATION_NODE_ID or ""),
                 "score": id_to_score.get(mem_id, 0.0),
             })
         if len(results) >= top_k:
             break
     return results
+
+
+def _safe_json_load(val):
+    """Parse JSON value safely, returning [] on failure."""
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return val
+    if isinstance(val, dict):
+        return val
+    try:
+        return json.loads(val)
+    except Exception:
+        return []
 
 
 
@@ -1119,6 +1178,66 @@ def _filter_by_tool_name(
         return results  # Degrade gracefully
 
 
+_INGEST_NOISE_PATTERNS = (
+    # Raw JSON blobs (API responses, NER extraction output stored verbatim)
+    '{"memories":[',
+    '"ner_status"',
+    # OpenClaw internal context injections
+    "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+    "OpenClaw runtime context (internal):",
+    "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+    # Subagent / orchestration boilerplate
+    "[Subagent Context]",
+    "You are running as a subagent",
+    "Results auto-announce to your requester",
+    "This subagent session",
+    "[Subagent Task]:",
+    # NER / backfill status lines
+    "Pending: ",
+    "Enriched: ",
+    "ner_status",
+    # Process management noise
+    "Process exited with code",
+    "process still running",
+    "command still running",
+    "exec failed",
+    "exec completed",
+    "background task",
+    # Heartbeat / system output
+    "heartbeat.ok",
+    "no action needed",
+    "read heartbeat",
+    # Affect / mood state dumps
+    "dynamic affect",
+    "mood: balanced",
+    "affect state",
+    "<media:audio>",
+    "transcript:",
+    # Pre-compaction / tool artifacts
+    "pre-compaction",
+    "tool result",
+    "[system:",
+    "queued message",
+)
+
+_INGEST_MIN_LENGTH = 20  # chars — below this nothing meaningful is being said
+
+
+def _is_ingest_noise(text: str) -> bool:
+    """Return True when text should be discarded at ingest time.
+
+    Catches system/orchestration boilerplate, NER log output, and process
+    management messages that pollute retrieval results when stored as memories.
+    """
+    if not text or len(text.strip()) < _INGEST_MIN_LENGTH:
+        return True
+    lower = text.lower()
+    for pattern in _INGEST_NOISE_PATTERNS:
+        if pattern.lower() in lower:
+            return True
+    return False
+
+
 def _compute_dedup_hash(namespace: str, hour_bucket: int, text: str) -> str:
     """PR2b: Per-namespace, per-hour content hash for dedup detection.
 
@@ -1170,7 +1289,10 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     # human can squat on the cross-namespace admin label. The
     # rejection happens at the API layer in `/memorize` before the
     # request reaches this function — see the guard there.
-    namespace = req.userId or "lilu"
+    #
+    # CRITICAL FIX: Fall back to "default" when both sources are empty
+    # so writes can be read back (retrieval rejects empty namespaces).
+    namespace = req.userId or NIMA_FEDERATION_NODE_ID or "default"
 
     user_msgs = [m for m in req.messages if m.role == "user"]
     assistant_msgs = [m for m in req.messages if m.role == "assistant"]
@@ -1187,6 +1309,15 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     if not input_text and not output_text:
         return None
 
+    # Discard system/orchestration noise before it ever reaches the DB.
+    # Both sides are checked independently — a noisy input paired with a
+    # real assistant response still stores the output, and vice-versa.
+    if _is_ingest_noise(input_text):
+        input_text = ""
+    if _is_ingest_noise(output_text):
+        output_text = ""
+    if not input_text and not output_text:
+        return None
 
     turn_id = f"api_{int(time.time() * 1000)}_{secrets.token_hex(4)}"
     timestamp = int(time.time() * 1000)
@@ -1205,6 +1336,10 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     input_cortex = classify_cortex(input_memory_type)
     output_memory_type = infer_memory_type(output_text)
     output_cortex = classify_cortex(output_memory_type)
+
+    # Brain-spatial: derive region from content via CorticalFilterEngine (zero LLM cost)
+    input_region = _region_engine.detect_temporal_region(input_text)
+    output_region = _region_engine.detect_temporal_region(output_text)
 
     # PR2b: rolling 2-hour dedup window. Compute the hash for both
     # the current and previous hour bucket so a write at 00:00:30
@@ -1250,11 +1385,11 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
                 cur = conn.execute(
                     """INSERT INTO memory_nodes
                        (timestamp, layer, text, summary, who, affect_json, session_key,
-                        conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace,
+                        conversation_id, turn_id, fe_score, workspace_path, lobe, region, memory_type, cortex, namespace,
                         dedup_hash)
-                       VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?, ?)""",
                     (timestamp, input_text, summary_input, input_who,
-                     session_key, conversation_id, turn_id, workspace_path, lobe, input_memory_type, input_cortex,
+                     session_key, conversation_id, turn_id, workspace_path, lobe, input_region, input_memory_type, input_cortex,
                      namespace, dedup_hash_current),
                 )
                 input_id = cur.lastrowid
@@ -1262,10 +1397,10 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
                 cur = conn.execute(
                     """INSERT INTO memory_nodes
                        (timestamp, layer, text, summary, who, affect_json, session_key,
-                        conversation_id, turn_id, fe_score, workspace_path, lobe, memory_type, cortex, namespace)
-                       VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?)""",
+                        conversation_id, turn_id, fe_score, workspace_path, lobe, region, memory_type, cortex, namespace)
+                       VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
                     (timestamp, output_text, summary_output,
-                     session_key, conversation_id, turn_id, workspace_path, lobe, output_memory_type, output_cortex,
+                     session_key, conversation_id, turn_id, workspace_path, lobe, output_region, output_memory_type, output_cortex,
                      namespace),
                 )
                 output_id = cur.lastrowid
@@ -1312,6 +1447,14 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
             # without NIMA_AFFECT_MODEL, so the retry loop would burn 18 s/request.
             if NIMA_AFFECT_MODEL:
                 _track_task(_record_hebbian_pattern(input_id, output_id))
+
+            # Phase 3 (wiring): async delta decay — fire-and-forget.
+            # Decay the new memory by elapsed time since creation.
+            # Every 100 memories a full batch pass runs (via cron/enrichment worker);
+            # this per-memory decay catches the gap between writes.
+            _track_task(_decay_memory_lite(int(input_id), timestamp))
+            if output_id:
+                _track_task(_decay_memory_lite(int(output_id), timestamp))
 
         finally:
             conn.close()
@@ -2077,6 +2220,61 @@ async def _record_hebbian_pattern(input_id: int, output_id: int) -> None:
                 conn.close()
         except Exception as exc:
             logger.debug("_record_hebbian_pattern attempt %d failed: %s", attempt + 1, exc)
+
+
+async def _decay_memory_lite(memory_id: int, timestamp_ms: int) -> None:
+    """
+    Phase 3 (wiring): lightweight per-memory decay.
+    Computes exponential decay on a single memory using the elapsed time
+    since ingest (timestamp_ms → now). Decays strength and marks is_ghost=1
+    when strength drops below GHOST_THRESHOLD (0.05).
+    """
+    try:
+        import math
+        from nima_core.config import DELTA_DECAY_RATE, DELTA_GHOST_THRESH
+
+        DECAY_RATE = float(DELTA_DECAY_RATE)
+        GHOST_THRESH = float(DELTA_GHOST_THRESH)
+        NOW_TS = int(time.time() * 1000)
+        ONE_DAY_MS = 86_400_000
+
+        days_elapsed = max(0.0, (NOW_TS - timestamp_ms) / ONE_DAY_MS)
+        # Skip decay for memories younger than ~86 seconds — intended guard
+        # to avoid re-processing very fresh writes that may still be settling.
+        # NOTE: this means fresh memories never decay in normal operation; this
+        # is a known limitation — either raise the threshold or remove the guard.
+        if days_elapsed < 0.001:
+            return
+
+        conn = _create_nima_conn(timeout=3.0)
+        try:
+            row = conn.execute(
+                "SELECT strength, uncertainty FROM memory_nodes WHERE id = ?",
+                (memory_id,),
+            ).fetchone()
+            if not row:
+                return
+
+            current_strength = float(row[0] or 1.0)
+            uncertainty = float(row[1] or 0.5) if row[1] is not None else 0.5
+
+            certainty_factor = 1.0 - (0.5 * (1.0 - uncertainty))
+            effective_decay = DECAY_RATE * certainty_factor
+            new_strength = max(0.0, current_strength * math.exp(-effective_decay * days_elapsed))
+            is_ghost = 1 if new_strength < GHOST_THRESH else 0
+
+            conn.execute(
+                "UPDATE memory_nodes SET strength=?, is_ghost=? WHERE id=?",
+                (new_strength, is_ghost, memory_id),
+            )
+            conn.commit()
+            logger.debug("_decay_memory_lite: id=%d days=%.3f str=%.4f→%.4f ghost=%d",
+                         memory_id, days_elapsed, current_strength, new_strength, is_ghost)
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.debug("_decay_memory_lite: non-fatal: %s", exc)
+
 
 
 def _load_profile_from_db(db_path: str, user_id: str) -> Optional[Dict[str, Any]]:

@@ -56,6 +56,7 @@ Typical import::
 
 from .hebbian_updater import HebbianGraphUpdater
 from .open           import open_nima_db, writer_lock, fetch_as_dicts
+from .write_queue    import WriteQueue, get_write_queue
 from .protocol_store  import ProtocolStore, seed_protocols
 try:
     from .memory_graph import MemoryGraph
@@ -86,6 +87,8 @@ __all__ = [
     "open_nima_db",
     "writer_lock",
     "fetch_as_dicts",
+    "WriteQueue",
+    "get_write_queue",
     # Core scoring primitives
     "ACTRDecayScorer",
     "HebbianGraphUpdater",

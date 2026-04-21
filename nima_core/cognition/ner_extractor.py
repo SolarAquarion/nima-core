@@ -9,9 +9,10 @@ entities and relations from text chunks, guided by the graph's ontology.
 import logging
 from importlib import import_module
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Dict, Optional
 
-from nima_core.cognition.ner_prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_WITH_CONFIDENCE, USER_PROMPT
+from nima_core.cognition.ner_prompts import SYSTEM_PROMPT, USER_PROMPT
 
 logger = logging.getLogger("mirofish.ner_extractor")
 
@@ -55,41 +56,55 @@ class NERExtractionResult:
 class NERExtractor:
     """Extract entities and relations from text using local LLM."""
 
-    def __init__(self, llm_client: Optional[Any] = None, max_retries: int = 2):
+    def __init__(
+        self,
+        llm_client: Optional[Any] = None,
+        max_retries: int = 2,
+        max_entities: int = 10,
+        min_confidence: float = 0.7,
+    ):
         if llm_client is not None:
             self.llm = llm_client
         else:
             self.llm = import_module("nima_core.llm_adapter").NIMALLMAdapter()
         self.max_retries = max_retries
+        self.max_entities = max_entities
+        self.min_confidence = min_confidence
 
-    def extract(self, text: str, ontology: Dict[str, Any], model: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Extract entities and relations from text, guided by ontology.
-
-        Args:
-            text: Input text chunk
-            ontology: Dict with 'entity_types' and 'relation_types' from graph
-            model: Optional model override (e.g., 'kimi/kimi-code' for faster inference)
+    def extract(
+        self,
+        text: str,
+        ontology: Dict[str, Any],
+        model: Optional[str] = None,
+        max_entities: Optional[int] = None,
+        min_confidence: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Extract entities and relations from text, guided by ontology.
 
         Returns:
-            Dict with 'entities' and 'relations' lists:
-            {
-                "entities": [{"name": str, "type": str, "attributes": dict}],
-                "relations": [{"source": str, "target": str, "type": str, "fact": str}]
-            }
+            Dict with 'entities' and 'relations' lists, each item carrying
+            a 'confidence' key. Items below min_confidence are excluded.
         """
         if not text or not text.strip():
             return {"entities": [], "relations": []}
 
-        ontology_desc = self._format_ontology(ontology)
-        system_msg = SYSTEM_PROMPT.format(ontology_description=ontology_desc)
-        user_msg = USER_PROMPT.format(text=text.strip())
+        cap = max_entities if max_entities is not None else self.max_entities
+        threshold = min_confidence if min_confidence is not None else self.min_confidence
 
+        ontology_desc = self._format_ontology(ontology)
+        system_msg = SYSTEM_PROMPT.format(
+            ontology_description=ontology_desc,
+            max_entities=cap,
+        )
+        user_msg = USER_PROMPT.format(text=text.strip())
 
         messages = [
             {"role": "system", "content": system_msg},
             {"role": "user", "content": user_msg},
         ]
+
+        # Token budget: cap * ~40 tokens/entity + relations buffer
+        max_tokens = min(512 + cap * 30, 1024)
 
         last_error = None
         for attempt in range(self.max_retries + 1):
@@ -97,11 +112,10 @@ class NERExtractor:
                 result = self.llm.chat_json(
                     messages=messages,
                     temperature=0.1,
-                    max_tokens=4096,
+                    max_tokens=max_tokens,
                     model=model,
                 )
-                return self._validate_and_clean(result, ontology)
-
+                return self._validate_and_clean(result, ontology, cap, threshold)
 
             except ValueError as e:
                 last_error = e
@@ -119,83 +133,42 @@ class NERExtractor:
         )
         return {"entities": [], "relations": []}
 
+    # Backward-compatible alias — same behaviour as extract() now that
+    # confidence is always requested.
     def extract_with_confidence(
         self,
         text: str,
         ontology: Dict[str, Any],
         model: Optional[str] = None,
         min_confidence: float = 0.0,
+        max_entities: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Extract entities and relations with per-item confidence scores.
-
-        Uses SYSTEM_PROMPT_WITH_CONFIDENCE so the LLM emits a confidence
-        field (0.0–1.0) on every entity and relation.  Items below
-        *min_confidence* are dropped before returning.
-
-        Args:
-            text: Input text chunk.
-            ontology: Dict with 'entity_types' and 'relation_types'.
-            model: Optional model override.
-            min_confidence: Drop items whose confidence < this threshold.
-
-        Returns:
-            Same shape as extract() but each item carries a 'confidence' key.
-        """
-        if not text or not text.strip():
-            return {"entities": [], "relations": []}
-
-        ontology_desc = self._format_ontology(ontology)
-        system_msg = SYSTEM_PROMPT_WITH_CONFIDENCE.format(ontology_description=ontology_desc)
-        user_msg = USER_PROMPT.format(text=text.strip())
-
-        messages = [
-            {"role": "system", "content": system_msg},
-            {"role": "user", "content": user_msg},
-        ]
-
-        last_error = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                result = self.llm.chat_json(
-                    messages=messages,
-                    temperature=0.1,
-                    max_tokens=4096,
-                    model=model,
-                )
-                cleaned = self._validate_and_clean(result, ontology)
-
-                if min_confidence > 0.0:
-                    cleaned["entities"] = [
-                        e for e in cleaned["entities"]
-                        if float(e.get("confidence", 1.0)) >= min_confidence
-                    ]
-                    cleaned["relations"] = [
-                        r for r in cleaned["relations"]
-                        if float(r.get("confidence", 1.0)) >= min_confidence
-                    ]
-
-                return cleaned
-
-            except ValueError as e:
-                last_error = e
-                logger.warning(
-                    "extract_with_confidence failed (attempt %d): invalid JSON — %s",
-                    attempt + 1, e,
-                )
-            except Exception as e:
-                last_error = e
-                logger.error("extract_with_confidence error: %s", e)
-                if attempt >= self.max_retries:
-                    break
-
-        logger.error(
-            "extract_with_confidence failed after %d attempts: %s",
-            self.max_retries + 1, last_error,
+        return self.extract(
+            text,
+            ontology,
+            model=model,
+            max_entities=max_entities,
+            min_confidence=min_confidence,
         )
-        return {"entities": [], "relations": []}
+
+    @lru_cache(maxsize=4)
+    def _format_ontology_cached(self, ontology_key: str, ontology_repr: str) -> str:
+        """Cache formatted ontology string — ontologies rarely change mid-run."""
+        import json
+        ontology = json.loads(ontology_repr)
+        return self._format_ontology_impl(ontology)
 
     def _format_ontology(self, ontology: Dict[str, Any]) -> str:
-        """Format ontology dict into readable text for the LLM prompt."""
+        """Format ontology dict into readable text for the LLM prompt (cached)."""
+        import json
+        # Use json.dumps as stable cache key — sorts keys so order never varies
+        try:
+            key = json.dumps(ontology, sort_keys=True)
+            return self._format_ontology_cached(key, key)
+        except Exception:
+            return self._format_ontology_impl(ontology)
+
+    def _format_ontology_impl(self, ontology: Dict[str, Any]) -> str:
         parts = []
 
         entity_types = ontology.get("entity_types", [])
@@ -248,13 +221,16 @@ class NERExtractor:
         return "\n".join(parts)
 
     def _validate_and_clean(
-        self, result: Dict[str, Any], ontology: Dict[str, Any]
+        self,
+        result: Dict[str, Any],
+        ontology: Dict[str, Any],
+        max_entities: int = 10,
+        min_confidence: float = 0.0,
     ) -> Dict[str, Any]:
-        """Validate and normalize LLM output."""
+        """Validate, normalize, filter by confidence, and cap entity count."""
         entities = result.get("entities", [])
         relations = result.get("relations", [])
 
-        # Get valid type names from ontology (with lowercase→canonical map for case-insensitive lookup)
         valid_entity_types = set()
         canonical_entity_types: dict = {}
         for et in ontology.get("entity_types", []):
@@ -272,8 +248,7 @@ class NERExtractor:
             else:
                 valid_relation_types.add(str(rt).strip())
 
-        # Clean entities
-        # Ground truth uses LOWERCASE entity names, so we lowercase
+        # Clean and filter entities
         cleaned_entities = []
         seen_names = set()
         for entity in entities:
@@ -281,10 +256,12 @@ class NERExtractor:
                 continue
             name = str(entity.get("name", "")).strip()
             etype = str(entity.get("type", "Entity")).strip()
+            confidence = float(entity.get("confidence", 1.0))
             if not name:
                 continue
+            if confidence < min_confidence:
+                continue
 
-            # Deduplicate by lowercase name
             name_lower = name.lower()
             if name_lower in seen_names:
                 continue
@@ -301,17 +278,21 @@ class NERExtractor:
 
             cleaned_entities.append(
                 {
-                    "name": name_lower,  # LOWERCASE to match ground truth
+                    "name": name_lower,
                     "type": etype,
                     "attributes": entity.get("attributes", {}),
-                    "confidence": entity.get("confidence", 1.0),
+                    "confidence": confidence,
                 }
             )
 
+        # Sort by confidence descending
+        cleaned_entities.sort(key=lambda e: e["confidence"], reverse=True)
+
+        # Build name set for relation validation
+        entity_names_lower = {e["name"] for e in cleaned_entities}
+
         # Clean relations
-        # Uppercase relation types, lowercase entity references
         cleaned_relations = []
-        entity_names_lower = {e["name"].lower() for e in cleaned_entities}
         for relation in relations:
             if not isinstance(relation, dict):
                 continue
@@ -319,23 +300,26 @@ class NERExtractor:
             target = str(relation.get("target", "")).strip()
             rtype = str(relation.get("type", "RELATED_TO")).strip().upper().replace(" ", "_")
             fact = str(relation.get("fact", "")).strip()
+            confidence = float(relation.get("confidence", 1.0))
 
             if not source or not target:
+                continue
+            if confidence < min_confidence:
                 continue
 
             source_lower = source.lower()
             target_lower = target.lower()
 
-            # Add missing entities
+            # Add missing entities only if they were not dropped by confidence filter
             if source_lower not in entity_names_lower:
                 cleaned_entities.append(
-                    {"name": source_lower, "type": "Entity", "attributes": {}}
+                    {"name": source_lower, "type": "Entity", "attributes": {}, "confidence": confidence}
                 )
                 entity_names_lower.add(source_lower)
 
             if target_lower not in entity_names_lower:
                 cleaned_entities.append(
-                    {"name": target_lower, "type": "Entity", "attributes": {}}
+                    {"name": target_lower, "type": "Entity", "attributes": {}, "confidence": confidence}
                 )
                 entity_names_lower.add(target_lower)
 
@@ -350,11 +334,21 @@ class NERExtractor:
                 {
                     "source": source_lower,
                     "target": target_lower,
-                    "type": rtype,  # UPPERCASE
+                    "type": rtype,
                     "fact": fact or f"{source_lower} {rtype} {target_lower}",
-                    "confidence": relation.get("confidence", 1.0),
+                    "confidence": confidence,
                 }
             )
+
+        # Wire Issue 26: apply entity cap AFTER relation-derived entities are added
+        # — previously the cap was applied before relations, allowing relation
+        # entities to bypass the limit entirely.
+        if len(cleaned_entities) > max_entities:
+            logger.debug(
+                "Capping entities from %d to %d (max_entities=%d)",
+                len(cleaned_entities), max_entities, max_entities,
+            )
+            cleaned_entities = cleaned_entities[:max_entities]
 
         return {
             "entities": cleaned_entities,

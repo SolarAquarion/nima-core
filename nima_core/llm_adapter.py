@@ -289,8 +289,27 @@ class LLMClient:
         # Strip <think> blocks (MiniMax M2.7)
         cleaned = re.sub(r'<think>.*?</think>', '', cleaned, flags=re.DOTALL | re.IGNORECASE)
         # Strip markdown code fences
+
+        # 1. Strip markdown fences FIRST
         cleaned = re.sub(r"^```(?:json)?\s*\n?", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\n?```\s*$", "", cleaned)
+
+        # 2. Try parsing as-is
+        try:
+            json.loads(cleaned)
+            return cleaned.strip()
+        except Exception:
+            pass
+
+        # 3. Only on parse failure: replace bare undefined tokens (not inside quotes)
+        cleaned = re.sub(r'(?<!["\w])undefined(?!["\w])', 'null', cleaned)
+
+        # 4. Re-try after replacement
+        try:
+            json.loads(cleaned)
+            return cleaned.strip()
+        except Exception:
+            pass
 
         # If provider prepended preamble text before JSON, recover the first
         # top-level JSON by slicing from the first '{' to the last '}'.
@@ -436,7 +455,7 @@ Return ONLY valid JSON:
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.1,
-        max_tokens: int = 4096,
+        max_tokens: int = 4096,  # restored from 2048 — 2048 risks truncating JSON and causing parse failures on larger ontologies
         model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Pass messages to the LLM as a proper chat completion and return parsed JSON.
@@ -474,6 +493,7 @@ Return ONLY valid JSON:
                 prompt=user_content,
                 model=model,
                 max_tokens=max_tokens,
+                timeout=90,
                 system=system_content,
             ),
             "chat_json LLM call",

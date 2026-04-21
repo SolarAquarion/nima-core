@@ -17,6 +17,7 @@ Author: NIMA 2.0 Phase 2
 Date: 2026-03-27
 """
 
+import re
 import sqlite3
 import threading
 import logging
@@ -28,6 +29,40 @@ from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
 from nima_core.storage.db_health import guard_db_errors
 
 logger = logging.getLogger(__name__)
+
+# Common English stop words that add no signal to FTS5 keyword search.
+_FTS5_STOP_WORDS: frozenset[str] = frozenset({
+    "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for",
+    "of", "with", "by", "from", "is", "are", "was", "were", "be", "been",
+    "being", "have", "has", "had", "do", "does", "did", "will", "would",
+    "could", "should", "may", "might", "shall", "can", "need", "dare",
+    "ought", "used", "i", "me", "my", "we", "our", "you", "your", "he",
+    "she", "it", "they", "them", "their", "this", "that", "these", "those",
+    "what", "which", "who", "whom", "how", "when", "where", "why", "s",
+    "up", "out", "if", "then", "than", "so", "as", "not", "no", "its",
+    "also", "just", "about", "any", "all", "each", "other", "more",
+    "there", "here", "now", "get", "got", "let", "like", "make", "know",
+    "see", "go", "us", "currently", "working", "please", "tell", "show",
+})
+
+# FTS5 special characters that must be stripped from query tokens.
+_FTS5_SPECIAL = re.compile(r'["\'\(\)\[\]\{\}\*\:\^\~\!\?\,\.\;\<\>\=\+\-]')
+
+
+def _preprocess_fts_query(query: str) -> str:
+    """Convert a natural-language query to an FTS5 OR-joined keyword query.
+
+    Strips stop words and punctuation, then joins remaining terms with OR
+    so BM25 ranks by relevance rather than requiring every word to match.
+    Falls back to the sanitized original if no meaningful terms remain.
+    """
+    tokens = _FTS5_SPECIAL.sub(" ", query.lower()).split()
+    keywords = [t for t in tokens if len(t) >= 3 and t not in _FTS5_STOP_WORDS]
+    if not keywords:
+        # Last resort: sanitize original but keep structure
+        sanitized = _FTS5_SPECIAL.sub(" ", query).strip()
+        return sanitized if sanitized else query
+    return " OR ".join(dict.fromkeys(keywords))  # dedup, preserve order
 
 
 def _build_keyword_namespace_filter(
@@ -119,10 +154,11 @@ class KeywordRetriever:
             raise ValueError("KeywordRetriever.retrieve: namespaces is required")
 
         ns_sql, ns_params = _build_keyword_namespace_filter(namespaces)
+        fts_query = _preprocess_fts_query(query)
 
         @guard_db_errors(path=str(self._db_path), default=[])
         def _run() -> List[int]:
-            return self._run_bm25(query, top_k, ns_sql, ns_params)
+            return self._run_bm25(fts_query, top_k, ns_sql, ns_params)
 
         return _run()
 
@@ -220,7 +256,7 @@ class KeywordRetriever:
             id_placeholders = ",".join("?" * len(candidate_ids))
             post_sql = (
                 f"SELECT id FROM memory_nodes mn "
-                f"WHERE mn.id IN ({id_placeholders}) AND {ns_sql}"
+                f"WHERE mn.id IN ({id_placeholders}) AND mn.is_ghost = 0 AND {ns_sql}"
             )
             post_conn = sqlite3.connect(str(self._db_path), timeout=10.0)
             try:
@@ -281,22 +317,42 @@ class KeywordRetriever:
             )
 
         ns_sql, ns_params = _build_keyword_namespace_filter(namespaces)
+        fts_query = _preprocess_fts_query(query)
 
+        # Wire Issue 27: use two-step query (FTS5 then post-filter by namespace)
+        # instead of JOIN — the JOIN drove SQLite's planner to scan from the
+        # namespace index before FTS5 MATCH, making it ~1000× slower.
+        # Mirror the approach used in retrieve() for consistency.
+        over_k = max(top_k * 50, 200)
         conn = None
         try:
             conn = sqlite3.connect(str(self._db_path), timeout=10.0)
             cursor = conn.cursor()
-            sql = (
-                "SELECT mf.rowid, bm25(memory_fts) AS rank "
-                "FROM   memory_fts mf "
-                "JOIN   memory_nodes mn ON mn.id = mf.rowid "
+            cursor.execute(
+                "SELECT rowid, bm25(memory_fts) AS rank "
+                "FROM   memory_fts "
                 "WHERE  memory_fts MATCH ? "
-                f"  AND {ns_sql} "
                 "ORDER  BY rank "
-                "LIMIT  ?"
+                "LIMIT  ?",
+                [fts_query, over_k],
             )
-            cursor.execute(sql, [query] + ns_params + [top_k])
-            return [(int(row[0]), float(row[1])) for row in cursor.fetchall()]
+            fts_rows = cursor.fetchall()
+            if not fts_rows:
+                return []
+            candidate_ids = [int(r[0]) for r in fts_rows]
+            id_placeholders = ",".join("?" * len(candidate_ids))
+            post_sql = (
+                f"SELECT id FROM memory_nodes mn "
+                f"WHERE mn.id IN ({id_placeholders}) AND mn.is_ghost = 0 AND {ns_sql}"
+            )
+            post_conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+            try:
+                allowed_rows = post_conn.execute(post_sql, list(candidate_ids) + ns_params).fetchall()
+            finally:
+                post_conn.close()
+            allowed_ids = {row[0] for row in allowed_rows}
+            # Preserve BM25 rank order for allowed IDs
+            return [(mid, rank) for mid, rank in [(int(r[0]), float(r[1])) for r in fts_rows] if mid in allowed_ids][:top_k]
         except Exception as exc:
             logger.warning("[keyword_retriever] retrieve_with_scores failed: %s", exc)
             return []

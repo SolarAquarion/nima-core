@@ -115,7 +115,7 @@ def embed_batch(texts: list[str]) -> list[list[float]]:
             continue
 
         payload = json.dumps(
-            {"model": EMBEDDING_MODEL, "prompt": txt}
+            {"model": EMBEDDING_MODEL, "prompt": txt, "keep_alive": -1}
         ).encode("utf-8")
         req = urllib.request.Request(
             _EMBED_URL,

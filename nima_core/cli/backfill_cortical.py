@@ -40,7 +40,7 @@ from typing import Any, Dict, List, Optional
 
 from ..config import get_db_path
 from ..storage.unified_db import get_unified_conn
-from ..cognition.cortical_filter import _RELATIONSHIP_PATTERNS, CorticalFilterEngine
+from ..cognition.cortical_filter import _RELATIONSHIP_PATTERNS, CorticalFilterEngine, TEMPORAL_KEYWORDS
 
 logger = logging.getLogger(__name__)
 
@@ -89,102 +89,11 @@ PROJECT_NAMES = [
 FRONTAL_LOBE_KEYWORDS = PERSON_NAMES + PROJECT_NAMES
 
 
-# ── Thalamic Router — Topic Detection (Temporal Lobe) ──────────────────────────
-
-TEMPORAL_LOBE_TOPICS = [
-    "auth",
-    "authentication",
-    "deployment",
-    "deploy",
-    "docker",
-    "testing",
-    "test",
-    "benchmark",
-    "memory",
-    "memory-system",
-    "retrieval",
-    "api",
-    "database",
-    "db",
-    "security",
-    "trading",
-    "frontend",
-    "backend",
-    "devops",
-    "ci",
-    "cd",
-    "pipeline",
-    "vector",
-    "embedding",
-    "llm",
-    "model",
-    "skill",
-    "coding",
-    "research",
-    "infra",
-    "infrastructure",
-    "config",
-    "configuration",
-    "ssh",
-    "gateway",
-    "bot",
-    "agent",
-    "subagent",
-    "workflow",
-    "automation",
-    "cron",
-    "backup",
-    "migration",
-    "refactor",
-    "bug",
-    "debug",
-    "error",
-    "crash",
-    "startup",
-    "shutdown",
-    "networking",
-    "ssh-tunnel",
-    "tailnet",
-    "tailscale",
-    "websocket",
-    "channel",
-    "message",
-    "notification",
-    "healthcheck",
-    "monitoring",
-    "logging",
-    "metrics",
-    "performance",
-    "optimization",
-    "cache",
-    "indexing",
-    "graph",
-    "knowledge",
-    "context",
-    "prompt",
-    "prompting",
-    "chain",
-    "router",
-    "orchestrator",
-    "orchestration",
-    "dispatch",
-    "planning",
-    "mission",
-    "task",
-    "delegation",
-    "review",
-    "pr",
-    "pull-request",
-    "merge",
-    "branch",
-    "commit",
-]
-
 
 # ── Hippocampal Indexer — Cortex Classification (Parietal Lobe) ────────────────
 
 CORTEX_PATTERNS: Dict[str, list[str]] = {
-    "hall_facts": [
+    "facts": [
         r"\bdecided\b",
         r"\bchose\b",
         r"\bconfigured\b",
@@ -197,7 +106,7 @@ CORTEX_PATTERNS: Dict[str, list[str]] = {
         r"\bremoved\b",
         r"\brenamed\b",
     ],
-    "hall_events": [
+    "events": [
         r"\bdebug\b",
         r"\bsession\b",
         r"\bhappened\b",
@@ -214,7 +123,7 @@ CORTEX_PATTERNS: Dict[str, list[str]] = {
         r"\bstopped\b",
         r"\bupdated\b",
     ],
-    "hall_discoveries": [
+    "discoveries": [
         r"\blearned\b",
         r"\bdiscovered\b",
         r"\binsight\b",
@@ -226,7 +135,7 @@ CORTEX_PATTERNS: Dict[str, list[str]] = {
         r"\buncovered\b",
         r"\bidentified\b",
     ],
-    "hall_preferences": [
+    "preferences": [
         r"\bprefer\b",
         r"\blike\b",
         r"\bwant\b",
@@ -238,7 +147,7 @@ CORTEX_PATTERNS: Dict[str, list[str]] = {
         r"\bfrustrating\b",
         r"\benjoy\b",
     ],
-    "hall_advice": [
+    "advice": [
         r"\badvice\b",
         r"\brecommend\b",
         r"\bhow to\b",
@@ -348,30 +257,33 @@ def _detect_temporal_lobe(text: str) -> Optional[str]:
     """
     Detect Temporal Lobe regions (semantic topic).
 
-    Searches memory text for topic keywords and returns the most relevant topic.
+    Uses the same keyword→region mapping as CorticalFilterEngine.detect_temporal_region()
+    to ensure backfill and runtime produce identical region values.
 
     Args:
         text: Memory text to analyze
 
     Returns:
-        Detected region value (e.g., 'auth', 'deployment', 'testing') or None
+        Detected region value (e.g., 'admin', 'test', 'coding') or None
     """
     text_lower = text.lower()
     found_topics = []
 
-    # Sort longest-first to avoid partial matches (e.g. agent vs subagent)
-    for topic in sorted(TEMPORAL_LOBE_TOPICS, key=len, reverse=True):
-        # Use word boundary matching for short topics, substring for compound
-        if len(topic) <= 3:
-            if re.search(rf"\b{re.escape(topic)}\b", text_lower):
-                found_topics.append(topic)
+    # Use the same TEMPORAL_KEYWORDS mapping as CorticalFilterEngine
+    # (sorted longest-first to avoid partial matches like "agent" vs "subagent")
+    for keyword, region in sorted(TEMPORAL_KEYWORDS.items(), key=lambda x: len(x[0]), reverse=True):
+        if len(keyword) <= 3:
+            if re.search(rf"\b{re.escape(keyword)}\b", text_lower):
+                found_topics.append(region)
         else:
-            if topic.replace("-", " ") in text_lower or topic in text_lower:
-                found_topics.append(topic)
+            if keyword.replace("-", " ") in text_lower or keyword in text_lower:
+                found_topics.append(region)
 
-    # Return first match (most specific topics are listed first)
+    # Return the most frequent region (same logic as CorticalFilterEngine)
     if found_topics:
-        return found_topics[0]
+        from collections import Counter
+        region_counts = Counter(found_topics)
+        return region_counts.most_common(1)[0][0]
 
     return None
 
@@ -381,17 +293,17 @@ def _classify_cortex(text: str) -> Optional[str]:
     Classify Parietal Cortex type (memory classification).
 
     Uses keyword patterns to determine memory type:
-    - hall_facts: Decisions, configurations, established facts
-    - hall_events: Debug sessions, bugs, deployments, incidents
-    - hall_discoveries: Learnings, insights, patterns
-    - hall_preferences: Likes/dislikes, preferences
-    - hall_advice: Recommendations, how-to guides
+    - facts: Decisions, configurations, established facts
+    - events: Debug sessions, bugs, deployments, incidents
+    - discoveries: Learnings, insights, patterns
+    - preferences: Likes/dislikes, preferences
+    - advice: Recommendations, how-to guides
 
     Args:
         text: Memory text to analyze
 
     Returns:
-        Cortex classification (e.g., 'hall_facts', 'hall_events') or None
+        Cortex classification (e.g., 'facts', 'events') or None
     """
     text_lower = text.lower()
 
@@ -408,7 +320,7 @@ def route_memory(text: str) -> CorticalAssignment:
     Activate the Thalamic Router for a single memory.
 
     Uses the same CorticalFilterEngine as runtime routing to ensure
-    consistent canonical outputs (person_David Dorta, hall_facts, etc.)
+    consistent canonical outputs (person_David Dorta, facts, etc.)
     rather than the raw-token outputs of the bespoke detectors.
 
     Args:
