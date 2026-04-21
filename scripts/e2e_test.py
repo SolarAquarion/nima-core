@@ -5,8 +5,10 @@ NIMA Core — End-to-End Feature Verification
 Uses correct class/function names from the workspace codebase.
 
 Environment variables (all optional):
-  NIMA_DB_PATH    Path to nima.db  (default: ~/.nima/memory/nima.db)
-  NIMA_CORE_PATH  Path to nima-core workspace (default: auto-detected)
+  NIMA_DB_PATH       Path to nima.db  (default: ~/.nima/memory/nima.db)
+  NIMA_CORE_PATH     Path to nima-core workspace (default: auto-detected)
+  NIMA_BOT_NAME      Bot identity used as userId in store/retrieve calls
+                     (default: 'nova', should match NIMA_BOT_NAME in ~/.nima/.env)
   NIMA_OMNICODER_URL  Ollama URL for NER extraction  (default: http://100.83.10.119:11434/api/chat)
 """
 from __future__ import annotations
@@ -46,6 +48,10 @@ def report(name: str, passed: bool, detail: str = ""):
 print("=" * 70)
 print("  NIMA CORE E2E VERIFICATION  (Fixed)")
 print(f"  DB: {DB}")
+bot_name = os.environ.get("NIMA_BOT_NAME")
+if not bot_name or not bot_name.strip():
+    bot_name = "nova"
+print(f"  Bot: {bot_name}")
 print(f"  LLM: {os.environ.get('NIMA_LLM_MODEL','?')}")
 print("=" * 70)
 
@@ -188,7 +194,7 @@ async def api_test():
         try:
             async with aiohttp.ClientSession() as s:
                 async with s.post(f"{base}/retrieve",
-                                 json={"query": "Who built NIMA?", "topK": 5},
+                                 json={"query": "Who built NIMA?", "topK": 5, "userId": bot_name},
                                  timeout=aiohttp.ClientTimeout(total=20)) as r:
                     j = await r.json()
                     memories = j.get("memories", []) or j.get("results", [])
@@ -215,8 +221,8 @@ async def api_test():
             async with s.post(f"{base}/memorize",
                              json={"messages": [{"role": "user",
                                    "content": "E2E test: Nova and David verified all NIMA systems operational on April 7th 2026.",
-                                   "who": "Nova"}],
-                                   "userId": "nova", "conversationId": "e2e-final"},
+                                   "who": bot_name}],
+                                   "userId": bot_name, "conversationId": "e2e-final"},
                              timeout=aiohttp.ClientTimeout(total=10)) as r:
                 j = await r.json()
                 report("Memorize", j.get("stored") is True,
@@ -388,7 +394,7 @@ except Exception as e:
 print("\n━━━ 14. Affect System ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 try:
     from nima_core.cognition.affective_next_gen import FederationAffectiveState
-    fas = FederationAffectiveState(gateway_id="nova-local")
+    fas = FederationAffectiveState(gateway_id=bot_name)
     report("FederationAffectiveState init", True,
            f"collective_affect shape={fas.collective_affect.shape}, "
            f"neighbors={list(fas.neighbor_states.keys())}")

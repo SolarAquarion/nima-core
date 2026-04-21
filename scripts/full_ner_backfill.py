@@ -106,6 +106,7 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
         last_seen_id = memory_id
 
         try:
+            conn.execute("SAVEPOINT ner_backfill_memory")
             start = time.perf_counter()
             result = extractor.extract(text, NIMA_ONTOLOGY)
             latency_ms = int((time.perf_counter() - start) * 1000)
@@ -116,42 +117,42 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
             # Persist extracted graph data
             text_hash = hashlib.md5(text.encode()).hexdigest()
             entity_id_map: dict = {}
-            try:
-                for ent in entities:
-                    ename = ent.get("name", "")
-                    etype = ent.get("type", "Entity")
-                    if not ename:
-                        continue
-                    eid, _ = upsert_entity(conn, ename, etype)
-                    entity_id_map[ename.lower()] = eid
-                    link_memory_to_entity(conn, memory_id, eid, role="subject")
+            for ent in entities:
+                ename = ent.get("name", "").strip()
+                etype = ent.get("type", "Entity")
+                if not ename:
+                    continue
+                eid, _ = upsert_entity(conn, ename, etype)
+                entity_id_map[ename.lower()] = eid
+                if not link_memory_to_entity(conn, memory_id, eid, role="subject"):
+                    raise RuntimeError(
+                        f"Failed to link memory {memory_id} to entity {eid}"
+                    )
 
-                for rel in relations:
-                    src = rel.get("source", "").lower()
-                    tgt = rel.get("target", "").lower()
-                    rtype = rel.get("type", "RELATED_TO")
-                    src_id = entity_id_map.get(src)
-                    tgt_id = entity_id_map.get(tgt)
-                    if src_id and tgt_id:
-                        upsert_edge(conn, src_id, tgt_id, rtype)
+            for rel in relations:
+                src = rel.get("source", "").strip().lower()
+                tgt = rel.get("target", "").strip().lower()
+                rtype = rel.get("type", "RELATED_TO")
+                src_id = entity_id_map.get(src)
+                tgt_id = entity_id_map.get(tgt)
+                if src_id and tgt_id:
+                    upsert_edge(conn, src_id, tgt_id, rtype)
 
-                log_extraction(
-                    conn, memory_id, text_hash,
-                    entities_found=len(entities),
-                    relations_found=len(relations),
-                    model_used=NIMA_LLM_MODEL or "unknown",
-                    latency_ms=latency_ms,
-                    status="success",
-                )
-                conn.execute(
-                    "UPDATE memory_nodes SET ner_status = 'success' WHERE id = ?",
-                    (memory_id,),
-                )
-                mark_enriched(conn, memory_id)
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+            log_extraction(
+                conn, memory_id, text_hash,
+                entities_found=len(entities),
+                relations_found=len(relations),
+                model_used=NIMA_LLM_MODEL or "unknown",
+                latency_ms=latency_ms,
+                status="success",
+            )
+            conn.execute(
+                "UPDATE memory_nodes SET ner_status = 'success' WHERE id = ?",
+                (memory_id,),
+            )
+            mark_enriched(conn, memory_id)
+            conn.execute("RELEASE SAVEPOINT ner_backfill_memory")
+            conn.commit()
 
             stats["processed"] += 1
             stats["entities_found"] += len(entities)
@@ -161,6 +162,8 @@ def run_backfill_batch(batch_size: int = 100, last_id: int = 0) -> tuple:
                 logger.info(f"  [{i+1}/{len(rows)}] Memory {memory_id}: {len(entities)} entities, {len(relations)} relations ({latency_ms}ms)")
 
         except Exception as e:
+            conn.execute("ROLLBACK TO SAVEPOINT ner_backfill_memory")
+            conn.execute("RELEASE SAVEPOINT ner_backfill_memory")
             stats["failed"] += 1
             logger.error(f"  Memory {memory_id} failed: {e}")
             try:
@@ -203,72 +206,28 @@ def _run_main(args):
     total_memories = get_total_memories()
     target_memories = min(args.limit or total_memories, total_memories)
 
-    logger.info("=" * 70)
-    logger.info("FULL NER BACKFILL - OVERNIGHT BATCH")
-    logger.info("=" * 70)
-    logger.info(f"Model: {NIMA_LLM_MODEL}")
-    logger.info(f"Database: {NIMA_DB_PATH}")
-    logger.info(f"Eligible memories (pending/null): {total_memories}")
-    logger.info(f"Target: {target_memories}")
-    logger.info(f"Batch size: {args.batch_size}")
-    logger.info(f"Starting after id: {args.after_id}")
-    logger.info("=" * 70)
+    logger.info(f"Target: {target_memories:,} of {total_memories:,} memories")
 
-    total_stats = {
-        "processed": 0,
-        "entities_found": 0,
-        "relations_found": 0,
-        "failed": 0,
-    }
-
-    start_time = time.time()
-    batch_num = 0
+    processed = 0
     last_id = args.after_id
 
-    while True:
-        if args.limit and total_stats["processed"] >= target_memories:
+    while processed < target_memories:
+        batch_size = min(args.batch_size, target_memories - processed)
+        stats, last_id = run_backfill_batch(
+            batch_size=batch_size,
+            last_id=last_id,
+        )
+        processed += stats["processed"]
+        logger.info(
+            f"  → {stats['processed']:,} processed ({stats['entities_found']:,} entities, "
+            f"{stats['relations_found']:,} relations); {stats['failed']:,} failed "
+            f"(cumulative: {processed:,}/{target_memories:,})"
+        )
+        if stats["processed"] == 0:
             break
 
-        batch_num += 1
-        logger.info(f"\n--- Batch {batch_num} (after id: {last_id}) ---")
-
-        batch_start = time.time()
-        stats, last_id = run_backfill_batch(batch_size=args.batch_size, last_id=last_id)
-        batch_elapsed = time.time() - batch_start
-
-        if stats["processed"] == 0:
-            break  # no more eligible memories
-
-        # Accumulate stats
-        for key in total_stats:
-            total_stats[key] += stats[key]
-
-        # Progress report
-        elapsed = time.time() - start_time
-        avg_time_per_mem = elapsed / max(total_stats["processed"], 1)
-        eta_seconds = avg_time_per_mem * max(target_memories - total_stats["processed"], 0)
-
-        logger.info(f"Batch {batch_num} complete: {stats['processed']} processed, {stats['entities_found']} entities, {stats['relations_found']} relations ({batch_elapsed:.1f}s)")
-        logger.info(f"Total: {total_stats['processed']}/{target_memories} | ETA: {eta_seconds/3600:.1f} hours")
-
-        # Small delay between batches to avoid overwhelming the system
-        time.sleep(2)
-    
-    total_elapsed = time.time() - start_time
-    
-    logger.info("\n" + "=" * 70)
-    logger.info("FULL BACKFILL COMPLETE")
-    logger.info("=" * 70)
-    logger.info(f"Total memories: {total_stats['processed']}")
-    logger.info(f"Total entities: {total_stats['entities_found']}")
-    logger.info(f"Total relations: {total_stats['relations_found']}")
-    logger.info(f"Failed: {total_stats['failed']}")
-    logger.info(f"Total time: {total_elapsed/3600:.2f} hours")
-    logger.info(f"Avg speed: {total_stats['processed']/total_elapsed*60:.1f} memories/minute")
-    logger.info("=" * 70)
-
-    return 0
+    logger.info(f"Backfill complete. Total: {processed:,} memories")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

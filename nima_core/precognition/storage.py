@@ -76,6 +76,10 @@ class PrecognitionStorage:
 
     def _run_v2_migration(self, conn: sqlite3.Connection) -> None:
         """Run V2 schema migration idempotently."""
+        existing_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(precognitions)").fetchall()
+        }
+
         # Add V2 columns to precognitions (idempotent via try/except)
         v2_columns = [
             ("prediction_type", "TEXT DEFAULT 'pattern'"),
@@ -91,6 +95,8 @@ class PrecognitionStorage:
         for col_name, col_def in v2_columns:
             if col_name not in VALID_COL_NAMES:
                 raise ValueError(f"Invalid column name in migration: {col_name}")
+            if col_name in existing_columns:
+                continue
             try:
                 # nosec S608 — col_name/col_def from hardcoded v2_columns constants only
                 conn.execute(
@@ -99,6 +105,8 @@ class PrecognitionStorage:
             except sqlite3.OperationalError as exc:
                 if "duplicate column" not in str(exc).lower() and "already exists" not in str(exc).lower():
                     raise  # Only suppress "column already exists"; surface all other errors
+            else:
+                existing_columns.add(col_name)
 
         # Create V2 tables
         conn.execute("""

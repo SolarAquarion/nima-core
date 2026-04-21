@@ -103,6 +103,12 @@ class CrossEncoderReranker:
     MAX_TEXT_LENGTH = 2000  # Characters per memory text sent to reranker
     BATCH_SIZE = 10         # Ollama batch size (rate-limit friendly)
 
+    # Class-level availability cache: caches is_available() result
+    # across all instances for a short window so we don't probe Ollama
+    # on every single /retrieve call.
+    _availability_cache: Optional[Tuple[bool, float]] = None  # (result, timestamp)
+    _AVAILABILITY_CACHE_TTL = 10.0  # seconds
+
     def __init__(
         self,
         api_key: Optional[str] = None,
@@ -114,7 +120,7 @@ class CrossEncoderReranker:
             cache_db: Path to SQLite cache DB (default: ~/.nima/memory/reranker_cache.sqlite).
         """
         self._deepinfra_key = api_key or self._resolve_deepinfra_key()
-        self._available = None  # lazy-detected
+        self._available = None  # per-instance, set by is_available()
         self._cache_db = cache_db or str(
             Path.home() / ".nima" / "memory" / "reranker_cache.sqlite"
         )
@@ -207,9 +213,17 @@ class CrossEncoderReranker:
         scored: List[Tuple[int, float]] = []
         needs_api: List[Tuple[int, str]] = []
 
-        # Determine the current backend identifier for cache lookups.
-        # We cache per-backend to avoid misattributing scores across backends.
-        current_backend = f"ollama:{self._detect_model()}" if self._try_ollama() else f"deepinfra:{self.DEEPINFRA_MODEL}"
+        # Use the cached availability result from is_available() above.
+        # self._available is True/False after the is_available() call — no extra probe needed.
+        # Also read the class-level cache to determine the backend without re-probing.
+        ollama_available = False
+        if CrossEncoderReranker._availability_cache is not None:
+            cached_ollama, _ = CrossEncoderReranker._availability_cache
+            ollama_available = cached_ollama
+        current_backend = (
+            f"ollama:{self._detect_model()}" if ollama_available
+            else f"deepinfra:{self.DEEPINFRA_MODEL}"
+        )
 
         for mem_id, _ in candidates:
             cache_key = f"{query_hash}:{current_backend}:{mem_id}"
@@ -248,10 +262,22 @@ class CrossEncoderReranker:
         return scored[:top_k]
 
     def is_available(self) -> bool:
-        """Lazy detection: Ollama first, then DeepInfra."""
-        if self._available is None:
-            self._available = self._try_ollama() or bool(self._deepinfra_key)
-        return self._available
+        """Lazy detection: Ollama first, then DeepInfra. Cached for _AVAILABILITY_CACHE_TTL seconds."""
+        now = time.monotonic()
+        # Cache only the Ollama probe result — _deepinfra_key is per-instance
+        # and must not leak into the shared cache.
+        if CrossEncoderReranker._availability_cache is not None:
+            cached_ollama, cached_at = CrossEncoderReranker._availability_cache
+            if now - cached_at < CrossEncoderReranker._AVAILABILITY_CACHE_TTL:
+                available = cached_ollama or bool(self._deepinfra_key)
+                self._available = available
+                return available
+        # Not cached — run the Ollama probe (combine with _deepinfra_key per instance below)
+        ollama_available = self._try_ollama()
+        CrossEncoderReranker._availability_cache = (ollama_available, now)
+        available = ollama_available or bool(self._deepinfra_key)
+        self._available = available
+        return available
 
     def purge_old_cache(self, max_age_secs: int = _CACHE_TTL_SECS) -> int:
         """Remove cache entries older than max_age_secs. Returns number of rows deleted."""
@@ -275,8 +301,10 @@ class CrossEncoderReranker:
         """Check if Ollama is reachable with a live model."""
         try:
             from nima_core.config import NIMA_LLM_MODEL, NIMA_LLM_BASE_URL
-            base = (NIMA_LLM_BASE_URL or "http://localhost:11434/v1").rstrip("/")
-            endpoint = f"{base}/chat/completions"
+            base = (NIMA_LLM_BASE_URL or "http://localhost:11434").rstrip("/")
+            if base.endswith("/v1"):
+                base = base[:-3]  # strip trailing /v1 to avoid //api/chat duplication
+            endpoint = f"{base}/api/chat"
             import urllib.request
             payload = json.dumps({
                 "model": NIMA_LLM_MODEL or "qwen3-coder:480b-cloud",
@@ -288,7 +316,10 @@ class CrossEncoderReranker:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            # Reduced from 5s to 2s — the probe is just a liveness check,
+            # a slow response here means the backend is overloaded and we
+            # should skip reranking rather than add more load.
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
                 _ = json.loads(resp.read().decode())
             return True
         except Exception as exc:
@@ -310,11 +341,15 @@ class CrossEncoderReranker:
 
         Processes in batches of BATCH_SIZE to be rate-limit friendly.
         Returns dict of {memory_id: score}.
+
+        Speed gate: if any single call exceeds 2s, abort and return what we have
+        so reranking doesn't add 100s of latency on a loaded model.
         """
         from nima_core.llm_client import llm_complete
 
         scores: Dict[int, float] = {}
         model = self._detect_model()
+        max_time_per_call = 2.0  # seconds — abort if model is this slow
 
         for i in range(0, len(id_text_pairs), self.BATCH_SIZE):
             batch = id_text_pairs[i:i + self.BATCH_SIZE]
@@ -324,12 +359,20 @@ class CrossEncoderReranker:
                     memory_text=text[:self.MAX_TEXT_LENGTH],
                 )
                 try:
+                    start = time.monotonic()
                     response = llm_complete(
                         prompt,
                         model=model,
                         max_tokens=8,
-                        timeout=15,
+                        timeout=5,  # reduced from 15s — too slow means skip
                     )
+                    elapsed = time.monotonic() - start
+                    if elapsed > max_time_per_call:
+                        logger.warning(
+                            "[reranker] %s too slow (%.1fs) — skipping rerank for this batch",
+                            model, elapsed,
+                        )
+                        return scores  # return what we have, skip remaining
                     score = self._parse_score(response)
                     scores[mem_id] = score
                 except Exception as exc:
