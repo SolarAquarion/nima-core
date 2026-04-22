@@ -307,19 +307,22 @@ class CrossEncoderReranker:
             endpoint = f"{base}/api/chat"
             import urllib.request
             payload = json.dumps({
-                "model": NIMA_LLM_MODEL or "qwen3-coder:480b-cloud",
+                "model": NIMA_LLM_MODEL,
                 "messages": [{"role": "user", "content": "ping"}],
-                "max_tokens": 1,
+                "max_tokens": 8,
+                "stream": False,
             }).encode()
             req = urllib.request.Request(
                 endpoint, data=payload,
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            # Reduced from 5s to 2s — the probe is just a liveness check,
-            # a slow response here means the backend is overloaded and we
-            # should skip reranking rather than add more load.
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
+            # Use max_tokens=8 + stream=False: min 1 token is enough for the probe,
+            # but max_tokens=1 with streaming Ollama fragments the response into
+            # multiple SSE-like JSON lines that json.loads() cannot parse on a single
+            # read. stream=False (with any max_tokens >= 2) returns one complete
+            # JSON object in a single read — fast and parseable.
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
                 _ = json.loads(resp.read().decode())
             return True
         except Exception as exc:
