@@ -305,6 +305,13 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
     # Try multiple capture methods
     capture_methods = []
 
+    # Derive a stable session timestamp (earliest non-null), only append --timestamp when valid
+    timestamps = [row["timestamp"] for row in session if row.get("timestamp") is not None]
+    timestamp_args = []
+    if timestamps:
+        session_ts = int(min(timestamps))  # ensure integer for argparse type=int compatibility
+        timestamp_args = ["--timestamp", str(session_ts)]
+
     # Method 1: nima-core capture (if available)
     if capture_cli_path:
         capture_methods.append(
@@ -317,6 +324,7 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
                     memory_text,
                     "--importance",
                     "0.75",
+                    *timestamp_args,
                 ],
             )
         )
@@ -325,9 +333,9 @@ def capture_distillate(gist, session, dry_run=False, capture_cli_path=None):
     capture_env = NIMA_CAPTURE_CLI
     if capture_env and Path(capture_env).exists():
         env_cmd = (
-            [sys.executable, capture_env, memory_text, "--importance", "0.75"]
+            [sys.executable, capture_env, memory_text, "--importance", "0.75", *timestamp_args]
             if capture_env.endswith(".py")
-            else [capture_env, memory_text, "--importance", "0.75"]
+            else [capture_env, memory_text, "--importance", "0.75", *timestamp_args]
         )
         capture_methods.append(("env", env_cmd))
 

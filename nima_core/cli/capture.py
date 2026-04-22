@@ -39,6 +39,7 @@ def capture_memory(
     affect: Optional[Dict[str, Any]] = None,
     session_key: Optional[str] = None,
     db_path: Optional[str] = None,
+    timestamp_ms: Optional[int] = None,
 ) -> int:
     """
     Capture a memory directly to the NIMA database.
@@ -54,6 +55,7 @@ def capture_memory(
         affect: Optional affect/emotion data
         session_key: Optional session identifier
         db_path: Optional override for DB path
+        timestamp_ms: Optional creation timestamp in Unix ms (for distillation to preserve session date)
 
     Returns:
         Memory ID if successful, -1 on failure
@@ -64,7 +66,8 @@ def capture_memory(
     get_unified_conn(db)
 
     # Store as contemplation memory (distillate style)
-    timestamp = int(datetime.now().timestamp() * 1000)
+    # Use provided timestamp_ms if given, otherwise default to now
+    timestamp = timestamp_ms if timestamp_ms is not None else int(datetime.now().timestamp() * 1000)
 
     try:
         memory_id = store_episodic_memory(
@@ -120,6 +123,11 @@ def main() -> int:
         help="Override database path",
     )
     parser.add_argument(
+        "--timestamp",
+        type=int,
+        help="Override creation timestamp (Unix ms)",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress output (just return exit code)",
@@ -130,6 +138,20 @@ def main() -> int:
     if not args.text:
         parser.error("Memory text is required")
 
+    # Normalize timestamp: convert seconds to ms if needed, validate range
+    ts_ms = args.timestamp
+    if ts_ms is not None:
+        now_ms = int(datetime.now().timestamp() * 1000)
+        # Treat values < 1e12 as seconds (not ms) and convert
+        if ts_ms < 1e12:
+            ts_ms *= 1000
+        # Reject absurd timestamps (pre-1970 or >24h in future)
+        one_year_ms = 365 * 24 * 60 * 60 * 1000
+        one_day_ms = 24 * 60 * 60 * 1000
+        if ts_ms < now_ms - 30 * one_year_ms or ts_ms > now_ms + one_day_ms:
+            parser.error(f"--timestamp value {ts_ms} is outside reasonable range")
+
+
     memory_id = capture_memory(
         text=args.text,
         memory_type=args.type,
@@ -137,6 +159,7 @@ def main() -> int:
         importance=args.importance,
         session_key=args.session_key,
         db_path=args.db_path,
+        timestamp_ms=ts_ms,
     )
 
     if memory_id >= 0:

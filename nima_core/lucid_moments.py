@@ -67,7 +67,7 @@ class LucidMoments:
     Reads from unified SQLite (nima.db or graph.sqlite) — no LadybugDB dependency.
 
     Memory selection:
-    - Age: 3–30 days old (configurable)
+    - Age: 3–60 days old (configurable)
     - Layer: contemplation > episodic > semantic
     - Content: emotional richness, not previously surfaced
     - Safety: no trauma keywords
@@ -87,13 +87,14 @@ class LucidMoments:
         quiet_hours: Tuple[int, int] = (23, 9),
         min_gap_hours: float = 4.0,
         max_per_day: int = 3,
-        ideal_age_range: Tuple[float, float] = (3.0, 30.0),
+        ideal_age_range: Tuple[float, float] = (3.0, 60.0),
         warm_keywords: Optional[List[str]] = None,
         persona_prompt: Optional[str] = None,
         trauma_keywords: Optional[List[str]] = None,
         min_total_memories: int = 25,
         min_candidate_count: int = 3,
         session_key: Optional[str] = None,
+        include_raw_layers: bool = False,
     ):
         # Resolve SQLite DB path
         if db_path is not None:
@@ -129,6 +130,7 @@ class LucidMoments:
         self.min_total_memories = max(1, int(min_total_memories))
         self.min_candidate_count = max(1, int(min_candidate_count))
         self.session_key = session_key
+        self.include_raw_layers = include_raw_layers
 
     # ── State ─────────────────────────────────────────────────────────────────
 
@@ -286,18 +288,41 @@ class LucidMoments:
             # Filter out dream distillation summaries - they have timestamps from
             # when consolidation ran but contain old content. Use text content to
             # exclude them and get genuine recent memories.
+            #
+            # NOTE: Distillation memories should now use the original session timestamp
+            # (via --timestamp flag added to capture_distillate), so they will have
+            # correct timestamps and pass the age filter. This filter removes old
+            # distillation content that predates the fix.
+
+
+            # Base layers — contemplative memories first
+            layers = ['contemplation', 'episodic', 'semantic', 'legacy_vsa']
+            if self.include_raw_layers:
+                layers.extend(['input', 'output'])
+
+            placeholders = ','.join(f"'{l}'" for l in layers)
             rows = src.execute(
-                """
+                f"""
                 SELECT id, text, timestamp, layer, COALESCE(uncertainty, 0.5) as uncertainty, last_consolidated
                 FROM memory_nodes
                 WHERE is_ghost = 0
-                  AND layer IN ('contemplation', 'episodic', 'semantic', 'legacy_vsa')
+                  AND layer IN ({placeholders})
                   AND text NOT LIKE '%[Episodic distillation%'
                   AND text NOT LIKE '%Session February%'
                   AND text NOT LIKE '%Session January%'
                   AND text NOT LIKE '%Session March%'
                   AND text NOT LIKE '%Session April%'
-                ORDER BY timestamp DESC
+                ORDER BY
+                  CASE layer
+                    WHEN 'contemplation' THEN 0
+                    WHEN 'episodic' THEN 1
+                    WHEN 'semantic' THEN 2
+                    WHEN 'legacy_vsa' THEN 3
+                    WHEN 'input' THEN 4
+                    WHEN 'output' THEN 5
+                    ELSE 6
+                  END,
+                  timestamp DESC
                 LIMIT 3000
                 """
             ).fetchall()
@@ -524,6 +549,7 @@ def main() -> None:
     parser.add_argument("--min-total-memories", type=int, default=25)
     parser.add_argument("--min-candidate-count", type=int, default=3)
     parser.add_argument("--session-key", default=None)
+    parser.add_argument("--include-raw-layers", action="store_true", help="Include input/output layers (default: off)")
     args = parser.parse_args()
 
     nima_home = str(NIMA_HOME)
@@ -549,6 +575,7 @@ def main() -> None:
         min_total_memories=args.min_total_memories,
         min_candidate_count=args.min_candidate_count,
         session_key=session_key,
+        include_raw_layers=args.include_raw_layers,
     )
 
     if args.status:
