@@ -740,9 +740,9 @@ MSGS = {
     300, None
   ),
   "lucid-memory-moments": (
-    f"Run NIMA lucid memory moments. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL PYTHONPATH={p} /usr/bin/python3 -m nima_core.lucid_moments --status. "
-    f"If output is empty or contains 'no_signal', output NOTHING and stop.",
-    180, None
+    f"Run NIMA lucid memory moments. Execute: set -a; . ~/.nima/.env; set +a; cd \"{p}\" && NIMA_HOME=\"$HOME/.nima\" PYTHONPATH=\"{p}\" OPENCLAW_SESSION_KEY=\"${{NIMA_BOT_NAME}}-telegram\" /usr/bin/python3 -m nima_core.lucid_moments --force. "
+    f"If output contains 'no_signal' or is empty, output NOTHING and stop. If a lucid moment was surfaced, output only the lucid memory text. If the command fails, do not send the raw command error to Telegram; instead report a short actionable failure summary only.",
+    300, None
   ),
 }
 

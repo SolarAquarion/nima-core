@@ -693,7 +693,7 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 | `nima-precognitive-actions` | every 4h | **critical** | pre-warms context cache for session injection |
 | `nima-delta-scorer` | daily 3:30AM | recommended | scores memory deltas for importance/novelty |
 | `nima-deduplication` | weekly Sunday 4AM | recommended | deduplicates near-duplicate memories |
-| `lucid-memory-moments` | 4x/day (10AM/2PM/6PM/8PM) | recommended | spontaneous memory surfacing during active hours |
+| `lucid-memory-moments` | 4x/day (10AM/2PM/6PM/8PM) | recommended | spontaneous memory surfacing during active hours, delivered as raw lucid-memory text |
 
 ### Adding All Cron Jobs
 
@@ -714,6 +714,10 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 > **Model selection:** Jobs read `NIMA_LLM_MODEL`, `NIMA_LLM_API_KEY`, `NIMA_LLM_PROVIDER`, and `NIMA_LLM_BASE_URL` from the environment at runtime. **No hardcoded defaults.** Set all four in `~/.nima/.env` before enabling LLM-based jobs. If `NIMA_LLM_MODEL` is unset, LLM-dependent jobs will fail silently.
 >
 > **Python path:** Jobs reference `/usr/bin/python3` with `PYTHONPATH=$NIMA_CORE_PATH`. If you prefer using the `.venv` created by `install.sh`, replace `/usr/bin/python3` with `$NIMA_CORE_PATH/.venv/bin/python3` and remove the `PYTHONPATH` prefix — the venv already includes `nima_core`.
+>
+> **Lucid moments presentation:** The recommended lucid-memory format is to run `nima_core.lucid_moments --force` and instruct the cron agent to output only the lucid memory text when a moment surfaces. This preserves the raw memory voice instead of turning the result into a status report.
+>
+> **Env loading:** For manual cron setup, prefer `set -a; . ~/.nima/.env; set +a; ...` over `source ~/.nima/.env`. This is POSIX-safe and exports plain `KEY=value` entries from `.env` into the Python process reliably.
 
 ```json
 [
@@ -832,8 +836,8 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "Run NIMA lucid memory moments. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER OLLAMA_CLOUD_API_KEY=$OLLAMA_CLOUD_API_KEY PYTHONPATH=$NIMA_CORE_PATH /usr/bin/python3 -m nima_core.lucid_moments --status. If output is empty or contains 'no_signal', output NOTHING and stop.",
-      "timeoutSeconds": 180
+      "message": "Run NIMA lucid memory moments. Execute: set -a; . ~/.nima/.env; set +a; cd \"$NIMA_CORE_PATH\" && NIMA_HOME=\"$HOME/.nima\" PYTHONPATH=\"$NIMA_CORE_PATH\" OPENCLAW_SESSION_KEY=\"<your-bot-name>-telegram\" /usr/bin/python3 -m nima_core.lucid_moments --force. If output contains 'no_signal' or is empty, output NOTHING and stop. If a lucid moment was surfaced, output only the lucid memory text. If the command fails, do not send the raw command error to Telegram; instead report a short actionable failure summary only.",
+      "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
   }
