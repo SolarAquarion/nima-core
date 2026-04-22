@@ -1605,8 +1605,14 @@ class RRFRetriever:
         # If vector was skipped, use keyword_ids as the seed for graph/hebbian.
         seed_ids = vector_ids if vector_ids else (keyword_ids if keyword_ids else [])
         if "graph" in enabled and self._graph.available and seed_ids and self._graph_signal_enabled:
-            futures["graph"] = pool.submit(
-                self._timed_signal("graph", self._graph.retrieve),
+            # Graph traversal is a chronically slow signal on this corpus, often
+            # multi-second, so keep it off the fast pool and out of the hot-path
+            # tail wait. If it finishes quickly we still pick it up later, but it
+            # should never impose a fixed latency floor on interactive retrieve().
+            futures["graph"] = self._submit_signal(
+                self._get_slow_pool(),
+                "graph",
+                self._graph.retrieve,
                 seed_ids[:20], self._graph_top_k, namespaces,
             )
         if "hebbian" in enabled and seed_ids and self._hebbian_signal_enabled:
@@ -1616,7 +1622,7 @@ class RRFRetriever:
             )
 
         # ── Tail wait ────────────────────────────────────────────────────────
-        fast_names = ("response_patterns", "emotional", "graph", "hebbian", "entity")
+        fast_names = ("response_patterns", "emotional", "hebbian", "entity")
         fast_remaining = [(n, f) for n, f in futures.items() if n in fast_names]
         if fast_remaining:
             concurrent.futures.wait(
@@ -1636,6 +1642,20 @@ class RRFRetriever:
                         ranked_lists.append(result)
                 except Exception as exc:
                     logger.debug("[rrf_retriever] %s future failed: %s", name, exc)
+
+        # Opportunistic graph collection: keep graph off the interactive tail
+        # wait, but still include it when it happens to finish by merge time.
+        graph_fut = futures.get("graph")
+        if graph_fut is not None:
+            if graph_fut.done():
+                try:
+                    graph_result = graph_fut.result()
+                    if graph_result:
+                        ranked_lists.append(graph_result)
+                except Exception as exc:
+                    logger.debug("[rrf_retriever] graph future failed: %s", exc)
+            else:
+                record_nima_signal_orphaned("graph")
 
         return ranked_lists, entity_idx
 
