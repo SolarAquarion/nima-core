@@ -421,6 +421,7 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
                     _create_schema(conn)
                     _migrate_federation_unique_index(conn)
                     _warn_if_nima_migrations_pending(path_key, conn=conn)
+                    _try_merge_graph_db(path_key)
                 else:
                     mark_db_corrupt(
                         path_key,
@@ -448,6 +449,20 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
         _log.warning("get_unified_conn: failed to register json_changed_fields: %s", exc)
     
     return conn
+
+
+def _try_merge_graph_db(nima_db_path: str) -> None:
+    """Auto-run migration 007 (merge memory_graph.db) on first connect. Non-fatal."""
+    try:
+        import importlib as _il
+        _mod = _il.import_module("nima_core.storage.migrations.007_merge_memory_graph")
+        result = _mod.run(nima_db_path)
+        if result.get("merged"):
+            _log.info("Auto-migration 007 (merge memory_graph.db): %s", result)
+        elif result.get("skipped") not in ("no_source_file", "already_migrated"):
+            _log.warning("Auto-migration 007 skipped: %s", result.get("skipped"))
+    except Exception as exc:
+        _log.warning("Auto-migration 007 could not run (non-fatal): %s", exc)
 
 
 def _warn_if_nima_migrations_pending(db_path: str, conn: Any = None) -> None:

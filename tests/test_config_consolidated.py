@@ -27,6 +27,8 @@ _ALLOWED_EXCEPTIONS = {
     "hub_embedding_worker.py",  # NIMA_OLLAMA_BASE_URL / NIMA_OLLAMA_MODEL
     "sync_daemon.py",    # NIMA_FEDERATION_* runtime params
     "server.py",         # _safe_env_int: safe int-parsing wrapper with fallback logging
+    # Migration 007 — runs before config bootstrap; needs NIMA_MEMORY_GRAPH_PATH for source DB path resolution
+    "007_merge_memory_graph.py",
 }
 
 

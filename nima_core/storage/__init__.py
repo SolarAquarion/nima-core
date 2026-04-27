@@ -28,7 +28,7 @@ hyperbolic_memory
     Semantic memory using Poincaré ball embeddings for hierarchical
     knowledge representation (is-a relationships, taxonomies).
 
-memory_graph
+graph_repository
     SQLite-backed knowledge graph connecting memories through entities
     and relationships (people, topics, events, emotions).
 
@@ -49,7 +49,7 @@ Typical import::
     from nima_core.storage.hebbian_updater import HebbianGraphUpdater
     from nima_core.storage.protocol_store  import ProtocolStore, seed_protocols
     from nima_core.storage.hyperbolic_memory import HyperbolicSemanticMemory
-    from nima_core.storage.memory_graph import MemoryGraph
+    from nima_core.storage.graph_repository import GraphRepository
     from nima_core.storage.memory_manager import MemoryManager
     from nima_core.storage.persistent_memory import PersistentMemory
 """
@@ -58,12 +58,7 @@ from .hebbian_updater import HebbianGraphUpdater
 from .open           import open_nima_db, writer_lock, fetch_as_dicts
 from .write_queue    import WriteQueue, get_write_queue
 from .protocol_store  import ProtocolStore, seed_protocols
-try:
-    from .memory_graph import MemoryGraph
-    HAS_MEMORY_GRAPH = True
-except ImportError:
-    MemoryGraph = None  # type: ignore
-    HAS_MEMORY_GRAPH = False
+from .graph_repository import GraphRepository
 from .memory_manager import MemoryManager, MemoryLimits
 
 # Optional: requires torch
@@ -90,16 +85,14 @@ __all__ = [
     "WriteQueue",
     "get_write_queue",
     # Core scoring primitives
-    "ACTRDecayScorer",
     "HebbianGraphUpdater",
-    "BayesianScorer",
     # Protocol governance
     "ProtocolStore",
     "seed_protocols",
     # Memory architecture (forward-ported from lilu_core)
     "HyperbolicSemanticMemory",
     "build_default_hierarchy",
-    "MemoryGraph",
+    "GraphRepository",
     "MemoryManager",
     "MemoryLimits",
     "PersistentMemory",

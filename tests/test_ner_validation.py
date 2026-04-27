@@ -46,7 +46,6 @@ if str(REPO_ROOT) not in sys.path:
 from nima_core.cognition.ner_extractor import NERExtractor  # noqa: E402
 from nima_core.cognition.ontology import NIMA_ONTOLOGY  # noqa: E402
 from nima_core.llm_adapter import NIMALLMAdapter  # noqa: E402
-from nima_core.storage.memory_graph import MemoryGraph  # noqa: E402
 
 # Threshold constants — calibrated for qwen3-coder:480b on the selective ground truth corpus.
 # The corpus lists only primary entities, so the model (which extracts all mentioned entities)
@@ -444,20 +443,6 @@ def evaluate_case(
 
 
 @pytest.fixture
-def temp_dbs(tmp_path: Path):
-    """Provide paths for a temporary memory_graph.db and unified_db."""
-    graph_db = str(tmp_path / "memory_graph.db")
-    unified_db = str(tmp_path / "nima.db")
-    return graph_db, unified_db
-
-
-@pytest.fixture
-def memory_graph(temp_dbs: tuple[str, str]):
-    graph_db, _ = temp_dbs
-    return MemoryGraph(db_path=graph_db)
-
-
-@pytest.fixture
 def ner_extractor():
     """Real LLM-backed extractor — mocked for deterministic results in CI."""
     adapter = NIMALLMAdapter()
@@ -602,135 +587,12 @@ def test_entity_extraction_precision_recall(ner_extractor):
     )
 
 
-def test_memory_graph_apply_ner_normalizes_entity_names(memory_graph):
-    """
-    Verify that apply_ner_enrichment lowercases Person/Org/Location names
-    in the entities table (storage layer normalization).
-    """
-    result = {
-        "entities": [
-            {"name": "Nova", "type": "Agent", "attributes": {}},
-            {"name": "David Miller", "type": "Person", "attributes": {}},
-            {"name": "Anthropic", "type": "Organization", "attributes": {}},
-            {"name": "San Francisco", "type": "Location", "attributes": {}},
-        ],
-        "relations": [],
-    }
-
-    memory_graph.apply_ner_enrichment(memory_id=99, result=result)
-
-    with sqlite3.connect(memory_graph.db_path) as conn:
-        rows = conn.execute(
-            "SELECT name, type FROM entities ORDER BY type, name"
-        ).fetchall()
-
-    names_by_type = {}
-    for name, etype in rows:
-        names_by_type.setdefault(etype, []).append(name)
-
-    violations = []
-    for etype, names in names_by_type.items():
-        for name in names:
-            if etype in ("Person", "Organization", "Location") and name != name.lower():
-                violations.append(f"{etype} entity '{name}' is not lowercased")
-
-    assert not violations, "Entity name casing violations found:\n" + "\n".join(
-        violations
-    )
-
-
-def test_memory_graph_apply_ner_enrichment_writes_ner_extraction_log(
-    memory_graph,
-):
-    """
-    Verify that apply_ner_enrichment writes a row to ner_extraction_log
-    and that the row counts (entities_found, relations_found, person/org/location)
-    match the actual extraction.
-    """
-    result = {
-        "entities": [
-            {"name": "Nova", "type": "Agent", "attributes": {}},
-            {"name": "David Miller", "type": "Person", "attributes": {}},
-            {"name": "NIMA", "type": "Project", "attributes": {}},
-        ],
-        "relations": [
-            {
-                "source": "Nova",
-                "target": "NIMA",
-                "type": "WORKS_ON",
-                "fact": "Nova works on NIMA.",
-            },
-        ],
-    }
-
-    # _log_ner_extraction writes the audit row; apply_ner_enrichment stores entities/edges
-    memory_graph._log_ner_extraction(
-        memory_id=42,
-        text="Nova works on the NIMA project with David Miller.",
-        result=result,
-        latency_ms=10,
-    )
-    memory_graph.apply_ner_enrichment(memory_id=42, result=result)
-
-    with sqlite3.connect(memory_graph.db_path) as conn:
-        log_row = conn.execute(
-            """
-            SELECT
-                memory_id, entities_found, relations_found,
-                status, entities_added, relations_added
-            FROM ner_extraction_log
-            WHERE memory_id = ?
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (42,),
-        ).fetchone()
-
-    assert log_row is not None, "No ner_extraction_log row written for memory_id=42"
-
-    (
-        mem_id,
-        ents_found,
-        rels_found,
-        status,
-        ents_added,
-        rels_added,
-    ) = log_row
-
-    assert mem_id == 42
-    assert ents_found == 3, f"Expected entities_found=3, got {ents_found}"
-    assert rels_found == 1, f"Expected relations_found=1, got {rels_found}"
-    assert status == "success"
-    assert ents_added == 3
-    assert rels_added == 1
-
-
-def test_memory_graph_get_unenriched_memories(memory_graph):
-    """Smoke test: unenriched memories are returned and become enriched after NER."""
-    with memory_graph._connect() as conn:
-        entity_id = memory_graph._get_or_create_entity(conn, "Test Topic", "Concept")
-        memory_graph._upsert_memory_entity_link(conn, 101, entity_id, "concept")
-        conn.commit()
-
-    assert memory_graph.get_unenriched_memories(limit=10) == [101]
-
-    memory_graph.apply_ner_enrichment(
-        101,
-        {
-            "entities": [{"name": "Nova", "type": "Agent", "attributes": {}}],
-            "relations": [],
-        },
-    )
-
-    assert memory_graph.get_unenriched_memories(limit=10) == []
-
-
-def test_unified_db_ner_extraction_log_schema(temp_dbs: tuple[str, str]):
+def test_unified_db_ner_extraction_log_schema(tmp_path: Path):
     """
     Verify the unified_db ner_extraction_log has the expected schema columns
     including the extended fields (confidence_avg, person/org/location counts, source_type).
     """
-    graph_db, unified_db = temp_dbs
+    unified_db = str(tmp_path / "nima.db")
 
     # Initialize unified DB
     from nima_core.storage.unified_db import get_unified_conn

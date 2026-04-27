@@ -62,6 +62,7 @@ from nima_core.config import (  # noqa: E402
     NIMA_REQUIRE_OLLAMA,
 )
 from nima_core.storage.graph_repository import GraphRepository as _GraphRepository  # noqa: E402
+from nima_core.storage.status_constants import ExtractionStatus, NERStatus
 
 # ── RRFRetriever instance cache (avoids per-request reinitalization) ──────
 _retriever: "RRFRetriever | None" = None  # noqa: F821
@@ -1796,19 +1797,19 @@ async def _enrichment_worker_loop() -> None:
                 try:
                     cutoff_ms = int(time.time() * 1000) - 60_000
                     ner_clause = (
-                        "  OR COALESCE(ner_status,'pending') != 'enriched' "
+                        f"  OR COALESCE(ner_status,'{NERStatus.PENDING}') != '{NERStatus.ENRICHED}' "
                         if NER_ENABLED else ""
                     )
                     rows = conn.execute(
                         "SELECT id, text, extraction_status, "
                         "       (embedding IS NULL) AS needs_embed, "
-                        "       COALESCE(ner_status,'pending') AS ner_status "
+                        f"       COALESCE(ner_status,'{NERStatus.PENDING}') AS ner_status "
                         "FROM memory_nodes "
                         "WHERE text IS NOT NULL AND text != '' "
                         "  AND timestamp < ? "
                         "  AND layer = 'input' "
                         "  AND ( (extraction_status IS NULL "
-                        "         OR extraction_status != 'enriched') "
+                        f"         OR extraction_status NOT IN ('{ExtractionStatus.DONE}', 'enriched')) "
                         "        OR embedding IS NULL "
                         + ner_clause +
                         ") "
@@ -1827,10 +1828,10 @@ async def _enrichment_worker_loop() -> None:
                 n_embed = 0
                 for (mem_id, text, ext_status, needs_embed, ner_status_val) in rows:
                     mid = int(mem_id)
-                    if ext_status is None or ext_status != "enriched":
+                    if ext_status is None or ext_status not in (ExtractionStatus.DONE, "enriched"):
                         _track_task(_extract_and_persist(mid, text))
                         n_extract += 1
-                    if NER_ENABLED and ner_status_val != "enriched":
+                    if NER_ENABLED and ner_status_val != NERStatus.ENRICHED:
                         _track_task(_ner_via_graph_repository(mid, text))
                         n_ner += 1
                     if needs_embed:
@@ -2041,7 +2042,7 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
             conn = _create_nima_conn(timeout=3.0)
             try:
                 conn.execute(
-                    "UPDATE memory_nodes SET extraction_status = 'enriched' "
+                    f"UPDATE memory_nodes SET extraction_status = '{ExtractionStatus.DONE}' "
                     "WHERE id = ?",
                     (memory_id,),
                 )
@@ -2093,7 +2094,7 @@ async def _ner_via_graph_repository(memory_id: int, text: str) -> None:
 
         # Flip ner_status in nima.db so the enrichment worker leaves this row alone.
         try:
-            _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "enriched")
+            _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, NERStatus.ENRICHED)
         except Exception as status_exc:
             logger.warning(
                 "_ner_via_graph_repository: mark_ner_status(enriched) failed for id=%d: %s",
@@ -2103,7 +2104,7 @@ async def _ner_via_graph_repository(memory_id: int, text: str) -> None:
     except Exception as exc:
         logger.warning("_ner_via_graph_repository: error on memory_id=%d: %s", memory_id, exc)
         try:
-            _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, "error")
+            _GraphRepository(db_path=str(NIMA_DB_PATH)).mark_ner_status(memory_id, NERStatus.ERROR)
         except Exception as status_exc:
             logger.warning(
                 "_ner_via_graph_repository: mark_ner_status(error) failed for id=%d: %s",

@@ -51,7 +51,6 @@ from nima_core.config import (
     NIMA_MAX_PATTERNS,
     NIMA_MAX_DREAM_LOG,
     NIMA_DREAM_HOURS,
-    NIMA_MEMORY_GRAPH_PATH,
     NIMA_NER_BACKFILL_ENABLED,
     NIMA_NER_BACKFILL_LIMIT,
 )
@@ -63,6 +62,7 @@ from .insight_generator import InsightGenerator
 from .narrative_generator import generate_dream_narrative, save_dream_markdown
 from .db_operations import open_connection, ensure_tables, load_memories, load_sqlite_turns
 from .vsa_blender import blend_dream_vector, has_numpy
+from nima_core.storage.status_constants import NERStatus
 
 __all__ = [
     "DreamConsolidator",
@@ -129,7 +129,6 @@ class DreamConsolidator:
         bot_name: str = "bot",
         dry_run: bool = False,
         data_dir: Optional[Union[str, Path]] = None,
-        memory_graph_path: Optional[Union[str, Path]] = None,
     ):
         """
         Initialize the DreamConsolidator.
@@ -144,9 +143,6 @@ class DreamConsolidator:
         self.bot_name = bot_name or NIMA_BOT_NAME
         self.dry_run  = dry_run
         self.data_dir = Path(data_dir or _base_dir()).expanduser()
-        self.memory_graph_path = Path(
-            memory_graph_path or NIMA_MEMORY_GRAPH_PATH
-        ).expanduser()
 
         # State files
         self._dreams_dir   = self.data_dir / "dreams"
@@ -404,8 +400,8 @@ class DreamConsolidator:
             # separate from nima.db, and was also gated on memory_graph.db existing.
             _rconn = get_unified_conn(str(self.db_path))
             _rows = _rconn.execute(
-                """SELECT id, text FROM memory_nodes
-                   WHERE (ner_status IS NULL OR ner_status = 'pending')
+                f"""SELECT id, text FROM memory_nodes
+                   WHERE (ner_status IS NULL OR ner_status = '{NERStatus.PENDING}')
                      AND text IS NOT NULL AND LENGTH(text) > 20
                    ORDER BY id ASC LIMIT ?""",
                 (DEFAULT_NER_BACKFILL_LIMIT,),
@@ -477,7 +473,7 @@ class DreamConsolidator:
                     # worker (which scans ner_status != 'enriched') doesn't
                     # re-fire NER on a row we just processed.
                     _wconn.execute(
-                        "UPDATE memory_nodes SET ner_status = 'enriched' WHERE id = ?",
+                        f"UPDATE memory_nodes SET ner_status = '{NERStatus.ENRICHED}' WHERE id = ?",
                         (memory_id,),
                     )
                     _wconn.commit()
@@ -512,7 +508,7 @@ class DreamConsolidator:
                             relations_added=0,
                         )
                         _econn.execute(
-                            "UPDATE memory_nodes SET ner_status = 'error' WHERE id = ?",
+                            f"UPDATE memory_nodes SET ner_status = '{NERStatus.ERROR}' WHERE id = ?",
                             (memory_id,),
                         )
                         _econn.commit()

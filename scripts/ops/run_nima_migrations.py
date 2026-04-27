@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import argparse
+import importlib as _il
+import json as _json
 import logging
 import sys
 
@@ -28,6 +30,11 @@ def main() -> int:
     parser.add_argument(
         "--status", action="store_true", help="List pending migrations and exit"
     )
+    parser.add_argument(
+        "--merge-graph",
+        action="store_true",
+        help="Run migration 007: merge memory_graph.db into nima.db (safe to re-run)",
+    )
     args = parser.parse_args()
 
     if args.status:
@@ -39,6 +46,12 @@ def main() -> int:
         for m in pending:
             print(f"  {m.version:03d}  {m.name}")
         return 0
+
+    if args.merge_graph:
+        _mod = _il.import_module("nima_core.storage.migrations.007_merge_memory_graph")
+        result = _mod.run(args.db, dry_run=args.dry_run)
+        print(_json.dumps(result, indent=2))
+        raise SystemExit(0)
 
     results = run(nima_db_path=args.db, dry_run=args.dry_run)
 

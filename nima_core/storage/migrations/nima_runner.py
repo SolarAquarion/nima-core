@@ -83,6 +83,16 @@ _MIGRATIONS: List[NimaMigration] = [
         name="federation_retry_columns",
         module="nima_core.storage.migrations.005_federation_retry_columns",
     ),
+    NimaMigration(
+        version=6,
+        name="drop_knowledge_relations",
+        module="nima_core.storage.migrations.006_drop_knowledge_relations",
+    ),
+    NimaMigration(
+        version=7,
+        name="merge_memory_graph",
+        module="nima_core.storage.migrations.007_merge_memory_graph",
+    ),
 ]
 
 

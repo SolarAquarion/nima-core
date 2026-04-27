@@ -121,6 +121,9 @@ MIGRATION_PENDING: Set[str] = {
     # route destination through open_nima_db once the migration is
     # running on hardened infrastructure.
     "scripts/migrate_to_unified_db.py",
+    # Migration 007 merges memory_graph.db into nima.db; it necessarily
+    # opens both databases before the unified conn wrapper is available.
+    "nima_core/storage/migrations/007_merge_memory_graph.py",
     # ── standalone nima_core modules that write nima.db ───────────
     "nima_core/dream_db_sync.py",
     "nima_core/delta_scorer.py",
@@ -129,10 +132,6 @@ MIGRATION_PENDING: Set[str] = {
     # Connection pool — the spec calls this out for Tier 3 audit.
     "nima_core/connection_pool.py",
     # ── storage layer leftovers ────────────────────────────────────
-    # memory_graph.py opens memory_graph.db (legacy) and some paths
-    # that share nima.db — audit in Tier 1.5 to split the ones that
-    # target nima.db vs the ones that don't.
-    "nima_core/storage/memory_graph.py",
     # hebbian_updater.py has one raw connect on a tmp_db init path
     # — should route through open_nima_db for the main DB cases.
     "nima_core/storage/hebbian_updater.py",
@@ -156,7 +155,6 @@ TEST_FIXTURES_ALLOWED: Set[str] = {
     "tests/test_pr3_async_enrichment.py",
     "tests/test_hebbian_schema.py",
     "tests/test_darwinism_sqlite.py",
-    "tests/test_memory_graph_ner.py",
     "tests/federation/test_sync_daemon.py",
     "tests/federation/test_offline_degradation.py",
     "tests/federation/test_hub_endpoints.py",
@@ -176,6 +174,7 @@ TEST_FIXTURES_ALLOWED: Set[str] = {
     "tests/test_ner_integration.py",
     "tests/storage/test_hardened_open.py",  # this suite checks the helper
     "tests/storage/test_no_raw_sqlite_connect.py",  # mentions the pattern in strings
+    "tests/storage/test_migration_007.py",  # uses throwaway SQLite files for migration testing
     "tests/test_writer_lock_universal.py",
     "tests/test_nima_db_migrations.py",
 }

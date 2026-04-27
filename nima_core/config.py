@@ -33,8 +33,9 @@ def _load_nima_dotenv() -> None:
                 val = val.strip()
                 if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
                     val = val[1:-1]
-                # Always override with ~/.nima/.env values (this is the source of truth)
-                os.environ[key] = val
+                # Only set if not already in the environment — explicit env vars
+                # (e.g. from test fixtures or deployment overrides) take precedence.
+                os.environ.setdefault(key, val)
     except OSError as exc:
         logger.debug("Failed to read %s: %s", env_path, exc)
 
@@ -202,14 +203,6 @@ def _get_entity_lifecycle_min_count() -> Optional[int]:
 
 ENTITY_LIFECYCLE_MIN_COUNT: Optional[int] = _get_entity_lifecycle_min_count()
 # None = lifecycle phase detection disabled (no-op)
-NIMA_MEMORY_GRAPH_PATH: Path = Path(
-    os.path.expanduser(
-        os.environ.get(
-            "NIMA_MEMORY_GRAPH_PATH",
-            str(NIMA_HOME / "memory" / "memory_graph.db"),
-        )
-    )
-)
 
 # ── RRF signal weights ────────────────────────────────────────────────────────
 # Entity signal weight in RRF fusion; defaults to 1.0 (same weight as other signals).

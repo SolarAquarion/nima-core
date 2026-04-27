@@ -130,3 +130,4 @@ graphify-out/
 # Root-level runtime DBs
 /memory_graph.db
 /nima.db
+data/
