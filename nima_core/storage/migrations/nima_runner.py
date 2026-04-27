@@ -107,13 +107,34 @@ def _applied_versions(conn: sqlite3.Connection) -> set[int]:
     return {r[0] for r in rows}
 
 
-def get_pending(nima_db_path: str = DEFAULT_DB_PATH) -> List[NimaMigration]:
-    """Return migrations that haven't been recorded as applied."""
-    conn = sqlite3.connect(nima_db_path, timeout=30.0)
-    try:
+def get_pending(
+    nima_db_path: str = DEFAULT_DB_PATH,
+    *,
+    conn: Optional[Any] = None,
+) -> List[NimaMigration]:
+    """Return migrations that haven't been recorded as applied.
+
+    Parameters
+    ----------
+    nima_db_path
+        Path to nima.db. Ignored when *conn* is supplied.
+    conn
+        Optional existing database connection to reuse. When supplied,
+        no new connection is opened, avoiding a secondary connection
+        that would trigger a WAL checkpoint on close and corrupt the
+        WAL write path of the primary connection.
+    """
+    if conn is not None:
         done = _applied_versions(conn)
+        # Do NOT commit — caller owns the transaction boundary.
+        return [m for m in _MIGRATIONS if m.version not in done]
+
+    _conn = sqlite3.connect(nima_db_path, timeout=30.0)
+    try:
+        done = _applied_versions(_conn)
+        _conn.commit()
     finally:
-        conn.close()
+        _conn.close()
     return [m for m in _MIGRATIONS if m.version not in done]
 
 

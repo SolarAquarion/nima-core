@@ -245,31 +245,50 @@ def test_dream_consolidator_backfills_pending_ner_memories():
         dream_db_path = tmp_path / "nima.sqlite"
         graph_db_path = tmp_path / "memory_graph.db"
 
-        with sqlite3.connect(dream_db_path) as conn:
-            conn.execute(
-                """
-                CREATE TABLE episodes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    content TEXT NOT NULL,
-                    timestamp TEXT NOT NULL,
-                    source TEXT,
-                    properties_json TEXT
-                )
-                """
+        from nima_core.storage import open_nima_db
+        from nima_core.storage.unified_db import get_unified_conn
+
+        # Use open_nima_db so the DB is created in sqlean format — the
+        # consolidator opens it with the same library and won't get
+        # "database disk image is malformed" on write-back.
+        _setup = open_nima_db(dream_db_path)
+        _setup.execute(
+            """
+            CREATE TABLE IF NOT EXISTS episodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                source TEXT,
+                properties_json TEXT
             )
-            conn.execute(
-                """
-                INSERT INTO episodes (id, content, timestamp, source, properties_json)
-                VALUES (?, ?, datetime('now'), ?, ?)
-                """,
-                (
-                    1,
-                    "Nova works on NIMA with Celeste.",
-                    "tester",
-                    json.dumps({"who": "tester", "importance": 0.9}),
-                ),
-            )
-            conn.commit()
+            """
+        )
+        _setup.execute(
+            """
+            INSERT INTO episodes (id, content, timestamp, source, properties_json)
+            VALUES (?, ?, datetime('now'), ?, ?)
+            """,
+            (
+                1,
+                "Nova works on NIMA with Celeste.",
+                "tester",
+                json.dumps({"who": "tester", "importance": 0.9}),
+            ),
+        )
+        _setup.commit()
+        _setup.close()
+
+        # Let get_unified_conn create the full schema (memory_nodes etc.),
+        # then insert a pending row for the NER backfill to find.
+        _mc = get_unified_conn(str(dream_db_path))
+        _mc.execute(
+            """INSERT OR IGNORE INTO memory_nodes
+               (id, text, ner_status, created_at)
+               VALUES (?, ?, ?, strftime('%s','now'))""",
+            (1, "Nova works on NIMA with Celeste.", "pending"),
+        )
+        _mc.commit()
+        _mc.close()
 
         graph = MemoryGraph(db_path=str(graph_db_path))
         with graph._connect() as conn:
@@ -317,29 +336,33 @@ def test_dream_consolidator_backfills_pending_ner_memories():
         assert result["ner_backfill"]["enriched"] == 1
         assert result["ner_backfill"]["failed"] == 0
 
-        refreshed_graph = MemoryGraph(db_path=str(graph_db_path))
-        assert refreshed_graph.get_unenriched_memories(limit=10) == []
+        # Consolidator now writes NER results to dream_db_path (nima.sqlite),
+        # not to the legacy memory_graph.db. Verify via the same DB.
+        _verify = get_unified_conn(str(dream_db_path))
+        ner_status_row = _verify.execute(
+            "SELECT ner_status FROM memory_nodes WHERE id = 1"
+        ).fetchone()
+        audit_row = _verify.execute(
+            """
+            SELECT entities_found, relations_found, latency_ms
+            FROM ner_extraction_log
+            WHERE memory_id = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (1,),
+        ).fetchone()
+        edge_row = _verify.execute(
+            """
+            SELECT relationship, ner_source, directed
+            FROM edges
+            WHERE relationship = ?
+            """,
+            ("WORKS_ON",),
+        ).fetchone()
+        _verify.close()
 
-        with sqlite3.connect(graph_db_path) as conn:
-            audit_row = conn.execute(
-                """
-                SELECT entities_found, relations_found, latency_ms
-                FROM ner_extraction_log
-                WHERE memory_id = ?
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (1,),
-            ).fetchone()
-            edge_row = conn.execute(
-                """
-                SELECT relationship, ner_source, directed
-                FROM edges
-                WHERE relationship = ?
-                """,
-                ("WORKS_ON",),
-            ).fetchone()
-
+        assert ner_status_row is not None and ner_status_row[0] == "enriched"
         assert audit_row is not None
         assert audit_row[0] == 2
         assert audit_row[1] == 1

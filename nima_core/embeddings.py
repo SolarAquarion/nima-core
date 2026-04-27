@@ -135,10 +135,12 @@ def embed_batch(texts: list[str]) -> list[list[float]]:
                 f"[nima_core.embeddings] Embedding request failed: {exc}"
             ) from exc
 
-        embedding = data.get("embedding")
+        # Ollama /api/embeddings returns "embedding" (single prompt),
+        # Ollama /api/embed returns "embeddings" (list). Accept both.
+        embedding = data.get("embedding") or (data.get("embeddings") or [None])[0]
         if not embedding:
             raise RuntimeError(
-                f"[nima_core.embeddings] Ollama returned empty embedding: {data}"
+                f"[nima_core.embeddings] Ollama returned no 'embeddings' key: {data}"
             )
         results_list.append(list(embedding))
 

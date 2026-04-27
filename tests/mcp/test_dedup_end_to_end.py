@@ -28,7 +28,7 @@ integration tests.
 from __future__ import annotations
 
 import os
-import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -52,33 +52,82 @@ PR2B_NS_B = "pr2b-dedup-test-bob"
 def _bootstrap_schema():
     """Initialize the temp DB's schema once per module.
 
-    The /memorize handler uses raw sqlite3.connect (not
-    get_unified_conn), so schema migrations don't run automatically
-    when the API touches the file. Force-run them once here so
-    every test starts with a fresh, fully-migrated DB.
+    ``get_unified_conn`` creates the base schema but only warns about
+    pending NIMA-level migrations — it never applies them.  We must
+    explicitly run ``nima_runner.run`` so the test DB is fully migrated
+    (including the ``memory_affective_tags.captured_at`` column added by
+    migration 005) before any test writes through ``_store_turn``.
     """
     from nima_core.storage.unified_db import get_unified_conn
+    from nima_core.storage.migrations.nima_runner import run as run_migrations
+
     conn = get_unified_conn(str(_TEST_DB_PATH))
     conn.close()
+    run_migrations(str(_TEST_DB_PATH))
     yield
 
 
 def _cleanup() -> None:
+    """Delete test rows from the temp DB.
+
+    Must use ``open_nima_db`` (not plain ``sqlite3.connect``) because
+    the test DB has been opened with sqlean/sqlite_vec extensions by
+    the API server. Mixing plain sqlite3 with an sqlean-opened DB in
+    the same process causes 'database disk image is malformed' errors.
+
+    Background tasks spawned by _store_turn (affect tagging, NER, etc.)
+    may still hold a WAL write-lock for a moment after TestClient exits.
+    Retry up to 3 s so teardown does not fail with transient contention.
+    """
     if not _TEST_DB_PATH.exists():
         return
-    conn = sqlite3.connect(str(_TEST_DB_PATH))
-    try:
-        conn.execute(
-            "DELETE FROM memory_nodes WHERE namespace IN (?, ?)",
-            (PR2B_NS_A, PR2B_NS_B),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    from nima_core.storage import open_nima_db
+    deadline = time.monotonic() + 3.0
+    while True:
+        try:
+            conn = open_nima_db(_TEST_DB_PATH, timeout=5.0)
+            try:
+                # Temporarily disable FK enforcement so we can delete
+                # memory_nodes rows without first manually clearing child
+                # tables that lack ON DELETE CASCADE (e.g. memory_edges).
+                conn.execute("PRAGMA foreign_keys = OFF")
+                conn.execute(
+                    "DELETE FROM memory_nodes WHERE namespace IN (?, ?)",
+                    (PR2B_NS_A, PR2B_NS_B),
+                )
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = ON")
+            finally:
+                conn.close()
+            return
+        except Exception:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
 
 
 @pytest.fixture
-def isolated_namespaces():
+def isolated_namespaces(monkeypatch):
+    """Clean test namespaces before/after each test and redirect the
+    server's DB connection to the test DB.
+
+    ``_create_nima_conn`` in server.py closes over the module-level
+    ``NIMA_DB_PATH`` constant which was bound at import time.  We must
+    patch both the constant AND the function itself so every SQLite write
+    from _store_turn lands in the temp test DB rather than the real one.
+    """
+    import nima_core.api.server as _server
+    import nima_core.config as _config
+    from nima_core.storage import open_nima_db
+
+    monkeypatch.setattr(_server, "NIMA_DB_PATH", _TEST_DB_PATH)
+    monkeypatch.setattr(_config, "NIMA_DB_PATH", _TEST_DB_PATH)
+    monkeypatch.setattr(
+        _server,
+        "_create_nima_conn",
+        lambda timeout=5.0: open_nima_db(_TEST_DB_PATH, timeout=timeout),
+    )
+
     _cleanup()
     yield
     _cleanup()
@@ -145,7 +194,11 @@ def test_double_memorize_returns_same_id(isolated_namespaces: None) -> None:
     )
 
     # Verify only one input row exists in the DB for that namespace.
-    conn = sqlite3.connect(str(_TEST_DB_PATH))
+    # Must use open_nima_db (not plain sqlite3.connect) — the DB was
+    # opened with sqlean/sqlite_vec in the same process; mixing drivers
+    # causes 'database disk image is malformed'.
+    from nima_core.storage import open_nima_db
+    conn = open_nima_db(_TEST_DB_PATH, timeout=5.0)
     try:
         count = conn.execute(
             "SELECT COUNT(*) FROM memory_nodes "
@@ -217,14 +270,14 @@ def test_dedup_does_not_affect_unrelated_writes(isolated_namespaces: None) -> No
         r1 = client.post(
             "/memorize",
             json={
-                "messages": [{"role": "user", "content": "first unique text", "who": "test"}],
+                "messages": [{"role": "user", "content": "first unique text for dedup test", "who": "test"}],
                 "userId": PR2B_NS_A,
             },
         )
         r2 = client.post(
             "/memorize",
             json={
-                "messages": [{"role": "user", "content": "second unique text", "who": "test"}],
+                "messages": [{"role": "user", "content": "second unique text for dedup test", "who": "test"}],
                 "userId": PR2B_NS_A,
             },
         )

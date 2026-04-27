@@ -27,7 +27,13 @@ from nima_core.federation.jwt import (
     verify_jwt,
 )
 from nima_core.storage.unified_db import get_unified_conn
-from nima_core.config import NIMA_HOME, NIMA_DB_PATH, NIMA_FEDERATION_JWT_TTL_SECS
+from nima_core.config import (
+    NIMA_HOME,
+    NIMA_DB_PATH,
+    NIMA_FEDERATION_JWT_TTL_SECS,
+    NIMA_FEDERATION_KEY_PATH,
+    NIMA_FEDERATION_ADMIN_NODE_ID,
+)
 from nima_core.federation import hub_rrf, pg_graph, pg_storage
 
 logger = logging.getLogger(__name__)
@@ -43,15 +49,13 @@ _retriever_factory = _build_retriever
 router = APIRouter(prefix="/federation")
 
 # Hub keypair — loaded once at import time
-_KEY_PATH = Path(
-    os.environ.get("NIMA_FEDERATION_KEY_PATH", str(NIMA_HOME / "federation" / "hub.key"))
-)
+_KEY_PATH = Path(NIMA_FEDERATION_KEY_PATH)
 _HUB_PRIV_BYTES, _HUB_PUB_BYTES = load_or_create_ed25519_keypair(_KEY_PATH)
 
 # Singleton revocation list shared across all requests
 _revocation_list = RevocationList()
 
-_ADMIN_NODE_ID = os.environ.get("NIMA_FEDERATION_ADMIN_NODE_ID", "nima-hub-admin")
+_ADMIN_NODE_ID = NIMA_FEDERATION_ADMIN_NODE_ID
 
 
 def _load_revocations_from_db() -> None:
@@ -461,7 +465,65 @@ def _retrieve_pg(req, namespaces, top_k, fetch_k):
                 ranked = [(r[0], r[1], r[2], 0.0) for r in rows]
             except Exception as exc2:
                 logger.error("[retrieve] PG recent fallback also failed: %s", exc2)
-                return RetrieveResponse(results=[], federation_status="hub-degraded")
+                # All PG paths failed — fall back to local SQLite retriever
+                try:
+                    retriever = _retriever_factory()
+                    sqlite_ranked = retriever.retrieve(req.query, namespaces, fetch_k)
+                    if not sqlite_ranked:
+                        return RetrieveResponse(results=[], federation_status="sqlite-fallback")
+                    s_ids = [mid for (mid, _score) in sqlite_ranked]
+                    s_id_to_score = {mid: score for (mid, score) in sqlite_ranked}
+                    id_placeholders = ",".join("?" * len(s_ids))
+                    ns_placeholders = ",".join("?" * len(namespaces))
+                    s_conn = get_unified_conn(str(NIMA_DB_PATH))
+                    try:
+                        s_rows = s_conn.execute(
+                            f"SELECT id, text, origin_node, embedding "  # noqa: S608
+                            f"FROM memory_nodes "
+                            f"WHERE id IN ({id_placeholders}) "
+                            f"  AND namespace IN ({ns_placeholders}) "
+                            f"  AND is_ghost = 0",
+                            (*s_ids, *namespaces),
+                        ).fetchall()
+                    finally:
+                        s_conn.close()
+                    s_row_by_id = {r[0]: r for r in s_rows}
+                    s_results: List[RetrieveResult] = []
+                    s_embeddings_by_id: Dict[int, Optional[bytes]] = {}
+                    for mid in s_ids:
+                        r = s_row_by_id.get(mid)
+                        if r is None:
+                            continue
+                        s_results.append(RetrieveResult(
+                            id=r[0],
+                            text=r[1],
+                            score=s_id_to_score.get(mid, 0.0),
+                            origin_node=r[2],
+                        ))
+                        s_embeddings_by_id[r[0]] = r[3]
+                    import nima_core.config as _cfg
+                    if bool(_cfg.NIMA_FEDERATION_DEDUP_ENABLED) and s_results:
+                        from nima_core.federation.dedup import collapse_near_duplicates
+                        from nima_core.federation.metrics import record_dedup_event
+                        missing = sum(1 for e in s_embeddings_by_id.values() if not e)
+                        if missing:
+                            record_dedup_event("missing_embedding", missing)
+                        try:
+                            before = len(s_results)
+                            s_results = collapse_near_duplicates(
+                                s_results,
+                                s_embeddings_by_id,
+                                threshold=float(_cfg.NIMA_FEDERATION_DEDUP_COSINE_THRESHOLD),
+                            )
+                            record_dedup_event("collapsed", before - len(s_results))
+                        except Exception as dedup_exc:
+                            logger.warning("[retrieve] sqlite fallback dedup failed: %s", dedup_exc)
+                            record_dedup_event("exceptions")
+                    s_results = s_results[:top_k]
+                    return RetrieveResponse(results=s_results, federation_status="sqlite-fallback")
+                except Exception as exc3:
+                    logger.error("[retrieve] SQLite retriever fallback also failed: %s", exc3)
+                    return RetrieveResponse(results=[], federation_status="hub-degraded")
 
     if not ranked:
         return RetrieveResponse(results=[], federation_status="hub")
@@ -552,7 +614,7 @@ def pull(
         try:
             placeholders = ",".join("?" * len(namespaces))
             rows = conn.execute(
-                f"SELECT id, namespace, text, origin_node, created_at "
+                f"SELECT id, namespace, text, origin_node, created_at "  # noqa: S608
                 f"FROM memory_nodes "
                 f"WHERE id > ? AND namespace IN ({placeholders}) "
                 f"  AND is_ghost=0 AND (origin_node IS NULL OR origin_node != ?) "
@@ -597,8 +659,33 @@ def forget(
     try:
         deleted = pg_storage.forget_memory_pg(req.hub_memory_id, origin_node)
     except Exception as exc:
-        logger.error("[forget] PG delete failed: %s", exc)
-        raise HTTPException(status_code=503, detail="Storage unavailable")
+        logger.warning("[forget] PG delete failed, falling back to SQLite: %s", exc)
+        # Fallback: check ownership in SQLite then delete
+        try:
+            conn = get_unified_conn(str(NIMA_DB_PATH))
+            try:
+                row = conn.execute(
+                    "SELECT origin_node FROM memory_nodes WHERE id=?",
+                    (req.hub_memory_id,),
+                ).fetchone()
+                if row is None or row[0] != origin_node:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Memory not found or not owned by this node",
+                    )
+                conn.execute(
+                    "DELETE FROM memory_nodes WHERE id=? AND origin_node=?",
+                    (req.hub_memory_id, origin_node),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except HTTPException:
+            raise
+        except Exception as sqlite_exc:
+            logger.error("[forget] SQLite fallback delete failed: %s", sqlite_exc)
+            raise HTTPException(status_code=503, detail="Storage unavailable")
+        return ForgetResponse(status="deleted")
     if not deleted:
         raise HTTPException(
             status_code=404, detail="Memory not found or not owned by this node"
@@ -768,6 +855,32 @@ def _narrative_impl(req: NarrativeRequest, claims: dict) -> NarrativeResponse:
                 "falling back to recency slice",
                 raw_user_id, exc,
             )
+            # PG unavailable — try SQLite retriever for query path
+            try:
+                retriever = _retriever_factory()
+                sqlite_ranked = retriever.retrieve(req.query, namespaces, 100)
+                if sqlite_ranked:
+                    sqlite_ids = [mid for (mid, _score) in sqlite_ranked]
+                    import sqlite3 as _sqlite3
+                    since_ts_sec = since_ts // 1000
+                    id_placeholders = ",".join("?" * len(sqlite_ids))
+                    ns_placeholders = ",".join("?" * len(namespaces))
+                    _conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
+                    try:
+                        _rows = _conn.execute(
+                            f"SELECT id, text, created_at, origin_node "  # noqa: S608
+                            f"FROM memory_nodes "
+                            f"WHERE id IN ({id_placeholders}) "
+                            f"  AND namespace IN ({ns_placeholders}) "
+                            f"  AND is_ghost = 0 AND created_at >= ?",
+                            (*sqlite_ids, *namespaces, since_ts_sec),
+                        ).fetchall()
+                    finally:
+                        _conn.close()
+                    id_to_row = {r[0]: r for r in _rows}
+                    rows = [id_to_row[mid] for mid in sqlite_ids if mid in id_to_row]
+            except Exception as exc2:
+                logger.warning("[narrative] SQLite retriever fallback failed: %s", exc2)
         if ranked:
             ids = [mid for (mid, _text, _origin, _score) in ranked]
             try:
@@ -790,13 +903,16 @@ def _narrative_impl(req: NarrativeRequest, claims: dict) -> NarrativeResponse:
             conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
             try:
                 placeholders = ",".join("?" * len(namespaces))
+                # SQLite memory_nodes stores created_at in seconds (not ms);
+                # since_ts is in ms so divide down for the comparison.
+                since_ts_sec = since_ts // 1000
                 rows = conn.execute(
                     f"SELECT id, text, created_at, origin_node "  # noqa: S608
                     f"FROM memory_nodes "
                     f"WHERE namespace IN ({placeholders}) "
                     f"  AND is_ghost = 0 AND created_at >= ? "
                     f"ORDER BY created_at DESC LIMIT 500",
-                    (*namespaces, since_ts),
+                    (*namespaces, since_ts_sec),
                 ).fetchall()
             finally:
                 conn.close()

@@ -49,12 +49,17 @@ from nima_core.config import (  # noqa: E402
     NIMA_AFFECT_MODEL,
     NIMA_API_HOST,
     NIMA_API_PORT,
+    NIMA_DB_HEALTH_INTERVAL_SEC,
     NIMA_DB_PATH,
+    NIMA_ENRICHMENT_BATCH,
+    NIMA_ENRICHMENT_INTERVAL_SEC,
     NIMA_ENRICHMENT_WORKER_ENABLED,
     NIMA_FEDERATION_NODE_ID,
+    NIMA_FEDERATION_ROLE,
     NIMA_HOME,
     NIMA_LOG_LEVEL,
     NIMA_OLLAMA_BASE_URL,
+    NIMA_REQUIRE_OLLAMA,
 )
 from nima_core.storage.graph_repository import GraphRepository as _GraphRepository  # noqa: E402
 
@@ -148,12 +153,12 @@ async def _nima_lifespan(app: FastAPI):
 
     _db_health_monitor = DBHealthMonitor(
         db_path=NIMA_DB_PATH,
-        interval_seconds=float(os.environ.get("NIMA_DB_HEALTH_INTERVAL_SEC", "300")),
+        interval_seconds=float(NIMA_DB_HEALTH_INTERVAL_SEC),
     )
     _db_health_monitor.start()
     logger.info("NIMA startup: db health monitor started")
 
-    require_ollama = os.environ.get("NIMA_REQUIRE_OLLAMA", "") == "1"
+    require_ollama = NIMA_REQUIRE_OLLAMA
     try:
         from nima_core.embeddings import is_ollama_available, EMBEDDING_MODEL
     except ImportError as exc:
@@ -215,7 +220,7 @@ async def _nima_lifespan(app: FastAPI):
     # Federation sync daemon (PR4)
     _federation_stop_event: Optional[asyncio.Event] = None
     _federation_task: Optional[asyncio.Task] = None
-    if os.environ.get("NIMA_FEDERATION_ROLE") == "leaf":
+    if NIMA_FEDERATION_ROLE == "leaf":
         from nima_core.federation.sync_daemon import _sync_daemon_loop
         _federation_stop_event = asyncio.Event()
         _federation_task = asyncio.create_task(_sync_daemon_loop(_federation_stop_event))
@@ -292,7 +297,7 @@ app.add_middleware(
 _hub_ner_worker = None
 _hub_embedding_worker = None
 _hub_er_worker = None
-if os.environ.get("NIMA_FEDERATION_ROLE") == "hub":
+if NIMA_FEDERATION_ROLE == "hub":
     from nima_core.federation.hub_endpoints import router as federation_router
     app.include_router(federation_router)
     logger.info("NIMA startup: federation hub endpoints mounted at /federation/*")
@@ -1152,9 +1157,14 @@ def _filter_by_tool_name(
     Phase 3: Keep only memories that have a tool_call_memories row for tool_name.
     Performs a single query against the graph DB to get matching memory IDs,
     then filters the result list. Non-fatal if the table doesn't exist yet.
+
+    Uses sqlite3.connect on the module-level NIMA_DB_PATH so that tests can
+    patch srv.NIMA_DB_PATH and have the override respected here. This is a
+    read-only lookup path; server.py is in the sqlite ALLOWED list precisely
+    for this pattern.
     """
     try:
-        conn = _create_nima_conn(timeout=3.0)
+        conn = sqlite3.connect(str(NIMA_DB_PATH), timeout=3.0)
         try:
             rows = conn.execute(
                 "SELECT DISTINCT memory_id FROM tool_call_memories WHERE tool_name = ?",
@@ -1163,8 +1173,6 @@ def _filter_by_tool_name(
         finally:
             conn.close()
 
-        if not rows:
-            return []
         matched_ids = {row[0] for row in rows}
         # Attempt to match on turn_id or numeric id embedded in results
         filtered = []
@@ -1175,7 +1183,7 @@ def _filter_by_tool_name(
         return filtered
     except Exception as exc:
         logger.debug("_filter_by_tool_name: %s", exc)
-        return results  # Degrade gracefully
+        return results  # Degrade gracefully: table missing → return original results
 
 
 _INGEST_NOISE_PATTERNS = (
@@ -1877,8 +1885,8 @@ def _safe_env_int(name: str, default: int) -> int:
 
 # Tunables for the enrichment worker. Overridable via env vars for
 # test environments that want a faster cadence.
-_ENRICHMENT_WORKER_INTERVAL = _safe_env_int("NIMA_ENRICHMENT_INTERVAL_SEC", 60)
-_ENRICHMENT_WORKER_BATCH_SIZE = _safe_env_int("NIMA_ENRICHMENT_BATCH", 10)
+_ENRICHMENT_WORKER_INTERVAL = NIMA_ENRICHMENT_INTERVAL_SEC
+_ENRICHMENT_WORKER_BATCH_SIZE = NIMA_ENRICHMENT_BATCH
 # Circuit breaker: after this many consecutive failures, apply exponential backoff.
 _ENRICHMENT_WORKER_MAX_CONSEC_FAILURES = 3
 # Maximum backoff sleep between enrichment worker iterations (10 minutes).

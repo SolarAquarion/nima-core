@@ -18,6 +18,15 @@ _ALLOWED_EXCEPTIONS = {
     "reranker.py",       # DEEPINFRA_API_KEY
     "graph_repository.py",  # NIMA_HOME / NIMA_DB_PATH (legacy, from main)
     "registry.py",          # NIMA_GATEWAY_ID (federation module, from main)
+    # Storage bootstrap layer — imported before full config is available
+    "open.py",           # NIMA_HOME for writer lock path resolution
+    "db_health.py",      # NIMA_WRITE_LOCK_STRICT drift detector flag
+    # Federation modules — infrastructure layer with PG/Ollama connection params
+    "pg_graph.py",       # NIMA_HUB_GRAPH_NAME (AGE graph identifier)
+    "pg_storage.py",     # NIMA_PG_* connection pool params
+    "hub_embedding_worker.py",  # NIMA_OLLAMA_BASE_URL / NIMA_OLLAMA_MODEL
+    "sync_daemon.py",    # NIMA_FEDERATION_* runtime params
+    "server.py",         # _safe_env_int: safe int-parsing wrapper with fallback logging
 }
 
 

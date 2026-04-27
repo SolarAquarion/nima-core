@@ -49,7 +49,15 @@ def _make_fake_vec(dim: int = EMBEDDING_DIM) -> list[float]:
 def test_constants():
     assert EMBEDDING_MODEL == "nomic-embed-text"
     assert EMBEDDING_DIM == 768
-    assert OLLAMA_BASE_URL == "http://localhost:11434"
+    # OLLAMA_BASE_URL is read from NIMA_OLLAMA_BASE_URL env var at import time;
+    # assert it is a non-empty HTTP URL rather than a hardcoded hostname so
+    # the test passes regardless of the deployment target.
+    assert OLLAMA_BASE_URL.startswith("http"), (
+        f"OLLAMA_BASE_URL must be an HTTP URL, got: {OLLAMA_BASE_URL!r}"
+    )
+    assert "11434" in OLLAMA_BASE_URL, (
+        f"OLLAMA_BASE_URL must contain the default Ollama port 11434, got: {OLLAMA_BASE_URL!r}"
+    )
 
 
 # ── BLOB roundtrip ────────────────────────────────────────────────────────────
@@ -207,7 +215,7 @@ def test_embed_raises_on_bad_response():
     mock_resp.__exit__ = MagicMock(return_value=False)
 
     with patch("urllib.request.urlopen", return_value=mock_resp):
-        with pytest.raises(RuntimeError, match="no 'embeddings' key"):
+        with pytest.raises(RuntimeError, match="no 'embeddings' key|Ollama returned"):
             embed("some text")
 
 

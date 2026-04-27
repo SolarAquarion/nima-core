@@ -20,7 +20,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Dict, Optional
 
-from .nima_runner import nima_migration, run_migration_cli
+from nima_core.storage.migrations.nima_runner import nima_migration, run_migration_cli
 
 
 def _guard(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:

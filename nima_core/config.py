@@ -300,6 +300,8 @@ NIMA_REQUIRE_OLLAMA: bool = _get_env_bool("NIMA_REQUIRE_OLLAMA", False)
 NIMA_DB_HEALTH_INTERVAL_SEC: int = _get_env_int("NIMA_DB_HEALTH_INTERVAL_SEC", 300)
 NIMA_ENRICHMENT_WORKER_ENABLED: bool = _get_env_bool("NIMA_ENRICHMENT_WORKER_ENABLED", True)
 NIMA_EMBEDDING_CACHE: bool = _get_env_bool("NIMA_EMBEDDING_CACHE", True)
+NIMA_ENRICHMENT_INTERVAL_SEC: int = _get_env_int("NIMA_ENRICHMENT_INTERVAL_SEC", 60)
+NIMA_ENRICHMENT_BATCH: int = _get_env_int("NIMA_ENRICHMENT_BATCH", 10)
 
 # ── Monitoring ────────────────────────────────────────────────────────────────
 NIMA_MONITOR_BOT_TOKEN: str = os.environ.get("NIMA_MONITOR_BOT_TOKEN", "")

@@ -82,6 +82,7 @@ from nima_core.storage.db_health import (  # noqa: E402
     set_db_health,
     mark_db_corrupt,
     with_writer_lock,
+    writer_lock_held_count,
     DBHealthStatus,
 )
 
@@ -102,7 +103,21 @@ def _writer(fn):
     @_ft.wraps(fn)
     def wrapper(conn, *args, **kwargs):
         with with_writer_lock(db_path=db_path_of(conn)):
-            return fn(conn, *args, **kwargs)
+            result = fn(conn, *args, **kwargs)
+            # Commit at the outermost lock level so the SQLite WAL write
+            # lock is surrendered before _WRITER_LOCK is released.  When
+            # writer_lock_held_count()==1 this is the sole holder; when
+            # >1 a caller already holds the lock and owns the transaction
+            # boundary — skip the commit so we don't interrupt it.
+            if writer_lock_held_count() == 1:
+                try:
+                    conn.commit()
+                except Exception as _commit_exc:
+                    _log.warning(
+                        "[_writer] commit failed for %s: %s",
+                        fn.__name__, _commit_exc,
+                    )
+            return result
     return wrapper
 
 _log = logging.getLogger(__name__)
@@ -405,7 +420,7 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
                     _migrate_edges_columns(conn)
                     _create_schema(conn)
                     _migrate_federation_unique_index(conn)
-                    _warn_if_nima_migrations_pending(path_key)
+                    _warn_if_nima_migrations_pending(path_key, conn=conn)
                 else:
                     mark_db_corrupt(
                         path_key,
@@ -435,16 +450,22 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
     return conn
 
 
-def _warn_if_nima_migrations_pending(db_path: str) -> None:
+def _warn_if_nima_migrations_pending(db_path: str, conn: Any = None) -> None:
     """Emit a stderr warning when the standalone nima.db migration runner
     has pending migrations. Never raises — a failing check never blocks
     a connection, it just goes unreported. Call ``scripts/ops/run_nima_migrations.py``
-    to apply."""
+    to apply.
+
+    Pass *conn* (the already-open primary connection) so that get_pending
+    reuses it instead of opening a second connection. A second connection
+    closing triggers a WAL passive checkpoint that empties the WAL and
+    breaks the primary connection's WAL write path.
+    """
     try:
         # Lazy import to avoid circular dep at module load.
         from nima_core.storage.migrations.nima_runner import get_pending
 
-        pending = get_pending(db_path)
+        pending = get_pending(db_path, conn=conn)
         if pending:
             versions = ", ".join(f"{m.version:03d}" for m in pending)
             _log.warning(

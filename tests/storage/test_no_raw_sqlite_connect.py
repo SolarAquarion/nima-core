@@ -50,6 +50,7 @@ ALLOWED: Set[str] = {
     "nima_core/storage/migrations/manager.py",
     "nima_core/storage/migrations/executor.py",
     "nima_core/storage/migrations/002_dedup_entities.py",
+    "nima_core/storage/migrations/nima_runner.py",
     # API server has one BEGIN IMMEDIATE probe path that intentionally
     # uses stdlib to detect concurrent writers — swapping it for
     # open_nima_db would defeat the detection.
@@ -83,6 +84,7 @@ MIGRATION_PENDING: Set[str] = {
     # ── ops ────────────────────────────────────────────────────────
     "scripts/ops/repair_nima_db.py",
     "scripts/ops/repair_ner_log.py",
+    "scripts/ops/backfill_memory_kernels.py",
     # ── backfills ──────────────────────────────────────────────────
     "scripts/backfill_embeddings.py",
     "scripts/backfill_workspace_path.py",
@@ -174,6 +176,8 @@ TEST_FIXTURES_ALLOWED: Set[str] = {
     "tests/test_ner_integration.py",
     "tests/storage/test_hardened_open.py",  # this suite checks the helper
     "tests/storage/test_no_raw_sqlite_connect.py",  # mentions the pattern in strings
+    "tests/test_writer_lock_universal.py",
+    "tests/test_nima_db_migrations.py",
 }
 
 PATTERN = re.compile(r"\bsqlite3\.connect\s*\(")

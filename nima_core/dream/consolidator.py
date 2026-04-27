@@ -459,7 +459,8 @@ class DreamConsolidator:
                         _tgt = _entity_id_map.get(str(rel.get("target", "")).lower())
                         _rtype = str(rel.get("type", "RELATED_TO"))
                         if _src and _tgt:
-                            upsert_edge(_wconn, _src, _tgt, _rtype)
+                            upsert_edge(_wconn, _src, _tgt, _rtype,
+                                        directed=True, ner_source="ner")
                             _relations_added += 1
                     log_extraction(
                         _wconn, memory_id, text_hash,

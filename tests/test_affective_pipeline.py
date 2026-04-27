@@ -23,7 +23,7 @@ import pytest
 
 from nima_core.cognition.dynamic_affect import DynamicAffectSystem
 from nima_core.cognition.emotion_detection import detect_affect_from_text
-from nima_core.cognition.response_modulator_v2 import GenericResponseModulator
+from nima_core.cognition.dynamic_affect import GenericResponseModulator
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
