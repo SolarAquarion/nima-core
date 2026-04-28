@@ -21,8 +21,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from contextlib import closing
+
 from nima_core.llm_client import llm_complete
-from nima_core.storage.unified_db import get_unified_conn
+from nima_core.storage.open import open_nima_db
 
 logger = logging.getLogger(__name__)
 
@@ -90,21 +92,19 @@ class RetrospectiveScanner:
     def _fetch_memories(self) -> List[Dict[str, Any]]:
         """Query memory_nodes for recent non-ghost episodic memories."""
         cutoff_ms = int(time.time() * 1000) - (self.lookback_days * 86_400_000)
-        conn = get_unified_conn(self.db_path)
         try:
-            rows = conn.execute(
-                """SELECT id, text, timestamp
-                   FROM memory_nodes
-                   WHERE is_ghost = 0 AND timestamp >= ?
-                   ORDER BY timestamp DESC
-                   LIMIT ?""",
-                (cutoff_ms, self.batch_size * 10),
-            ).fetchall()
+            with closing(open_nima_db(self.db_path)) as conn:
+                rows = conn.execute(
+                    """SELECT id, text, timestamp
+                       FROM memory_nodes
+                       WHERE is_ghost = 0 AND timestamp >= ?
+                       ORDER BY timestamp DESC
+                       LIMIT ?""",
+                    (cutoff_ms, self.batch_size * 10),
+                ).fetchall()
         except Exception as exc:
             logger.warning("RetrospectiveScanner: memory fetch failed: %s", exc)
             return []
-        finally:
-            conn.close()
 
         now_ms = int(time.time() * 1000)
         result = []

@@ -118,7 +118,9 @@ export PYTHONPATH=/home/$USER/.openclaw/workspace/nima-core
 export NIMA_HOME=/home/$USER/.nima
 export NIMA_DB_PATH=/home/$USER/.nima/memory/nima.db
 export NIMA_DATA_DIR=/home/$USER/.nima
-exec /usr/bin/python3 -m nima_core.api.server --host 127.0.0.1 --port 8766
+# PYTHONPATH is kept above for subprocesses; the server itself uses the venv interpreter.
+exec /home/$USER/.openclaw/workspace/nima-core/.venv/bin/python \
+    -m nima_core.api.server --host 127.0.0.1 --port 8766
 ```
 
 ```bash
@@ -197,6 +199,8 @@ RestartSec=10
 Environment=PYTHONPATH=/home/$USER/.openclaw/workspace/nima-core
 Environment=HOME=/home/$USER
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# All NIMA_* env vars (NIMA_BOT_NAME, NIMA_LLM_*, etc.) are loaded from
+# ~/.nima/.env via the start script's 'set -a; source ~/.nima/.env; set +a'
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=nima-api
@@ -599,6 +603,8 @@ managed by the Hermes scheduler — **not** the system cron.
 | every 6h | `nima-self-awareness-logger` | Health + self-reflection (local) |
 
 ### 11.2 Job prompt templates
+
+> **Python path in all job prompts below:** Replace `/usr/bin/python3` with the venv interpreter for your install: `~/.openclaw/workspace/nima-core/.venv/bin/python`. The venv bundles all native deps; system Python requires `PYTHONPATH=$NIMA_CORE_PATH` and system-installed native packages.
 
 > **Key design principle:** each job has two steps:
 > 1. Run the Python script explicitly via terminal tool

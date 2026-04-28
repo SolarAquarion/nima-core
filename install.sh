@@ -1,5 +1,5 @@
 #!/bin/bash
-# nima-core v4.0.0 Installation Script
+# nima-core v4.0.2 Installation Script
 # =====================================
 #
 # Installs nima-core with all security fixes:
@@ -85,7 +85,7 @@ _read_env_var() {
     grep -E "^${key}=" "$envfile" 2>/dev/null | tail -1 | cut -d= -f2- | sed "s/^['\"]//;s/['\"]$//"
 }
 
-echo "🔧 nima-core v4.0.0 Installer"
+echo "🔧 nima-core v4.0.2 Installer"
 echo "============================="
 echo "Target: $TARGET_DIR"
 echo "Branch: $BRANCH"
@@ -699,7 +699,7 @@ p = nima_path
 
 MSGS = {
   "nima-dream-consolidation": (
-    f"Run NIMA dream consolidation. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL PYTHONPATH={p} /usr/bin/python3 -c "
+    f"Run NIMA dream consolidation. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 -c "
     f"\"import sys; sys.path.insert(0,'{p}'); from nima_core.dream_consolidation import consolidate; "
     f"r=consolidate(hours=24); print(f'Dreams: {{r.get(\\\"memories_in\\\",0)}} memories, "
     f"{{r.get(\\\"patterns\\\",0)}} patterns, {{r.get(\\\"insights\\\",0)}} insights')\". Report the results.",
@@ -707,40 +707,40 @@ MSGS = {
   ),
   "nima-memory-pruner": (
     f"Run NIMA memory pruning. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL NIMA_CAPTURE_CLI={p}/scripts/capture.py "
-    f"PYTHONPATH={p} /usr/bin/python3 -m nima_core.memory_pruner --min-age 1 --live. Report the results.",
+    f"{p}/.venv/bin/python3 -m nima_core.memory_pruner --min-age 1 --live. Report the results.",
     600, None
   ),
   "nima-embedding-index": (
-    f"Run NIMA embedding backfill. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL PYTHONPATH={p} /usr/bin/python3 "
+    f"Run NIMA embedding backfill. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 "
     f"{p}/scripts/backfill_embeddings.py --batch-size 64. "
     f"If output contains 'no_signal' or '0 remaining', output NOTHING and stop. Otherwise report progress.",
     300, None
   ),
   "nima-precognition-miner": (
-    f"Run NIMA precognition mining. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL PYTHONPATH={p} /usr/bin/python3 -m nima_core.precognition mine. "
+    f"Run NIMA precognition mining. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 -m nima_core.precognition mine. "
     f"If output contains \"status\": \"no_signal\", output NOTHING and stop. Otherwise report patterns generated.",
     120, None
   ),
   "nima-precognitive-actions": (
-    f"Run NIMA precognitive actions preparation. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL PYTHONPATH={p} /usr/bin/python3 "
+    f"Run NIMA precognitive actions preparation. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 "
     f"-m nima_core.cognition.precog_actions prepare. "
     f"If output contains \"status\": \"no_signal\" or \"status\": \"no_predictions\", output NOTHING and stop. "
     f"Otherwise report winning tier, recommended model, mood, and actions completed.",
     120, 300000
   ),
   "nima-delta-scorer": (
-    f"Run NIMA delta scoring. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL PYTHONPATH={p} /usr/bin/python3 -m nima_core.delta_scorer score. "
+    f"Run NIMA delta scoring. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 -m nima_core.delta_scorer score. "
     f"If output contains 'no_signal', output NOTHING and stop. Otherwise report nodes scored, decayed, and ghosted.",
     120, None
   ),
   "nima-deduplication": (
-    f"Run NIMA Darwinian deduplication. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL PYTHONPATH={p} /usr/bin/python3 -m nima_core.darwinism --seeds 50. "
+    f"Run NIMA Darwinian deduplication. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 -m nima_core.darwinism --seeds 50. "
     f"If output contains 'no_signal' or '0 clusters', output NOTHING and stop. "
     f"Otherwise report clusters found and memories ghosted.",
     300, None
   ),
   "lucid-memory-moments": (
-    f"Run NIMA lucid memory moments. Execute: set -a; . ~/.nima/.env; set +a; cd \"{p}\" && NIMA_HOME=\"$HOME/.nima\" PYTHONPATH=\"{p}\" OPENCLAW_SESSION_KEY=\"${{NIMA_BOT_NAME}}-telegram\" /usr/bin/python3 -m nima_core.lucid_moments --force. "
+    f"Run NIMA lucid memory moments. Execute: set -a; . ~/.nima/.env; set +a; cd \"{p}\" && NIMA_HOME=\"$HOME/.nima\" OPENCLAW_SESSION_KEY=\"${{NIMA_BOT_NAME}}-telegram\" {p}/.venv/bin/python3 -m nima_core.lucid_moments --force. "
     f"If output contains 'no_signal' or is empty, output NOTHING and stop. If a lucid moment was surfaced, output only the lucid memory text. If the command fails, do not send the raw command error to Telegram; instead report a short actionable failure summary only.",
     300, None
   ),
@@ -1013,6 +1013,9 @@ os.chmod(path, 0o600)
     echo ""
 
     # ── 9b: Claude Code hooks ─────────────────────────────────────────────────
+    # Note: nima-claude-code-hooks/ provides a newer per-project hook implementation
+    # (UserPromptSubmit prefetch + Stop memorize + SessionStart health).
+    # See docs/GATEWAY_SETUP.md §8 for per-project .claude/settings.json setup.
     _HOOK_SCRIPT="$_NIMA_CORE_DIR/scripts/nima_claude_hook.py"
     _CC_SETTINGS="$HOME/.claude/settings.json"
     if [ -f "$_CC_SETTINGS" ] && grep -q "nima_claude_hook" "$_CC_SETTINGS" 2>/dev/null; then
@@ -1177,6 +1180,22 @@ if [ -d "nima-openclaw-plugin" ]; then
     cp -r "nima-openclaw-plugin" "$EXTENSIONS_DIR/"
     echo "   ✅ nima-openclaw-plugin"
     echo "✅ Plugin installed to $EXTENSIONS_DIR"
+fi
+
+# ── Hermes memory plugin (optional, if Hermes is installed) ──────────────────
+if [ -d "$HOME/.hermes/plugins" ] || [ -d "$HOME/.hermes" ]; then
+    echo "🔌 Installing Hermes memory plugin..."
+    mkdir -p "$HOME/.hermes/plugins"
+    HERMES_PLUGIN_DST="$HOME/.hermes/plugins/nima"
+    if [ -L "$HERMES_PLUGIN_DST" ]; then
+        echo "   ✅ Hermes plugin symlink already exists"
+    elif [ -d "$HERMES_PLUGIN_DST" ]; then
+        echo "   ✅ Hermes plugin directory already exists"
+    else
+        ln -s "$_NIMA_CORE_PATH/hermes-memory-plugin" "$HERMES_PLUGIN_DST"
+        echo "   ✅ Hermes plugin symlinked → $HERMES_PLUGIN_DST"
+    fi
+    echo "   ℹ️  Add 'memory:\\n  provider: nima' to ~/.hermes/config.yaml"
 fi
 
 # Run doctor.sh to verify everything

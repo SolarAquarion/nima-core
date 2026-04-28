@@ -15,10 +15,7 @@ Already configured in `~/.config/opencode/opencode.json`:
   "mcp": {
     "nima-memory": {
       "type": "local",
-      "command": [
-        "python3",
-        "/path/to/nima-core/lilu_core/mcp_servers/nima_server.py"
-      ],
+      "command": ["python3", "-m", "nima_core.mcp_server.server"],
       "environment": {
         "PYTHONPATH": "/path/to/nima-core"
       }
@@ -88,7 +85,7 @@ python3 << 'EOF'
 import sys
 # Update path to your nima-core installation
 sys.path.insert(0, '/path/to/nima-core')
-from lilu_core.mcp_servers.nima_server import create_nima_api
+from nima_core.mcp_server.server import create_nima_api
 
 # Parse log and send to NIMA
 # (Implementation depends on log format)
@@ -117,7 +114,7 @@ rm -f "${LOG_FILE}"
                                     └──────────────────────┘
                                                            ▼
                                                    ┌─────────────────┐
-                                                   │   graph.sqlite  │
+                                                   │   nima.db  │
                                                    └─────────────────┘
 ```
 
@@ -132,10 +129,8 @@ rm -f "${LOG_FILE}"
 ### MCP Server Not Found
 
 ```bash
-# Check if server file exists
-ls -la /path/to/nima-core/lilu_core/mcp_servers/nima_server.py
-
-# If missing, recreate it from the template
+# Check if server module is importable
+python3 -c "import nima_core.mcp_server.server"
 ```
 
 ### Tool Calls Fail
@@ -152,7 +147,7 @@ ls -la /path/to/nima-core/lilu_core/mcp_servers/nima_server.py
 ## See Also
 
 - `CLAUDE_CODE_HOOKS.md` - For automatic (hook-based) integration
-- `nima_server.py` - The MCP server implementation
+- `nima_core.mcp_server.server` - The MCP server module
 - `FEDERATION_LEAF_SETUP.md` - For multi-node memory sync
 
 ## Future: Native Hooks

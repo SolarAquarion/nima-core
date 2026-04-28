@@ -10,10 +10,12 @@ Usage:
 from __future__ import annotations
 
 import logging
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from nima_core.config import NIMA_DB_PATH
+from nima_core.storage.open import open_nima_db
 
 from .circuit_breaker import CircuitBreaker
 from .context_generator import get_session_briefing
@@ -111,10 +113,8 @@ class NimaPrecognition:
     def assess_readiness(self) -> Dict[str, Any]:
         """Minimal readiness check for backwards-compat with __main__.py."""
         try:
-            from nima_core.storage.unified_db import get_unified_conn
-            conn = get_unified_conn(self.db_path)
-            count = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE is_ghost = 0").fetchone()[0]
-            conn.close()
+            with closing(open_nima_db(self.db_path)) as conn:
+                count = conn.execute("SELECT COUNT(*) FROM memory_nodes WHERE is_ghost = 0").fetchone()[0]
             return {"ready": count > 0, "memory_count": count, "reason": "ok" if count > 0 else "no memories"}
         except Exception as e:
             return {"ready": False, "memory_count": 0, "reason": str(e)}

@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, cast
 
 import sqlite3
 
-from nima_core.storage.unified_db import get_unified_conn
+from nima_core.storage.open import open_nima_db
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ class PrecognitionStorage:
         """Lazily initialise the precognitions SQLite connection."""
         if self._conn is None:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = cast(sqlite3.Connection, get_unified_conn(self.db_path))
+            conn = cast(sqlite3.Connection, open_nima_db(self.db_path))
             self._conn = conn
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS precognitions (
@@ -633,8 +633,7 @@ class FollowUpStore:
         self.db_path = db_path
 
     def _conn(self):
-        from nima_core.storage.unified_db import get_unified_conn
-        return get_unified_conn(self.db_path)
+        return open_nima_db(self.db_path)
 
     def store_items(self, items: List[Dict[str, Any]]) -> int:
         """Store follow-up items, skipping duplicates (same subject within 24h)."""

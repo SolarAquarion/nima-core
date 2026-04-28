@@ -99,6 +99,11 @@ _MIGRATIONS: List[NimaMigration] = [
         module="nima_core.storage.migrations.008_follow_up_items",
     ),
     NimaMigration(
+        version=9,
+        name="normalize_extraction_status",
+        module="nima_core.storage.migrations.009_normalize_extraction_status",
+    ),
+    NimaMigration(
         version=10,
         name="migrate_lilu_to_pinky",
         module="nima_core.storage.migrations.010_migrate_lilu_to_pinky",

@@ -133,10 +133,10 @@ echo ""
 # ── Databases ────────────────────────────────────────────────────────────────
 echo "🗄️  Databases"
 
-SQLITE_DB="$NIMA_HOME/memory/graph.sqlite"
+SQLITE_DB="${NIMA_DB_PATH:-$HOME/.nima/memory/nima.db}"
 if [ -f "$SQLITE_DB" ]; then
     SIZE=$(du -h "$SQLITE_DB" | cut -f1)
-    echo "   ✅ SQLite: $SQLITE_DB ($SIZE)"
+    echo "   ✅ nima.db: $SQLITE_DB ($SIZE)"
 
     TABLES=$(python3 -c "
 import sqlite3
@@ -226,23 +226,21 @@ else:
 conn.close()
 " 2>/dev/null || ISSUES=$((ISSUES + 1))
 else
-    echo "   ⚠️  SQLite not found — run init_db.py to create it"
+    echo "   ✗ nima.db not found at $SQLITE_DB — run: python3 scripts/ops/run_nima_migrations.py"
     echo "      FIX: python3 scripts/init_db.py --verbose"
     WARNINGS=$((WARNINGS + 1))
 fi
 
-# Check nima.db exists and is readable
-NIMA_DB="$NIMA_HOME/memory/nima.db"
-if [ -f "$NIMA_DB" ]; then
-    SIZE=$(du -h "$NIMA_DB" | cut -f1)
-    echo "   ✅ nima.db: $NIMA_DB ($SIZE)"
-elif [ -f "$SQLITE_DB" ]; then
-    echo "   ℹ️  nima.db not found — using legacy graph.sqlite"
-else
-    echo "   ⚠️  No database found (nima.db or graph.sqlite)"
-    echo "      FIX: python3 scripts/init_db.py --verbose"
-    WARNINGS=$((WARNINGS + 1))
+# Legacy graph.sqlite check — only warn if the file still exists (pre-migration installs)
+if [ -f "$HOME/.nima/memory/graph.sqlite" ]; then
+    echo "   ⚠️  Legacy graph.sqlite found. Run migration 007: python scripts/ops/run_nima_migrations.py"
 fi
+
+# Check nima.db alias (NIMA_DB used by health checks below)
+NIMA_DB="$SQLITE_DB"
+
+echo "   Checking pending migrations..."
+python3 scripts/ops/run_nima_migrations.py --dry-run 2>&1 | grep -E "pending|applied|skipped" || true
 echo ""
 
 # ── Database Health & Enrichment ────────────────────────────────────────────

@@ -23,16 +23,6 @@ Add to `~/.claude/settings.json`:
         ]
       }
     ],
-    "AssistantResponse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 /path/to/nima-core/scripts/nima_claude_hook.py memorize"
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
@@ -75,8 +65,7 @@ That's it! Memories are automatically:
 | Hook | When It Fires | What It Does |
 |------|---------------|--------------|
 | `UserPromptSubmit` | Before Claude sees your prompt | Retrieves relevant memories, injects as context |
-| `AssistantResponse` | After Claude responds | Saves the turn to NIMA |
-| `Stop` | When you exit Claude | Saves any unsaved context |
+| `Stop` | When the session ends | Saves context to NIMA (note: `AssistantResponse` is not a real Claude Code hook event) |
 
 ### Memory Flow
 
@@ -87,9 +76,9 @@ UserPromptSubmit hook → Retrieve memories → Injected into Claude's context
     ↓
 Claude sees prompt + memories → Generates response
     ↓
-AssistantResponse hook → Saves turn to NIMA
-    ↓
 You see response
+    ↓
+Stop hook (session end) → Saves context to NIMA
 ```
 
 ### Transcript Format Support
@@ -175,7 +164,7 @@ The retrieve hook has a 4-second timeout. If NIMA is slow:
                                     ┌─────────────────────────┘
                                     ▼
                               ┌─────────────────┐
-                              │   graph.sqlite  │
+                              │    nima.db      │
                               └─────────────────┘
 ```
 

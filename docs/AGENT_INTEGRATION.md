@@ -18,7 +18,6 @@
 {
   "hooks": {
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /path/to/nima-core/scripts/nima_claude_hook.py retrieve"}]}],
-    "AssistantResponse": [{"hooks": [{"type": "command", "command": "python3 /path/to/nima-core/scripts/nima_claude_hook.py memorize"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "python3 /path/to/nima-core/scripts/nima_claude_hook.py memorize"}]}]
   }
 }
@@ -105,7 +104,7 @@ export NIMA_BOT_NAME="your-name"
                                               │
                                               ▼
                                         ┌─────────────┐
-                                        │ graph.sqlite│
+                                        │ nima.db│
                                         │ ( memories) │
                                         └─────────────┘
 ```
