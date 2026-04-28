@@ -93,6 +93,11 @@ _MIGRATIONS: List[NimaMigration] = [
         name="merge_memory_graph",
         module="nima_core.storage.migrations.007_merge_memory_graph",
     ),
+    NimaMigration(
+        version=8,
+        name="follow_up_items",
+        module="nima_core.storage.migrations.008_follow_up_items",
+    ),
 ]
 
 
