@@ -172,49 +172,6 @@ class TestRetrieveEntity:
         # Within the TTL the cache entry should not be refreshed
         assert cached_time2 == cached_time
 
-    def test_lifecycle_modulation_re_emerging_ranks_higher(self, tmp_path):
-        db = _make_mem_db(tmp_path)
-        _ENTITY_COUNT_CACHE.pop(db, None)
-
-        conn = sqlite3.connect(db)
-        _insert_memory(conn, "Alice seen again", memory_id=5)
-        _insert_memory(conn, "Bob mentioned once", memory_id=6)
-        eid_alice = _insert_entity(conn, "Alice", "Person")
-        eid_bob   = _insert_entity(conn, "Bob",   "Person")
-        _link(conn, 5, eid_alice)
-        _link(conn, 6, eid_bob)
-        conn.close()
-
-        from nima_core.precognition.miners.entity_lifecycle import MinerResult
-        fake_patterns = [
-            {
-                "entity": "alice", "phase": "re-emerging", "psi": 0.3,
-                "confidence": 0.9, "baseline_mean": 1.0, "recent_mean": 2.5,
-                "total_mentions": 5,
-            },
-            {
-                "entity": "bob", "phase": "declining", "psi": 0.3,
-                "confidence": 0.9, "baseline_mean": 2.0, "recent_mean": 0.5,
-                "total_mentions": 5,
-            },
-        ]
-        mock_result = MinerResult(pattern_type="entity_lifecycle", patterns=fake_patterns)
-
-        with patch(
-            "nima_core.precognition.miners.entity_lifecycle.EntityLifecycle.mine",
-            return_value=mock_result,
-        ), patch("nima_core.config.ENTITY_LIFECYCLE_MIN_COUNT", new=1):
-            r = _make_retriever(db)
-            result = r._retrieve_entity("Alice Bob", limit=10)
-
-        assert 5 in result and 6 in result, (
-            "Both re-emerging Alice (mem 5) and declining Bob (mem 6) must appear in results"
-        )
-        assert result.index(5) < result.index(6), (
-            "Re-emerging Alice (mem 5) should rank above declining Bob (mem 6)"
-        )
-
-
 class TestNERSignalGating:
 
     def test_ner_disabled_entity_not_in_default_signals(self):

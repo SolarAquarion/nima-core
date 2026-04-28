@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
@@ -625,4 +626,95 @@ class PrecognitionStorage:
         return [{"what": r[0], "confidence": r[1], "status": r[2]} for r in rows]
 
 
-__all__ = ["PrecognitionStorage"]
+class FollowUpStore:
+    """Stores and queries follow-up items extracted by RetrospectiveScanner."""
+
+    def __init__(self, db_path: Path):
+        self.db_path = db_path
+
+    def _conn(self):
+        from nima_core.storage.unified_db import get_unified_conn
+        return get_unified_conn(self.db_path)
+
+    def store_items(self, items: List[Dict[str, Any]]) -> int:
+        """Store follow-up items, skipping duplicates (same subject within 24h)."""
+        if not items:
+            return 0
+        conn = self._conn()
+        cutoff_24h = int(time.time() * 1000) - 86_400_000
+        stored = 0
+        try:
+            for item in items:
+                subject = item.get("subject", "").strip()
+                item_id = item.get("id")
+                if not subject or not item_id:
+                    logger.warning("FollowUpStore.store_items: skipping malformed item (missing id or subject): %s", item)
+                    continue
+                subject_norm = subject.lower()
+                existing = conn.execute(
+                    "SELECT 1 FROM follow_up_items WHERE lower(trim(subject)) = ? AND scanned_at_ms >= ?",
+                    (subject_norm, cutoff_24h),
+                ).fetchone()
+                if existing:
+                    continue
+                conn.execute(
+                    """INSERT INTO follow_up_items
+                       (id, type, subject, summary, last_seen_ms, urgency, memory_ids, scanned_at_ms, dismissed)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+                    (
+                        item_id,
+                        item.get("type", "task"),
+                        subject,
+                        item.get("summary", ""),
+                        item.get("last_seen_ms", int(time.time() * 1000)),
+                        float(item.get("urgency", 0.5)),
+                        json.dumps(item.get("memory_ids", [])),
+                        item.get("scanned_at_ms", int(time.time() * 1000)),
+                    ),
+                )
+                stored += 1
+            conn.commit()
+        finally:
+            conn.close()
+        return stored
+
+    def query_active(self, max_age_days: int = 14, limit: int = 5) -> List[Dict[str, Any]]:
+        """Return top follow-up items by urgency, excluding old and dismissed."""
+        cutoff_ms = int(time.time() * 1000) - (max_age_days * 86_400_000)
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                """SELECT id, type, subject, summary, last_seen_ms, urgency, memory_ids
+                   FROM follow_up_items
+                   WHERE dismissed = 0 AND last_seen_ms >= ?
+                   ORDER BY urgency DESC
+                   LIMIT ?""",
+                (cutoff_ms, limit),
+            ).fetchall()
+            result = []
+            for row in rows:
+                result.append({
+                    "id": row[0],
+                    "type": row[1],
+                    "subject": row[2],
+                    "summary": row[3],
+                    "last_seen_ms": row[4],
+                    "urgency": row[5],
+                    "memory_ids": json.loads(row[6] or "[]"),
+                })
+            return result
+        finally:
+            conn.close()
+
+    def dismiss(self, item_id: str) -> bool:
+        """Mark a follow-up item as dismissed — returns True if found, False if not."""
+        conn = self._conn()
+        try:
+            cursor = conn.execute("UPDATE follow_up_items SET dismissed = 1 WHERE id = ?", (item_id,))
+            conn.commit()
+            return cursor.rowcount == 1
+        finally:
+            conn.close()
+
+
+__all__ = ["PrecognitionStorage", "FollowUpStore"]

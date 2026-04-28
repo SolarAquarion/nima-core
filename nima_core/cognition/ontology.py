@@ -49,6 +49,11 @@ NIMA_ONTOLOGY = {
             "description": "Religious affiliation, tradition, or spiritual practice — Orthodox Christian, Catholic, Buddhist, etc.",
             "attributes": ["tradition", "practice_level"],
         },
+        {
+            "name": "Organization",
+            "description": "Company, university, research lab, or institution — Anthropic, MIT, Stanford, DeepMind, OpenAI",
+            "attributes": ["type", "domain"],
+        },
     ],
     "relation_types": [
         {

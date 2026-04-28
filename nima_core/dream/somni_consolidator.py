@@ -24,6 +24,7 @@ import struct
 import time
 from typing import Any, Dict, List, Optional
 
+from nima_core.storage.open import open_nima_db
 from nima_core.config import (
     SOMNI_CONSOLIDATION_PERCENTILE,
     SOMNI_MAX_DREAM_MEMORIES,
@@ -97,8 +98,7 @@ class SOMNIConsolidator:
             return self.base.run(hours=hours, verbose=verbose)
 
         # Persist scores
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = open_nima_db(self.db_path)
         try:
             self.scorer.persist_scores(scores, conn=conn)
 

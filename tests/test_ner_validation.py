@@ -86,7 +86,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 3,
         "text": "Celeste and David worked together on the MCP server integration last week. "
         "The codebase is in the nova-hive repository.",
-        "ground_truth_entities": [{"name": "celeste", "type": "Agent"}, {"name": "david", "type": "Person"}, {"name": "mcp server integration", "type": "Project"}],
+        "ground_truth_entities": [{"name": "celeste", "type": "Agent"}, {"name": "david", "type": "Person"}, {"name": "mcp server integration", "type": "Project"}, {"name": "nova-hive", "type": "Project"}],
         "ground_truth_relations": [
             {"source": "Celeste", "target": "David", "type": "COLLABORATED_WITH"},
             {"source": "Celeste", "target": "nova-hive", "type": "WORKS_ON"},
@@ -97,7 +97,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 4,
         "text": "Anthropic built the Claude API that powers part of NIMA's reasoning. "
         "The integration uses structured JSON output.",
-        "ground_truth_entities": [{"name": "anthropic", "type": "Agent"}, {"name": "claude api", "type": "Technology"}, {"name": "nima", "type": "Agent"}],
+        "ground_truth_entities": [{"name": "anthropic", "type": "Organization"}, {"name": "claude api", "type": "Technology"}, {"name": "nima", "type": "Agent"}],
         "ground_truth_relations": [
             {"source": "Claude", "target": "NIMA", "type": "RELATED_TO"},
         ],
@@ -107,7 +107,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 5,
         "text": "Stella works remotely from Berlin for Anthropic. "
         "She collaborates daily with the San Francisco office.",
-        "ground_truth_entities": [{"name": "stella", "type": "Person"}, {"name": "berlin", "type": "Location"}, {"name": "anthropic", "type": "Project"}],
+        "ground_truth_entities": [{"name": "stella", "type": "Person"}, {"name": "berlin", "type": "Location"}, {"name": "anthropic", "type": "Organization"}],
         "ground_truth_relations": [
             {"source": "Stella", "target": "Anthropic", "type": "WORKS_ON"},
         ],
@@ -117,7 +117,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 6,
         "text": "At the AGI conference in Tokyo, Nova met Demis Hassabis from DeepMind. "
         "They discussed the future of memory systems.",
-        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "demis hassabis", "type": "Person"}, {"name": "deepmind", "type": "Project"}, {"name": "agi conference", "type": "Event"}, {"name": "tokyo", "type": "Location"}],
+        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "demis hassabis", "type": "Person"}, {"name": "deepmind", "type": "Organization"}, {"name": "agi conference", "type": "Event"}, {"name": "tokyo", "type": "Location"}],
         "ground_truth_relations": [
             {"source": "Nova", "target": "Demis Hassabis", "type": "KNOWS"},
         ],
@@ -203,7 +203,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 14,
         "text": "The OpenAI office in San Francisco hosted the NIMA workshop. "
         "Researchers from MIT and Stanford attended.",
-        "ground_truth_entities": [{"name": "openai", "type": "Project"}, {"name": "san francisco", "type": "Location"}, {"name": "nima", "type": "Project"}, {"name": "nima workshop", "type": "Event"}],
+        "ground_truth_entities": [{"name": "openai", "type": "Organization"}, {"name": "san francisco", "type": "Location"}, {"name": "nima", "type": "Project"}, {"name": "nima workshop", "type": "Event"}, {"name": "mit", "type": "Organization"}, {"name": "stanford", "type": "Organization"}],
         "ground_truth_relations": [
             {"source": "OpenAI", "target": "NIMA workshop", "type": "EXPERIENCED"},
         ],
@@ -223,7 +223,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 16,
         "text": "Lilu joined the hive as an emotional intelligence specialist. "
         "She works alongside Luna, Nova, and Celeste.",
-        "ground_truth_entities": [{"name": "lilu", "type": "Person"}, {"name": "hive", "type": "Project"}],
+        "ground_truth_entities": [{"name": "lilu", "type": "Agent"}, {"name": "hive", "type": "Project"}, {"name": "luna", "type": "Agent"}, {"name": "nova", "type": "Agent"}, {"name": "celeste", "type": "Agent"}],
         "ground_truth_relations": [
             {"source": "Lilu", "target": "Luna", "type": "KNOWS"},
             {"source": "Lilu", "target": "Nova", "type": "KNOWS"},
@@ -242,7 +242,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 18,
         "text": "Stella works on the unified database, and she is also a member "
         "of the data engineering team at Anthropic.",
-        "ground_truth_entities": [{"name": "stella", "type": "Person"}, {"name": "unified database", "type": "Project"}],
+        "ground_truth_entities": [{"name": "stella", "type": "Person"}, {"name": "unified database", "type": "Project"}, {"name": "anthropic", "type": "Organization"}, {"name": "data engineering team", "type": "Organization"}],
         "ground_truth_relations": [
             {"source": "Stella", "target": "unified database", "type": "WORKS_ON"},
             {
@@ -257,7 +257,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "id": 19,
         "text": "David and Luna debated the merits of vector symbolic architectures versus "
         "transformer attention for memory representation.",
-        "ground_truth_entities": [{"name": "david", "type": "Person"}, {"name": "luna", "type": "Person"}, {"name": "vector symbolic architectures", "type": "Concept"}],
+        "ground_truth_entities": [{"name": "david", "type": "Person"}, {"name": "luna", "type": "Person"}, {"name": "vector symbolic architectures", "type": "Concept"}, {"name": "transformer attention", "type": "Concept"}],
         "ground_truth_relations": [
             {"source": "David", "target": "Luna", "type": "KNOWS"},
             {
@@ -274,7 +274,7 @@ TEST_CORPUS: List[Dict[str, Any]] = [
         "text": "Nova reported that the dream consolidation run last night processed "
         "847 memories, generated 12 insights, and detected 3 strong patterns. "
         "Celeste noted the VSA blender failed due to missing numpy.",
-        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "dream consolidation", "type": "Concept"}, {"name": "last night", "type": "Event"}],
+        "ground_truth_entities": [{"name": "nova", "type": "Agent"}, {"name": "dream consolidation", "type": "Concept"}, {"name": "celeste", "type": "Agent"}, {"name": "vsa blender", "type": "Technology"}, {"name": "numpy", "type": "Technology"}],
         "ground_truth_relations": [
             {"source": "Nova", "target": "dream consolidation", "type": "EXPERIENCED"},
             {"source": "Celeste", "target": "VSA blender", "type": "WORKS_ON"},

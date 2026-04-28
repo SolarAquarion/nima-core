@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import logging
+from nima_core.storage.open import open_nima_db
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List
@@ -55,7 +56,7 @@ MIN_IMPORTANCE = 0.2
 
 def open_connection(db_path: Path) -> sqlite3.Connection:
     """Open a database connection with driver-agnostic dict rows."""
-    conn = sqlite3.connect(str(db_path))
+    conn = open_nima_db(db_path)
     conn.row_factory = _dict_row_factory
     return conn
 

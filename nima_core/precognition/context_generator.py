@@ -7,7 +7,11 @@ into prompts, independent of the precognition mining engine.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import time
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from nima_core.precognition.storage import FollowUpStore
 
 
 class ContextGenerator:
@@ -136,3 +140,22 @@ class ContextGenerator:
             return task
 
         return self.inject(task, precognitions, top_k)
+
+
+def get_session_briefing(store: "FollowUpStore", max_age_days: int = 14, limit: int = 5) -> Optional[str]:
+    """Return a brief session-start message listing unresolved follow-up items.
+
+    Returns None if there are no active items (no message shown).
+    """
+    items = store.query_active(max_age_days=max_age_days, limit=limit)
+    if not items:
+        return None
+
+    now_ms = int(time.time() * 1000)
+    lines = ["🔁 Things that might need attention:"]
+    for item in items:
+        age_days = max(0, round((now_ms - item["last_seen_ms"]) / 86_400_000))
+        age_str = f"{age_days}d"
+        lines.append(f"• [{age_str}] {item['subject']} — {item['summary']}")
+
+    return "\n".join(lines)
