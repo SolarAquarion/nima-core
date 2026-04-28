@@ -49,8 +49,6 @@ Memories (id | days_ago | content):
 Return a JSON array. If nothing requires follow-up, return [].
 """
 
-_RECENCY_BOOST = 0.15   # added to urgency when last_seen_days <= 3
-_RECENCY_THRESHOLD = 3  # days
 
 
 class RetrospectiveScanner:
@@ -132,7 +130,7 @@ class RetrospectiveScanner:
         ]
         prompt = _USER_TEMPLATE.format(memories_block="\n".join(lines))
         try:
-            response = llm_complete(prompt, system=_SYSTEM_PROMPT)
+            response = llm_complete(prompt, system=_SYSTEM_PROMPT, max_tokens=self.max_tokens, timeout=60)
         except Exception as exc:
             logger.warning("RetrospectiveScanner: LLM call failed: %s", exc)
             return []
@@ -155,27 +153,47 @@ class RetrospectiveScanner:
             return []
         return [item for item in parsed if isinstance(item, dict)]
 
-    def _postprocess(self, raw_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Deduplicate by subject, apply recency boost, and add required fields."""
-        now_ms = int(time.time() * 1000)
-        seen_subjects: set[str] = set()
-        result = []
+    def _dedup(self, items: list) -> list:
+        """Keep highest-urgency item per normalized subject."""
+        best: dict = {}
+        for item in items:
+            key = item.get("subject", "").strip().lower()
+            if not key:
+                continue
+            if key not in best or float(item.get("urgency", 0)) > float(best[key].get("urgency", 0)):
+                best[key] = item
+        return list(best.values())
 
-        for item in raw_items:
+    def _recency_boost(self, item: dict) -> dict:
+        """Apply recency boost and enforce urgency floor of 0.3."""
+        age = int(item.get("last_seen_days", self.lookback_days))
+        if age <= 3:
+            boost = 0.15
+        elif age <= 7:
+            boost = 0.05
+        else:
+            boost = 0.0
+        item["urgency"] = min(1.0, max(0.3, float(item.get("urgency", 0.5)) + boost))
+        return item
+
+    def _postprocess(self, raw_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Deduplicate by highest urgency, apply recency boost, add required fields, sort DESC."""
+        now_ms = int(time.time() * 1000)
+
+        # Dedup keeping highest-urgency item per subject
+        deduped = self._dedup(raw_items)
+
+        result = []
+        for item in deduped:
             subject = str(item.get("subject", "")).strip()
             if not subject:
                 continue
-            subject_key = subject.lower()
-            if subject_key in seen_subjects:
-                continue
-            seen_subjects.add(subject_key)
 
             days = int(item.get("last_seen_days", 0))
             last_seen_ms = now_ms - (days * 86_400_000)
 
-            base_urgency = float(item.get("urgency", 0.5))
-            if days <= _RECENCY_THRESHOLD:
-                base_urgency = min(1.0, base_urgency + _RECENCY_BOOST)
+            # Apply recency boost and urgency floor
+            item = self._recency_boost(item)
 
             memory_ids: List[str] = [
                 str(mid) for mid in item.get("memory_ids", [])
@@ -187,11 +205,13 @@ class RetrospectiveScanner:
                 "subject": subject,
                 "summary": str(item.get("summary", "")),
                 "last_seen_ms": last_seen_ms,
-                "urgency": round(base_urgency, 4),
+                "urgency": round(float(item["urgency"]), 4),
                 "memory_ids": memory_ids,
                 "scanned_at_ms": now_ms,
             })
 
+        # Sort by urgency descending
+        result.sort(key=lambda x: x["urgency"], reverse=True)
         return result
 
 
