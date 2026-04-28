@@ -622,15 +622,16 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
       const query = extractQueryFromPrompt(prompt, ctx);
       if (!query) return prompt;
       try {
-        // Wire Issue 8: load dream insights before retrieve
-        const dreamInsights = loadDreamInsights();
-        if (dreamInsights) {
-          if (!prompt.context) prompt.context = {};
-          prompt.context.dreamInsights = dreamInsights;
-          // Wire Issue 8: prepend dream insights to prompt.text so LLM reads them
-          prompt.text = dreamInsights + "\n\n" + (prompt.text || "");
-          log.debug?.("[nima-plugin] Injected dream insights");
-        }
+        // Dream insights injection disabled — statistical patterns (word frequency,
+        // similarity scores) were adding noise. Re-enable after insight quality
+        // is improved to LLM-generated synthesis.
+        // const dreamInsights = loadDreamInsights();
+        // if (dreamInsights) {
+        //   if (!prompt.context) prompt.context = {};
+        //   prompt.context.dreamInsights = dreamInsights;
+        //   prompt.text = dreamInsights + "\n\n" + (prompt.text || "");
+        //   log.debug?.("[nima-plugin] Injected dream insights");
+        // }
 
         const memories = await nimaApi.retrieve({
           query,

@@ -753,6 +753,7 @@ class DreamConsolidator:
                 narrative = generate_dream_narrative(memories, theme)
                 if narrative and verbose:
                     logger.info("Dream narrative generated.")
+                self._memorize_narrative(conn, narrative, session_id)
 
             # 7–8. Build session record and persist
             self._build_session_and_persist(
@@ -778,6 +779,27 @@ class DreamConsolidator:
             ) | {"ner_backfill": ner_backfill}
         finally:
             conn.close()
+
+    def _memorize_narrative(
+        self, conn, narrative: str, session_id: str
+    ) -> None:
+        """Store the LLM dream narrative as a retrievable memory in memory_nodes."""
+        if not narrative or self.dry_run:
+            return
+        try:
+            import time as _time
+            now_ms = int(_time.time() * 1000)
+            now_epoch = int(_time.time())
+            conn.execute(
+                """INSERT OR IGNORE INTO memory_nodes
+                   (timestamp, layer, text, who, namespace, session_key, created_at)
+                   VALUES (?, 'dream', ?, ?, ?, ?, ?)""",
+                (now_ms, narrative[:4000], self.bot_name, self.bot_name, session_id, now_epoch),
+            )
+            # No commit here — caller owns the transaction via the outer try/finally
+            logger.debug("Dream narrative memorized for session %s", session_id)
+        except Exception as exc:
+            logger.warning("Failed to memorize dream narrative: %s", exc)
 
     def consolidate(self, memories: List[Dict], verbose: bool = False) -> Dict:
         """
