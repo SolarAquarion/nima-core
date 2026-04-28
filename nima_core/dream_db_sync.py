@@ -19,6 +19,7 @@ Part of nima-core — Living Memory Ecology
 import json
 import sqlite3
 import logging
+from nima_core.storage import open_nima_db
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List
@@ -71,8 +72,7 @@ LUCID_STATE = MEMORY_DIR / "lucid_moments_state.json"
 def _get_sqlite_conn():
     """Get SQLite connection, creating parent dirs and DB file if needed."""
     SQLITE_DB.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(SQLITE_DB))
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn = open_nima_db(SQLITE_DB)
     return conn
 
 

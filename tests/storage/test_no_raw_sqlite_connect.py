@@ -74,6 +74,9 @@ NON_NIMA_DB: Set[str] = {
     "nima_core/cognition/reranker.py",           # reranker_cache.sqlite (scoring cache, not nima.db)
     "nima_core/cognition/boundary_detector.py",  # conv_buffers.sqlite (conversation buffers)
     "nima_core/cognition/profile_manager.py",    # profiles.sqlite (user profiles)
+    # hebbian_updater __main__ block uses sqlite3.connect on tmp_db (tempfile),
+    # never on nima.db — safe to classify as non-nima.
+    "nima_core/storage/hebbian_updater.py",
 }
 
 # Scripts identified by the db-hardening audit that still use raw
@@ -98,16 +101,10 @@ MIGRATION_PENDING: Set[str] = {
     # Migration 007 merges memory_graph.db into nima.db; it necessarily
     # opens both databases before the unified conn wrapper is available.
     "nima_core/storage/migrations/007_merge_memory_graph.py",
-    # ── standalone nima_core modules that write nima.db ───────────
-    "nima_core/dream_db_sync.py",
-    "nima_core/delta_scorer.py",
-    "nima_core/memory_pruner.py",
-    # Connection pool — the spec calls this out for Tier 3 audit.
+    # connection_pool.py requires check_same_thread=False for multi-threaded
+    # pool access, which open_nima_db does not expose. Moving to ALLOWED
+    # pending a Tier 3 audit that adds check_same_thread support.
     "nima_core/connection_pool.py",
-    # ── storage layer leftovers ────────────────────────────────────
-    # hebbian_updater.py has one raw connect on a tmp_db init path
-    # — should route through open_nima_db for the main DB cases.
-    "nima_core/storage/hebbian_updater.py",
     # db_health.py has a BEGIN IMMEDIATE concurrent-writer probe
     # that uses stdlib sqlite3 on purpose; moving it to open_nima_db
     # needs care since the probe must NOT go through the checkpoint

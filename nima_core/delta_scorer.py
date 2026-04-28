@@ -24,9 +24,9 @@ Env vars (all optional, sensible defaults):
 import sys
 import time
 import argparse
-import sqlite3
 from pathlib import Path
 from typing import Optional, Tuple
+from nima_core.storage import open_nima_db
 
 # ---------------------------------------------------------------------------
 # Config
@@ -97,10 +97,8 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
         sys.exit(0)
 
     scored = decayed = ghosted = 0
-    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    conn = open_nima_db(db_path, timeout=10.0, readonly=bool(DRY_RUN))
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        
         # Check which columns exist (handle schema drift)
         cursor = conn.execute("PRAGMA table_info(memory_nodes)")
         existing_cols = {row[1] for row in cursor.fetchall()}

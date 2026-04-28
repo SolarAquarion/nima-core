@@ -17,8 +17,8 @@ Environment Variables:
 
 import sys
 import json
-import sqlite3
 import subprocess
+from nima_core.storage import open_nima_db
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -131,13 +131,14 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
 
     sqlite_path = db_path or get_db_path()
     try:
-        with sqlite3.connect(str(sqlite_path)) as sqlite_conn:
+        sqlite_conn = open_nima_db(sqlite_path, readonly=True)
+        try:
             cutoff_ms = (
                 datetime.now() - timedelta(days=min_age_days)
             ).timestamp() * 1000
             suppressed = get_suppressed_ids()
             layer_placeholders = ",".join("?" * len(layers))
-            
+
             # Build query - exclude suppressed IDs in SQL to avoid LIMIT issues
             if suppressed:
                 id_placeholders = ",".join("?" * len(suppressed))
@@ -169,8 +170,10 @@ def get_candidates(min_age_days=7, layers=None, db_path=None):
                     LIMIT 2000
                     """.format(layer_placeholders)
                 params = (cutoff_ms, *layers)
-            
+
             rows = sqlite_conn.execute(query, params).fetchall()
+        finally:
+            sqlite_conn.close()
 
         candidates = []
         for row in rows:
