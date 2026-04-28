@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "http://localhost:8766"
 DEFAULT_TOP_K = 7
 DEFAULT_MEMORY_TYPES = ["episodic", "semantic", "profile", "case", "skill"]
-DEFAULT_TIMEOUT = 4  # seconds — keep hooks fast
+DEFAULT_TIMEOUT = 8  # seconds — retrieval under load (concurrent agents, backfill) can hit 3s+; 4s caused spurious timeouts and silent memory loss
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +153,18 @@ class _NimaClient:
     def profile(self, user_id: str) -> Dict[str, Any]:
         return self._get(f"/profile/{urllib.parse.quote(user_id, safe='')}")
 
+    def detect_affect(self, text: str, fast: bool = True) -> Optional[list]:
+        """Call POST /affect/detect. Returns 7-element list or None on failure."""
+        payload: Dict[str, Any] = {"text": text, "fast": fast}
+        try:
+            result = self._post("/affect/detect", payload)
+            affect = result.get("affect")
+            if isinstance(affect, list) and len(affect) == 7:
+                return affect
+        except Exception:
+            pass
+        return None
+
 
 # ---------------------------------------------------------------------------
 # MemoryProvider implementation
@@ -189,7 +201,7 @@ class NimaMemoryProvider(MemoryProvider):
         self._affect_history: List[List[float]] = []
         self._affect_lock = threading.Lock()
         self._prefetch_seq = 0
-        self._sync_pending = False
+        self._sync_sem = threading.Semaphore(3)  # allows up to 3 concurrent sync threads
         self._last_flush_thread: Optional[threading.Thread] = None
 
     # -- Identification -------------------------------------------------------
@@ -371,13 +383,28 @@ class NimaMemoryProvider(MemoryProvider):
         my_seq = self._prefetch_seq
 
         def _do_prefetch():
+            # Get server-side affect vector (same algorithm as memory_affective_tags)
+            # fast=True uses keyword fallback (~1ms) instead of LLM (~1500ms)
+            prefetch_affect = local_affect
+            server_affect = self._client.detect_affect(query, fast=True)
+            if server_affect:
+                prefetch_affect = server_affect
+                # Keep provider state in sync with server-side affect
+                with self._affect_lock:
+                    self._current_affect = list(server_affect)
+                    self._affect_history.append(list(server_affect))
+                    if len(self._affect_history) > 50:
+                        self._affect_history.pop(0)
+            else:
+                logger.debug("[nima] /affect/detect failed in prefetch, using local heuristics")
+
             try:
                 memories = self._client.retrieve(
                     query=query,
                     user_id=self._user_id,
                     top_k=self._top_k,
                     memory_types=self._memory_types,
-                    current_affect=local_affect,
+                    current_affect=prefetch_affect,
                     affect_weight=self._affect_weight,
                 )
             except Exception as exc:
@@ -387,7 +414,7 @@ class NimaMemoryProvider(MemoryProvider):
             if not memories:
                 return
 
-            dom_name, dom_val = dominant_affect(local_affect)
+            dom_name, dom_val = dominant_affect(prefetch_affect)
             lines = [
                 "<nima_memory>",
                 f"Relevant memories (top {len(memories)}) -- affect: {dom_name}={dom_val:.2f}:",
@@ -421,8 +448,9 @@ class NimaMemoryProvider(MemoryProvider):
         if not self._client or not self._enabled:
             return
 
-        if self._sync_pending:
-            logger.debug("[nima] sync already pending, skipping")
+        acquired = self._sync_sem.acquire(blocking=False)
+        if not acquired:
+            logger.debug("[nima] sync queue full, skipping turn")
             return
 
         sid = session_id or self._session_id
@@ -445,9 +473,8 @@ class NimaMemoryProvider(MemoryProvider):
             except Exception as exc:
                 logger.debug("[nima] sync_turn error: %s", exc)
             finally:
-                self._sync_pending = False
+                self._sync_sem.release()
 
-        self._sync_pending = True
         self._sync_thread = threading.Thread(
             target=_sync, daemon=True, name="nima-sync"
         )

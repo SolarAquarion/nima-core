@@ -106,6 +106,12 @@ class CrossEncoderReranker:
     # Class-level availability cache: caches is_available() result
     # across all instances for a short window so we don't probe Ollama
     # on every single /retrieve call.
+    # NOTE: two CrossEncoderReranker instances in the same process share this
+    # class-level Ollama-availability cache. Score caches are stored in the
+    # SQLite `reranker_cache` table and are therefore shared across all instances
+    # that point to the same cache DB path — they are NOT per-instance. This is
+    # intentional — Ollama availability is process-global; score caches are
+    # shared on-disk across instances via the same SQLite DB.
     _availability_cache: Optional[Tuple[bool, float]] = None  # (result, timestamp)
     _AVAILABILITY_CACHE_TTL = 10.0  # seconds
 

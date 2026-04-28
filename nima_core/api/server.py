@@ -18,6 +18,7 @@ Co-Authored-By: Nova <nova@nova.ai>
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import struct
 from collections import OrderedDict
@@ -50,6 +51,7 @@ from nima_core.config import (  # noqa: E402
     NIMA_AFFECT_MODEL,
     NIMA_API_HOST,
     NIMA_API_PORT,
+    NIMA_BOT_NAME,
     NIMA_DB_HEALTH_INTERVAL_SEC,
     NIMA_DB_PATH,
     NIMA_ENRICHMENT_BATCH,
@@ -76,6 +78,28 @@ _region_engine = CorticalFilterEngine()
 # ── Per-session affective state cache (LRU, bounded) ─────────────────────────
 _AFFECT_CACHE_MAX: int = 50
 _affect_systems: OrderedDict[str, Dict[str, Any]] = OrderedDict()
+
+# ── In-process TTL cache for /affect/detect results ──────────────────────────
+_affect_detect_cache: dict[str, tuple[dict, float]] = {}  # key -> (result, timestamp)
+_AFFECT_DETECT_CACHE_TTL = 300.0
+_AFFECT_DETECT_CACHE_MAX = 200
+
+
+def _affect_cache_get(key: str) -> Optional[dict]:
+    """Return cached detect result if still within TTL, else evict and return None."""
+    entry = _affect_detect_cache.get(key)
+    if entry and time.time() - entry[1] < _AFFECT_DETECT_CACHE_TTL:
+        return entry[0]
+    _affect_detect_cache.pop(key, None)
+    return None
+
+
+def _affect_cache_set(key: str, result: dict) -> None:
+    """Store detect result; evicts oldest entry when at capacity."""
+    if len(_affect_detect_cache) >= _AFFECT_DETECT_CACHE_MAX:
+        oldest = min(_affect_detect_cache, key=lambda k: _affect_detect_cache[k][1])
+        _affect_detect_cache.pop(oldest, None)
+    _affect_detect_cache[key] = (result, time.time())
 
 
 def _get_affect_system(session_key: str) -> Dict[str, Any]:
@@ -435,7 +459,7 @@ class RetrieveRequest(BaseModel):
     cortex: Optional[str] = None    # Memory type class (facts/events/discoveries/preferences/advice)
     # Affect-guided retrieval (all optional — omit for affect-neutral search)
     currentAffect: Optional[List[float]] = None  # 7D Panksepp vector from current session
-    affectWeight: float = Field(default=0.3, ge=0.0, le=1.0)  # Blend weight for affect resonance boost
+    affectWeight: float = Field(default=0.5, ge=0.0, le=1.0)  # Blend weight for affect resonance boost
     formatMode: str = Field(default="hybrid")  # "raw" | "structured" | "hybrid" | "compact"
 
 def _create_nima_conn(timeout: float = 5.0) -> sqlite3.Connection:
@@ -614,8 +638,11 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
         from nima_core.mcp_server.namespace_resolver import resolve_read_namespaces
         import nima_core.config as _nima_cfg
         rerank_requested = bool(_nima_cfg.NIMA_RERANK) and (not req.skipRerank)
-        # Over-retrieve only when reranking can actually run.
-        retrieve_k = max(req.topK * 3, 30) if rerank_requested else req.topK
+        # Over-retrieve when reranking or affect-guided retrieval is active.
+        # Affect boost needs a larger candidate pool so resonant memories that
+        # rank outside plain top-k can be boosted into the final result set.
+        base_k = max(req.topK * 3, 30) if rerank_requested else req.topK
+        retrieve_k = max(base_k, req.topK * 6, 100) if req.currentAffect else base_k
 
         # PR2a fail-closed namespace resolution. PR2a round-3
         # hardening (coderabbit PR #258 major):
@@ -714,11 +741,12 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
                 finally:
                     affect_conn.close()
                 resonance_map = {r["id"]: r["affect_match_score"] for r in resonant}
-                for r in raw_results:
-                    rid = r.get("id")
-                    if rid in resonance_map:
-                        r["score"] = float(r.get("score", 0.0)) + req.affectWeight * resonance_map[rid]
-                raw_results.sort(key=lambda r: r.get("score", 0.0), reverse=True)
+                if resonance_map:
+                    for r in raw_results:
+                        rid = r.get("id")
+                        resonance = resonance_map.get(rid, 0.0)
+                        r["score"] = float(r.get("score", 0.0)) * (1.0 + req.affectWeight * resonance)
+                    raw_results.sort(key=lambda r: r.get("score", 0.0), reverse=True)
             except Exception as exc:
                 logger.warning("[retrieve] affect boost failed: %s", exc)
 
@@ -941,6 +969,12 @@ class PreparePrecognitionsResponse(BaseModel):
     detail: Optional[str] = None
 
 
+class AffectDetectRequest(BaseModel):
+    text: str
+    identity: str = ""
+    fast: bool = False  # When True, skip LLM and use keyword fallback (~1ms, no Ollama)
+
+
 @app.post("/precognitions/prepare", response_model=PreparePrecognitionsResponse)
 async def prepare_precognitions() -> PreparePrecognitionsResponse:
     """Refresh PREP_DIR/latest.json via precog_actions.prepare().
@@ -1058,6 +1092,57 @@ async def delete_memory(memory_id: int, namespace: str) -> Dict[str, Any]:
         return {"ok": True, "memory_id": memory_id, "namespace": namespace}
     finally:
         conn.close()
+
+
+@app.post("/affect/detect")
+async def detect_affect(req: AffectDetectRequest) -> dict:
+    """Return a 7D Panksepp affect vector for the supplied text.
+
+    Uses the LLM (NIMA_AFFECT_MODEL via Ollama) when configured so clients
+    get the same representation space as stored memory_affective_tags vectors.
+    Falls back to keyword-based detection when no model is configured.
+
+    fast=True skips the LLM entirely and uses keyword fallback (~1ms, never
+    calls Ollama). Suitable for non-critical callers like hook scripts.
+
+    Response: {"affect": [f0..f6], "dominant": str, "valence": str}
+    """
+    affects = _AFFECT_KEYS
+
+    # fast=True: bypass LLM and cache entirely — keyword fallback only
+    if req.fast:
+        from nima_core.cognition.emotion_detection import detect_affect_from_text
+        raw = detect_affect_from_text(req.text)
+        vector = [float(raw.get(a, 0.0)) for a in affects]
+        valence, dominant = _affect_valence_dominant(vector)
+        return {"affect": vector, "dominant": dominant, "valence": valence}
+
+    # Check in-process TTL cache before hitting Ollama
+    cache_key = hashlib.sha256(req.text.encode()).hexdigest()[:16]
+    cached = _affect_cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    used_llm = False
+    if NIMA_AFFECT_MODEL:
+        try:
+            vector = await _llm_detect_affect(req.text)
+            used_llm = True
+        except Exception as exc:
+            logger.warning("detect_affect: LLM call failed, using keyword fallback: %s", exc)
+            from nima_core.cognition.emotion_detection import detect_affect_from_text
+            raw = detect_affect_from_text(req.text)
+            vector = [float(raw.get(a, 0.0)) for a in affects]
+    else:
+        from nima_core.cognition.emotion_detection import detect_affect_from_text
+        raw = detect_affect_from_text(req.text)
+        vector = [float(raw.get(a, 0.0)) for a in affects]
+
+    valence, dominant = _affect_valence_dominant(vector)
+    result = {"affect": vector, "dominant": dominant, "valence": valence}
+    if used_llm:
+        _affect_cache_set(cache_key, result)
+    return result
 
 
 # ── Internal helpers ───────────────────────────────────────────────────────────
@@ -1534,7 +1619,7 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
         # path compares each cached entry's age against this stamp.
         try:
             if _retriever is not None:
-                _retriever.invalidate_thalamic_cache()
+                _retriever.invalidate_thalamic_cache(namespace=namespace)
         except Exception:
             pass
 
@@ -1759,7 +1844,7 @@ async def _enrichment_worker_loop() -> None:
     Every `_ENRICHMENT_WORKER_INTERVAL` seconds, scans for memory_nodes
     rows where:
       - text is non-empty
-      - extraction_status != 'enriched' or embedding IS NULL
+      - extraction_status != 'done' (ExtractionStatus.DONE) or embedding IS NULL
       - the row is at least 60 seconds old (giving the initial
         extraction task time to finish normally)
 
@@ -1821,7 +1906,7 @@ async def _enrichment_worker_loop() -> None:
             # retry path was effectively dead code. Key the scan
             # off real pending-work signals instead:
             #
-            #   - extraction_status != 'enriched'  — MemCell /
+            #   - extraction_status != 'done' (ExtractionStatus.DONE)  — MemCell /
             #     NER extraction hasn't confirmed success. Covers
             #     rows where the initial async task silently
             #     failed (the extraction writes a status update
@@ -1858,7 +1943,7 @@ async def _enrichment_worker_loop() -> None:
                         "  AND timestamp < ? "
                         "  AND layer = 'input' "
                         "  AND ( (extraction_status IS NULL "
-                        f"         OR extraction_status NOT IN ('{ExtractionStatus.DONE}', 'enriched')) "
+                        f"         OR extraction_status != '{ExtractionStatus.DONE}') "
                         "        OR embedding IS NULL "
                         + ner_clause +
                         ") "
@@ -1877,7 +1962,7 @@ async def _enrichment_worker_loop() -> None:
                 n_embed = 0
                 for (mem_id, text, ext_status, needs_embed, ner_status_val) in rows:
                     mid = int(mem_id)
-                    if ext_status is None or ext_status not in (ExtractionStatus.DONE, "enriched"):
+                    if ext_status is None or ext_status != ExtractionStatus.DONE:
                         _track_task(_extract_and_persist(mid, text))
                         n_extract += 1
                     if NER_ENABLED and ner_status_val != NERStatus.ENRICHED:
@@ -2073,8 +2158,8 @@ async def _extract_and_persist(memory_id: int, text: str) -> None:
     Called as a fire-and-forget background task from _store_turn.
 
     PR #257 review (coderabbit critical): on success, flip
-    `extraction_status` to 'enriched' so the background enrichment
-    worker's `extraction_status != 'enriched'` scan can skip this
+    `extraction_status` to 'done' (ExtractionStatus.DONE) so the background enrichment
+    worker's `extraction_status != 'done'` scan can skip this
     row on future passes. Without this transition the worker would
     keep re-firing extraction on every iteration indefinitely.
     """
@@ -2161,6 +2246,62 @@ async def _ner_via_graph_repository(memory_id: int, text: str) -> None:
             )
 
 
+_AFFECT_KEYS = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
+
+
+async def _llm_detect_affect(text: str) -> List[float]:
+    """Call Ollama to get a 7D Panksepp affect vector for *text*.
+
+    Returns a list of 7 floats (0.0-1.0) ordered by _AFFECT_KEYS.
+    Raises on LLM failure so callers decide how to handle the error.
+    """
+    import urllib.request
+
+    ollama_base = NIMA_OLLAMA_BASE_URL
+    model = NIMA_AFFECT_MODEL
+    prompt = (
+        "Classify the emotional affect in the following text using Panksepp's 7 primary affects. "
+        "Return ONLY a JSON object: "
+        '{"SEEKING":f,"RAGE":f,"FEAR":f,"LUST":f,"CARE":f,"PANIC":f,"PLAY":f} '
+        f'Values 0.0-1.0. Text: "{text[:500]}"'
+    )
+    payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
+
+    def _call_ollama() -> dict:
+        req = urllib.request.Request(
+            f"{ollama_base}/api/generate",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read())
+
+    result = await asyncio.wait_for(asyncio.to_thread(_call_ollama), timeout=5.0)
+    response_text = result.get("response", "")
+
+    start = response_text.find("{")
+    end = response_text.rfind("}") + 1
+    if start == -1 or end == 0:
+        raise ValueError(f"No JSON object found in Ollama response: {response_text[:200]!r}")
+
+    vector_dict = json.loads(response_text[start:end])
+    return [float(vector_dict.get(a, 0.0)) for a in _AFFECT_KEYS]
+
+
+def _affect_valence_dominant(vector: List[float]) -> tuple[str, str]:
+    """Derive (valence, dominant) strings from a 7D affect vector."""
+    positive = vector[0] + vector[4] + vector[6]  # SEEKING + CARE + PLAY
+    negative = vector[1] + vector[2] + vector[5]  # RAGE + FEAR + PANIC
+    if positive > negative + 0.2:
+        valence = "positive"
+    elif negative > positive + 0.2:
+        valence = "negative"
+    else:
+        valence = "neutral"
+    dominant = _AFFECT_KEYS[vector.index(max(vector))]
+    return valence, dominant
+
+
 async def _detect_and_tag_affect(memory_id: int, text: str) -> None:
     """Async fire-and-forget: classify text affect via Ollama and tag memory."""
     if not NIMA_AFFECT_MODEL:
@@ -2168,50 +2309,8 @@ async def _detect_and_tag_affect(memory_id: int, text: str) -> None:
     try:
         from nima_core.storage.unified_db import store_memory_affective_tag
 
-        ollama_base = NIMA_OLLAMA_BASE_URL
-        model = NIMA_AFFECT_MODEL
-        prompt = (
-            "Classify the emotional affect in the following text using Panksepp's 7 primary affects. "
-            "Return ONLY a JSON object: "
-            '{"SEEKING":f,"RAGE":f,"FEAR":f,"LUST":f,"CARE":f,"PANIC":f,"PLAY":f} '
-            f'Values 0.0-1.0. Text: "{text[:500]}"'
-        )
-        payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
-
-        import urllib.request
-
-        def _call_ollama() -> dict:
-            req = urllib.request.Request(
-                f"{ollama_base}/api/generate",
-                data=payload,
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return json.loads(resp.read())
-
-        result = await asyncio.wait_for(asyncio.to_thread(_call_ollama), timeout=12.0)
-        response_text = result.get("response", "")
-
-        start = response_text.find("{")
-        end = response_text.rfind("}") + 1
-        if start == -1 or end == 0:
-            logger.warning("_detect_and_tag_affect: no JSON in Ollama response for memory_id=%d", memory_id)
-            return
-
-        vector_dict = json.loads(response_text[start:end])
-        affects = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
-        vector = [float(vector_dict.get(a, 0.0)) for a in affects]
-
-        positive = vector[0] + vector[4] + vector[6]  # SEEKING + CARE + PLAY
-        negative = vector[1] + vector[2] + vector[5]  # RAGE + FEAR + PANIC
-        if positive > negative + 0.2:
-            valence = "positive"
-        elif negative > positive + 0.2:
-            valence = "negative"
-        else:
-            valence = "neutral"
-
-        dominant = affects[vector.index(max(vector))]
+        vector = await _llm_detect_affect(text)
+        valence, dominant = _affect_valence_dominant(vector)
 
         conn = _create_nima_conn(timeout=5.0)
         try:
@@ -2225,6 +2324,17 @@ async def _detect_and_tag_affect(memory_id: int, text: str) -> None:
             conn.close()
 
         logger.debug("_detect_and_tag_affect: tagged memory_id=%d dominant=%s valence=%s", memory_id, dominant, valence)
+
+        # Wire DynamicAffectSystem — fire-and-forget, never blocks tagging path
+        try:
+            import numpy as np
+            from nima_core.cognition.dynamic_affect import get_affect_system, AFFECTS
+            affect_dict = {AFFECTS[i]: float(vector[i]) for i in range(7)}
+            identity = NIMA_BOT_NAME or "agent"
+            system = get_affect_system(identity_name=identity)
+            system.process_input(affect_dict, intensity=float(np.mean(vector)))
+        except Exception as _das_exc:
+            logger.debug("DynamicAffectSystem update failed: %s", _das_exc)
 
     except Exception as exc:
         logger.warning("_detect_and_tag_affect: failed for memory_id=%d: %s", memory_id, exc)

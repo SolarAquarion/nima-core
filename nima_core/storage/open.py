@@ -307,6 +307,10 @@ def writer_lock(
                     # fresh inode — inherited fds still point to the old
                     # inode and cannot block us on the new one.
                     if holder_pid and not _pid_alive(holder_pid) and not stale_rotated:
+                        # NOTE: there is a brief window during stale-lock rotation where
+                        # two processes could both acquire the lock; bounded to <5s by
+                        # the retry loop (deadline reset below); acceptable under normal
+                        # operation.
                         logger.warning(
                             "writer_lock: stale lock from dead PID %d — rotating %s",
                             holder_pid, path,

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Optional
 
 from nima_core.config import NIMA_HOME
-from nima_core.connection_pool import get_pool
+from nima_core.storage.open import open_nima_db
 
 logger = logging.getLogger(__name__)
 
@@ -64,18 +64,23 @@ class ProtocolStore:
         self._init_db()
 
     def _connect(self):
-        """Return a context-managed SQLite connection from the pool."""
-        pool_conn = get_pool(self.db_path).get_connection()
+        """Return a context-managed SQLite connection via open_nima_db."""
+        db_path = self.db_path
 
         class ConfiguredConnection:
             def __enter__(self):
-                self.conn = pool_conn.__enter__()
+                self.conn = open_nima_db(db_path)
                 self.conn.row_factory = sqlite3.Row
                 self.conn.execute("PRAGMA foreign_keys=ON")
                 return self.conn
 
             def __exit__(self, exc_type, exc_val, exc_tb):
-                return pool_conn.__exit__(exc_type, exc_val, exc_tb)
+                if exc_type is None:
+                    self.conn.commit()
+                else:
+                    self.conn.rollback()
+                self.conn.close()
+                return False
 
         return ConfiguredConnection()
 

@@ -16,7 +16,9 @@ from typing import Dict, List, Optional, Tuple, Any
 from dataclasses import dataclass
 import numpy as np
 
-from nima_core.storage.unified_db import get_unified_conn
+from contextlib import closing
+
+from nima_core.storage.open import open_nima_db
 
 
 # Panksepp 7-affect order
@@ -87,17 +89,17 @@ class AffectiveKnowledgeGraph:
             return self._entity_profiles[entity_id].affect_signature
 
         # Load from DB
-        conn = get_unified_conn(self.db_path) if self.db_path else None
-        if conn:
-            row = conn.execute(
-                """
-                SELECT affect_signature FROM entity_affective_profiles
-                WHERE entity_id = ?
-                """,
-                (entity_id,),
-            ).fetchone()
-            if row:
-                return np.array(json.loads(row[0]), dtype=np.float32)
+        if self.db_path:
+            with closing(open_nima_db(self.db_path)) as conn:
+                row = conn.execute(
+                    """
+                    SELECT affect_signature FROM entity_affective_profiles
+                    WHERE entity_id = ?
+                    """,
+                    (entity_id,),
+                ).fetchone()
+                if row:
+                    return np.array(json.loads(row[0]), dtype=np.float32)
         return None
 
     def update_entity_affect(
@@ -189,21 +191,20 @@ class AffectiveMemoryRetriever:
         - target_affect=baseline: Find restorative memories
         - target_affect=specific: Find memories that evoke that feeling
         """
-        conn = get_unified_conn(self.db_path) if self.db_path else None
-        if not conn:
+        if not self.db_path:
             return []
 
-        # Get memories with their stored affect tags
-        rows = conn.execute(
-            """
-            SELECT m.id, m.text, m.timestamp, ma.affect_vector
-            FROM memory_nodes m
-            JOIN memory_affective_tags ma ON m.id = ma.memory_id
-            WHERE ma.affect_vector IS NOT NULL
-            ORDER BY m.timestamp DESC
-            LIMIT 1000
-            """
-        ).fetchall()
+        with closing(open_nima_db(self.db_path)) as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.text, m.timestamp, ma.affect_vector
+                FROM memory_nodes m
+                JOIN memory_affective_tags ma ON m.id = ma.memory_id
+                WHERE ma.affect_vector IS NOT NULL
+                ORDER BY m.timestamp DESC
+                LIMIT 1000
+                """
+            ).fetchall()
 
         scored_memories = []
         for row in rows:
@@ -242,21 +243,21 @@ class AffectiveMemoryRetriever:
         "Show me times when David made me happy" vs
         "Show me times when David frustrated me"
         """
-        conn = get_unified_conn(self.db_path) if self.db_path else None
-        if not conn:
+        if not self.db_path:
             return []
 
         # Find memories involving this entity
-        rows = conn.execute(
-            """
-            SELECT m.id, m.text, ma.affect_vector
-            FROM memory_nodes m
-            JOIN memory_entities me ON m.id = me.memory_id
-            JOIN memory_affective_tags ma ON m.id = ma.memory_id
-            WHERE me.entity_id = ? AND ma.affect_vector IS NOT NULL
-            """,
-            (entity_id,),
-        ).fetchall()
+        with closing(open_nima_db(self.db_path)) as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.text, ma.affect_vector
+                FROM memory_nodes m
+                JOIN memory_entities me ON m.id = me.memory_id
+                JOIN memory_affective_tags ma ON m.id = ma.memory_id
+                WHERE me.entity_id = ? AND ma.affect_vector IS NOT NULL
+                """,
+                (entity_id,),
+            ).fetchall()
 
         if desired_affect is None:
             # Return all with affect info
@@ -313,6 +314,7 @@ class HebbianAffectiveLearner:
         self.db_path = db_path
         # Pattern: (user_affect, response_affect, context) -> outcome
         self._response_patterns: Dict[str, Dict] = {}
+        self._load_from_db()
 
     def record_interaction(
         self,
@@ -338,6 +340,9 @@ class HebbianAffectiveLearner:
                 "count": 0,
                 "positive_count": 0,
                 "total_engagement": 0.0,
+                "user_sig": user_sig,
+                "response_sig": response_sig,
+                "topic": context.get("topic", "general"),
             }
 
         pattern = self._response_patterns[pattern_key]
@@ -346,6 +351,8 @@ class HebbianAffectiveLearner:
 
         if outcome == "positive":
             pattern["positive_count"] += 1
+
+        self._save_pattern_to_db(pattern_key)
 
     def get_optimal_response_affect(
         self, user_affect: np.ndarray, context: Dict[str, Any]
@@ -390,6 +397,74 @@ class HebbianAffectiveLearner:
 
         best = candidates[0]
         return self._signature_to_affect(best["response_sig"])
+
+    def _load_from_db(self) -> None:
+        """Populate _response_patterns from the response_patterns table."""
+        if not self.db_path:
+            return
+        try:
+            with closing(open_nima_db(self.db_path)) as conn:
+                rows = conn.execute(
+                    """
+                    SELECT pattern_key, user_affect_sig, response_affect_sig,
+                           context_topic, occurrence_count, positive_count,
+                           total_engagement
+                    FROM response_patterns
+                    """
+                ).fetchall()
+            for row in rows:
+                key, user_sig, response_sig, topic, count, pos_count, engagement = row
+                self._response_patterns[key] = {
+                    "count": count,
+                    "positive_count": pos_count,
+                    "total_engagement": engagement,
+                    "user_sig": user_sig,
+                    "response_sig": response_sig,
+                    "topic": topic,
+                }
+        except Exception:
+            # DB may not exist yet or table missing — start with empty patterns
+            pass
+
+    def _save_pattern_to_db(self, pattern_key: str) -> None:
+        """Persist a single pattern to the response_patterns table."""
+        if not self.db_path:
+            return
+        pattern = self._response_patterns.get(pattern_key)
+        if pattern is None:
+            return
+        try:
+            now = int(time.time())
+            with closing(open_nima_db(self.db_path)) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO response_patterns
+                        (pattern_key, user_affect_sig, response_affect_sig,
+                         context_topic, occurrence_count, positive_count,
+                         total_engagement, first_seen, last_seen)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(pattern_key) DO UPDATE SET
+                        occurrence_count = excluded.occurrence_count,
+                        positive_count   = excluded.positive_count,
+                        total_engagement = excluded.total_engagement,
+                        last_seen        = excluded.last_seen
+                    """,
+                    (
+                        pattern_key,
+                        pattern.get("user_sig", ""),
+                        pattern.get("response_sig", ""),
+                        pattern.get("topic", "general"),
+                        pattern["count"],
+                        pattern["positive_count"],
+                        pattern["total_engagement"],
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+        except Exception:
+            # Never let DB errors crash the learner
+            pass
 
     def _affect_signature(self, affect: np.ndarray) -> str:
         """Create simplified signature for pattern matching."""

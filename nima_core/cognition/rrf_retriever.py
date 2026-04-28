@@ -81,6 +81,7 @@ _MISSING = object()
 # long enough to amortize the spatial query cost across burst-pattern
 # usage (chat back-and-forth, retry loops).
 _THALAMIC_CACHE_TTL_SEC: float = 5.0
+_RESPONSE_PATTERNS_TTL: float = 300.0  # re-check every 5 min
 
 
 def _fts5_quote(term: str) -> str:
@@ -463,7 +464,14 @@ class RRFRetriever:
         self._thalamic_cache: "dict[tuple, tuple[float, Optional[set]]]" = {}
         self._thalamic_cache_order: list[tuple] = []
         self._thalamic_cache_lock = threading.Lock()
-        self._thalamic_cache_invalidated_at: float = 0.0
+        self._thalamic_ns_invalidated_at: "dict[str, float]" = {}   # namespace → monotonic ts
+        self._thalamic_global_invalidated_at: float = 0.0            # admin/unknown-namespace writes
+
+        # Lazy gate for response_patterns signal: None = unchecked,
+        # True/False = cached result with TTL so a later HebbianAffectiveLearner
+        # write is eventually detected without requiring a process restart.
+        self._response_patterns_populated: Optional[bool] = None
+        self._response_patterns_check_time: float = 0.0
 
         # Edge-table density gating. The two signals share
         # ``hebbian_edges`` but have very different cost/benefit
@@ -498,16 +506,37 @@ class RRFRetriever:
         # Backwards-compat alias used elsewhere in the code path.
         self._graph_worth_running = self._hebbian_signal_enabled
 
-    def invalidate_thalamic_cache(self) -> None:
-        """Mark every cached thalamic-route entry as stale.
+    def invalidate_thalamic_cache(self, namespace: "str | None" = None) -> None:
+        """Mark cached thalamic-route entries for the given namespace as stale.
 
         Called from the write path (``_store_turn`` and friends) so a
         memory written *during* an active session is visible to the
         next retrieve() instead of being filtered out by an older
-        spatial_ids snapshot. O(1) — flips a timestamp; the read path
-        compares each entry's age against it.
+        spatial_ids snapshot.
+
+        When ``namespace`` is provided only cache entries whose key
+        includes that namespace are considered stale — entries for
+        other namespaces remain valid. When ``namespace`` is None
+        (admin write or unknown origin) the global timestamp is
+        bumped, which invalidates all entries regardless of namespace.
         """
-        self._thalamic_cache_invalidated_at = _perf_time.monotonic()
+        ts = _perf_time.monotonic()
+        with self._thalamic_cache_lock:
+            if namespace is None:
+                # Admin write or unknown namespace — flush everything.
+                self._thalamic_global_invalidated_at = ts
+            else:
+                self._thalamic_ns_invalidated_at[namespace] = ts
+                # Bound dict size to prevent unbounded growth with many one-off namespaces.
+                if len(self._thalamic_ns_invalidated_at) > 1000:
+                    sorted_ns = sorted(
+                        self._thalamic_ns_invalidated_at,
+                        key=lambda k: self._thalamic_ns_invalidated_at[k],
+                    )
+                    for old_ns in sorted_ns[:500]:
+                        del self._thalamic_ns_invalidated_at[old_ns]
+                    # Bump global so evicted namespaces can't sneak stale entries through.
+                    self._thalamic_global_invalidated_at = ts
 
     def prewarm(self) -> None:
         """Warm up the retriever so the first user query is fast.
@@ -595,6 +624,29 @@ class RRFRetriever:
                 )
             return enabled & _CORRUPT_SAFE_SIGNALS
         return enabled
+
+    def _check_response_patterns_populated(self) -> bool:
+        """Return True if response_patterns table has at least one row.
+
+        Result is cached with a TTL of _RESPONSE_PATTERNS_TTL seconds so
+        that rows written by HebbianAffectiveLearner are eventually visible
+        without a process restart.
+        """
+        now = _perf_time.monotonic()
+        if (self._response_patterns_populated is not None and
+                now - self._response_patterns_check_time < _RESPONSE_PATTERNS_TTL):
+            return self._response_patterns_populated
+        try:
+            conn = open_nima_db(self._db_path)
+            count = conn.execute(
+                "SELECT COUNT(*) FROM response_patterns"
+            ).fetchone()[0]
+            conn.close()
+            self._response_patterns_populated = count > 0
+        except Exception:
+            self._response_patterns_populated = False
+        self._response_patterns_check_time = now
+        return self._response_patterns_populated
 
     def _guarded(self, fn):
         """Return a callable that runs *fn* under guard_db_errors.
@@ -1220,11 +1272,20 @@ class RRFRetriever:
                 entry = self._thalamic_cache.get(cache_key)
                 if entry is not None:
                     ts, value = entry
-                    # Stale if older than the TTL OR predates the
-                    # most recent invalidate call from the write path.
+                    # Stale if older than the TTL OR predates the most
+                    # recent invalidate call from the write path.
+                    # Per-namespace check: any namespace in the key that
+                    # was invalidated after this entry was cached makes
+                    # the entry stale (only for the affected namespaces).
+                    namespaces_in_key = cache_key[1] if isinstance(cache_key[1], (tuple, list)) else ()
+                    ns_stale = any(
+                        self._thalamic_ns_invalidated_at.get(ns, 0.0) > ts
+                        for ns in namespaces_in_key
+                    )
                     if (
                         now - ts <= _THALAMIC_CACHE_TTL_SEC
-                        and ts >= self._thalamic_cache_invalidated_at
+                        and ts >= self._thalamic_global_invalidated_at
+                        and not ns_stale
                     ):
                         hit = value
             if hit is not _MISSING:
@@ -1264,6 +1325,11 @@ class RRFRetriever:
         enabled = set(methods) if methods else _default_signals
         # Drop signals that can't survive the current DB health state.
         enabled = self._filter_enabled_signals(enabled)
+        # Gate response_patterns: skip entirely when the table is empty
+        # (zero rows = HebbianAffectiveLearner has never run).  The check
+        # is lazy-cached so it costs at most one DB round-trip per process.
+        if "response_patterns" in enabled and not self._check_response_patterns_populated():
+            enabled.discard("response_patterns")
 
         # Relationship-question override:
         # For "Who is X to you?" queries, the relationship keyword search

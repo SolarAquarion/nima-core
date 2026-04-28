@@ -33,8 +33,9 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
-# Import connection pool components
-from nima_core.connection_pool import get_pool
+from contextlib import closing
+
+from nima_core.storage.open import open_nima_db
 from nima_core.storage.db_health import with_writer_lock
 
 logger = logging.getLogger(__name__)
@@ -111,7 +112,7 @@ class HebbianGraphUpdater:
         with _HEBBIAN_INIT_LOCK:
             if self.db_path in _HEBBIAN_INITIALIZED:
                 return
-            with get_pool(self.db_path).get_connection() as conn:
+            with closing(open_nima_db(self.db_path)) as conn:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS hebbian_edges (
@@ -195,7 +196,7 @@ class HebbianGraphUpdater:
         # fire on every retrieve() call, so contention with /memorize is a
         # real risk without the wrap.
         with with_writer_lock(db_path=self.db_path), \
-             get_pool(self.db_path).get_connection() as conn:
+             closing(open_nima_db(self.db_path)) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             ts = self._now_ms()
 
@@ -256,7 +257,7 @@ class HebbianGraphUpdater:
         if not candidate_node_ids or not top_results:
             return {}
 
-        with get_pool(self.db_path).get_connection() as conn:
+        with closing(open_nima_db(self.db_path)) as conn:
             boost_scores: Dict[int, float] = {}
 
             # Collect all unique (node_a, node_b) pairs needed
@@ -313,7 +314,7 @@ class HebbianGraphUpdater:
         ts = self._now_ms()
 
         with with_writer_lock(db_path=self.db_path), \
-             get_pool(self.db_path).get_connection() as conn:
+             closing(open_nima_db(self.db_path)) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executemany(
                 "INSERT OR IGNORE INTO hebbian_edges"
@@ -341,7 +342,7 @@ class HebbianGraphUpdater:
             return 0
 
         with with_writer_lock(db_path=self.db_path), \
-             get_pool(self.db_path).get_connection() as conn:
+             closing(open_nima_db(self.db_path)) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
 
             # Identify active pairs (either endpoint in activated set).
@@ -402,7 +403,7 @@ class HebbianGraphUpdater:
             Weight (0.0–1.0), or 0.0 if no edge exists.
         """
         na, nb = self._ordered(node_a, node_b)
-        with get_pool(self.db_path).get_connection() as conn:
+        with closing(open_nima_db(self.db_path)) as conn:
             row = conn.execute(
                 "SELECT weight FROM hebbian_edges WHERE node_a = ? AND node_b = ?",
                 (na, nb),
@@ -416,7 +417,7 @@ class HebbianGraphUpdater:
         Returns:
             Dict with keys: total_edges, avg_weight, max_weight, top_pairs.
         """
-        with get_pool(self.db_path).get_connection() as conn:
+        with closing(open_nima_db(self.db_path)) as conn:
             row = conn.execute(
                 "SELECT COUNT(*), AVG(weight), MAX(weight) FROM hebbian_edges"
             ).fetchone()

@@ -416,9 +416,14 @@ def retrieve(
 
 
 def _retrieve_pg(req, namespaces, top_k, fetch_k):
-    # Try multi-signal RRF (vector + keyword + entity) first. Falls back
-    # to the single-signal vector path if the RRF module itself raises
-    # (individual failing signals already degrade gracefully internally).
+    # Four-layer fallback chain — each tier degrades to the next on failure:
+    #   1. RRF (hub_rrf)    — best recall: fuses vector + keyword + entity signals.
+    #   2. PG vector        — graceful degradation when AGE/NER is unavailable.
+    #   3. PG recent        — last resort when embeddings are not yet backfilled.
+    #   4. SQLite           — covers total PG outage; served from the local DB.
+    # record_retrieve_fallback("layer") is called whenever a tier fails so
+    # operators can observe fallback rate via the /federation/metrics endpoint.
+    from nima_core.federation.metrics import record_retrieve_fallback
     ranked: List[tuple] = []
     try:
         fused = hub_rrf.retrieve_hub_rrf(
@@ -444,9 +449,11 @@ def _retrieve_pg(req, namespaces, top_k, fetch_k):
                 logger.warning(
                     "[retrieve] hub_rrf hydrate failed: %s; falling back to vector", exc
                 )
+                record_retrieve_fallback("rrf")
                 ranked = []
     except Exception as exc:
         logger.warning("[retrieve] hub_rrf failed: %s; falling back to vector", exc)
+        record_retrieve_fallback("rrf")
         ranked = []
 
     if not ranked:
@@ -459,16 +466,19 @@ def _retrieve_pg(req, namespaces, top_k, fetch_k):
             )
         except Exception as exc:
             logger.warning("[retrieve] PG vector search failed: %s; falling back to recent", exc)
+            record_retrieve_fallback("pg_vector")
             ranked = []
             try:
                 rows = pg_storage.get_recent_memories_pg(namespaces, top_k)
                 ranked = [(r[0], r[1], r[2], 0.0) for r in rows]
             except Exception as exc2:
                 logger.error("[retrieve] PG recent fallback also failed: %s", exc2)
+                record_retrieve_fallback("pg_recent")
                 # All PG paths failed — fall back to local SQLite retriever
                 try:
                     retriever = _retriever_factory()
                     sqlite_ranked = retriever.retrieve(req.query, namespaces, fetch_k)
+                    record_retrieve_fallback("sqlite")  # only after successful retrieval
                     if not sqlite_ranked:
                         return RetrieveResponse(results=[], federation_status="sqlite-fallback")
                     s_ids = [mid for (mid, _score) in sqlite_ranked]

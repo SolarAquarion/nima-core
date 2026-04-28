@@ -54,6 +54,11 @@ _LOCK = threading.Lock()
 # federation_auth_failures_total{reason} — rolled up by reason string.
 _auth_failures: Dict[str, int] = {}
 
+# federation_retrieve_fallback_total{layer} — counts how many times each
+# tier of the four-layer retrieve fallback chain was triggered. Layer
+# labels are bounded: "rrf", "pg_vector", "pg_recent", "sqlite".
+_retrieve_fallbacks: Dict[str, int] = {}
+
 # federation_dedup_*_total — read-path dedup counters. All three are
 # monotonic counters keyed by a short label so the snapshot stays
 # cheap. Bumped by nima_core.federation.hub_endpoints.retrieve() on
@@ -71,6 +76,23 @@ _dedup_counters: Dict[str, int] = {
 # to keep per-request overhead negligible.
 _RETRIEVE_RING_SIZE = 512
 _retrieve_latencies_ms: Deque[float] = deque(maxlen=_RETRIEVE_RING_SIZE)
+
+
+def record_retrieve_fallback(layer: str) -> None:
+    """Bump the retrieve-fallback counter for a specific tier.
+
+    ``layer`` should be one of the bounded set:
+    "rrf"       — RRF (vector + keyword + entity) path failed,
+                  falling back to single-signal PG vector.
+    "pg_vector" — PG vector search failed, falling back to PG recent.
+    "pg_recent" — PG recent query failed, falling back to SQLite.
+    "sqlite"    — SQLite fallback was served (total PG outage path).
+
+    Unknown labels are still accepted so a new tier does not silently
+    drop, but callers should use the bounded set above.
+    """
+    with _LOCK:
+        _retrieve_fallbacks[layer] = _retrieve_fallbacks.get(layer, 0) + 1
 
 
 def record_auth_failure(reason: str) -> None:
@@ -271,6 +293,7 @@ def snapshot(conn: Any) -> Dict[str, Any]:
 
     with _LOCK:
         auth_failures = dict(_auth_failures)
+        retrieve_fallbacks = dict(_retrieve_fallbacks)
         retrieve_samples = sorted(_retrieve_latencies_ms)
         dedup_counters = dict(_dedup_counters)
         narrative_counters = dict(_narrative_counters)
@@ -321,6 +344,7 @@ def snapshot(conn: Any) -> Dict[str, Any]:
         "federation_hub_rows_by_origin": rows_by_leaf,
         "federation_retrieve_latency_ms": retrieve_summary,
         "federation_auth_failures_total": auth_failures,
+        "federation_retrieve_fallback_total": retrieve_fallbacks,
         "federation_dedup_collapsed_total": dedup_counters["collapsed"],
         "federation_dedup_missing_embedding_total": dedup_counters[
             "missing_embedding"
@@ -352,6 +376,7 @@ def _reset_for_tests() -> None:
     """
     with _LOCK:
         _auth_failures.clear()
+        _retrieve_fallbacks.clear()
         _retrieve_latencies_ms.clear()
         for key in _dedup_counters:
             _dedup_counters[key] = 0

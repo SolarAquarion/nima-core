@@ -76,8 +76,9 @@ docs/_build/
 lilu_core/
 scripts/notion_link_curator.py
 
-# Claude Code context
-.claude/
+# Claude Code context — track settings.json (hooks), ignore state files
+.claude/*
+!.claude/settings.json
 
 # GitNexus index
 .gitnexus/

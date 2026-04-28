@@ -459,8 +459,12 @@ def _try_merge_graph_db(nima_db_path: str) -> None:
         result = _mod.run(nima_db_path)
         if result.get("merged"):
             _log.info("Auto-migration 007 (merge memory_graph.db): %s", result)
-        elif result.get("skipped") not in ("no_source_file", "already_migrated"):
-            _log.warning("Auto-migration 007 skipped: %s", result.get("skipped"))
+        else:
+            skip_reason = result.get("skipped")
+            if skip_reason in ("no_source_file", "already_migrated"):
+                _log.debug("Auto-migration 007 skipped (expected): %s", skip_reason)
+            else:
+                _log.warning("Auto-migration 007 skipped (unexpected): %s", skip_reason)
     except Exception as exc:
         _log.warning("Auto-migration 007 could not run (non-fatal): %s", exc)
 

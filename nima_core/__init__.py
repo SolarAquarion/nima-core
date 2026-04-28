@@ -17,8 +17,6 @@ from .cognition.archetypes import (
 # Infrastructure modules
 from .logging_config import get_logger
 from .metrics import get_metrics, Timer, RECALL_QUERY_MS, RECALL_CACHE_HITS, AFFECT_UPDATE_MS, MEMORY_STORE_MS
-from .connection_pool import get_pool
-
 __all__ = [
     "DynamicAffectSystem",
     "AffectVector",
@@ -45,7 +43,6 @@ __all__ = [
     "RECALL_CACHE_HITS",
     "AFFECT_UPDATE_MS",
     "MEMORY_STORE_MS",
-    "get_pool",
 ]
 # Memory pruner (optional)
 try:

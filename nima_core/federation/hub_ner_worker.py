@@ -308,6 +308,10 @@ class HubNERWorker:
                     raise
         except Exception as exc:
             # Transient PG/AGE failure — leave at 'pending' for retry on next poll.
+            # NOTE: if the AGE extension is removed from PG mid-flight, writes will
+            # keep failing here and the worker stops writing graph edges for all
+            # subsequent rows. There is no auto-recovery — the operator must
+            # reinstall AGE and restart the hub process to resume graph writes.
             logger.warning(
                 "[hub-ner] AGE write failed for id=%d: %s", hub_id, exc
             )

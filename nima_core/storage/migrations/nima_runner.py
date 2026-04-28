@@ -98,6 +98,16 @@ _MIGRATIONS: List[NimaMigration] = [
         name="follow_up_items",
         module="nima_core.storage.migrations.008_follow_up_items",
     ),
+    NimaMigration(
+        version=10,
+        name="migrate_lilu_to_pinky",
+        module="nima_core.storage.migrations.010_migrate_lilu_to_pinky",
+    ),
+    NimaMigration(
+        version=11,
+        name="setup_agent_user_groups",
+        module="nima_core.storage.migrations.011_setup_agent_user_groups",
+    ),
 ]
 
 

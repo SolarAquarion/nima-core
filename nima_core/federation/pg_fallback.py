@@ -35,6 +35,18 @@ from typing import Any, Callable, Optional, TypeVar
 
 logger = logging.getLogger(__name__)
 
+# Re-raise these exception types instead of silently degrading to SQLite.
+# psycopg2.Error is the base class for all psycopg2 DB errors — adding it
+# here ensures data-integrity failures (UniqueViolation, ForeignKeyViolation,
+# etc.) propagate rather than being swallowed by the fallback path.
+# The try/except guard handles leaf-only deployments where psycopg2 is absent.
+_RERAISE_TYPES: tuple = (TypeError, ValueError, AssertionError)
+try:
+    import psycopg2
+    _RERAISE_TYPES = _RERAISE_TYPES + (psycopg2.Error,)
+except ImportError:
+    pass  # psycopg2 not installed; hub-only code path
+
 R = TypeVar("R")
 
 
@@ -57,7 +69,7 @@ def pg_with_sqlite_fallback(
     try:
         return pg_fn()
     except Exception as exc:
-        if isinstance(exc, (TypeError, ValueError, AssertionError)):
+        if isinstance(exc, _RERAISE_TYPES):
             raise
         logger.warning(
             "[%s] PG failed, falling back to SQLite: %s",
