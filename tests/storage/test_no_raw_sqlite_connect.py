@@ -108,7 +108,6 @@ MIGRATION_PENDING: Set[str] = {
     "nima_core/cognition/case_memory.py",
     "nima_core/cognition/profile_manager.py",
     "nima_core/cognition/keyword_retriever.py",
-    "nima_core/cognition/precog_actions.py",
     # sqlean-based ops repair helpers — should also route through
     # open_nima_db for consistency with the rest of the repair ladder.
     "scripts/ops/_repair_row_copy.py",

@@ -40,9 +40,6 @@ PREP_DIR = NIMA_HOME / "precog_prep"
 PRECOG_DB = NIMA_DB_PATH
 PREP_TTL = 3600 * 4  # 4 hours before prep goes stale
 WORKSPACE = OPENCLAW_WORKSPACE
-MIN_PRECOG_COUNT = 1
-MIN_PRECOG_CONFIDENCE = 0.4
-MIN_ACTIONABLE_CATEGORIES = 1
 # OPENCLAW_CONFIG imported from nima_core.config above
 
 # ─── Model Tiers (capability-based, not provider-specific) ───────────────────
@@ -615,167 +612,37 @@ ACTION_MAP = {
 }
 
 
-def get_useful_precognitions() -> List[Dict]:
-    """Return only precognitions strong enough to justify prep work."""
-    useful = []
-    for precog in get_active_precognitions():
-        confidence = float(precog.get("confidence", 0.0) or 0.0)
-        if confidence < MIN_PRECOG_CONFIDENCE:
-            continue
-        useful.append(precog)
-    return useful
-
-
-def assess_prepare_readiness() -> Dict[str, Any]:
-    """Assess whether precognitive prep has enough useful signal to run."""
-    active = get_active_precognitions()
-    useful = get_useful_precognitions()
-    categories = set()
-    for precog in useful:
-        categories.update(classify(precog.get("prediction_text", "")))
-
-    if len(active) < MIN_PRECOG_COUNT:
-        return {
-            "ready": False,
-            "reason": f"no active precognitions ({len(active)}/{MIN_PRECOG_COUNT})",
-            "active_count": len(active),
-            "useful_count": len(useful),
-            "categories": [],
-        }
-    if not useful:
-        return {
-            "ready": False,
-            "reason": f"no precognitions above confidence threshold ({MIN_PRECOG_CONFIDENCE:.0%})",
-            "active_count": len(active),
-            "useful_count": 0,
-            "categories": [],
-        }
-    if len(categories) < MIN_ACTIONABLE_CATEGORIES:
-        return {
-            "ready": False,
-            "reason": f"no actionable preparation categories ({len(categories)}/{MIN_ACTIONABLE_CATEGORIES})",
-            "active_count": len(active),
-            "useful_count": len(useful),
-            "categories": sorted(categories),
-        }
-    return {
-        "ready": True,
-        "reason": "ok",
-        "active_count": len(active),
-        "useful_count": len(useful),
-        "categories": sorted(categories),
-        "precogs": useful,
-    }
-
-
 # ─── Core API ────────────────────────────────────────────────────────────────
 
-# Module-level schema probe cache — invalidated when the DB file's mtime changes.
-# Mtime changes on any write (including live migrations), so we re-probe exactly
-# when needed without adding per-call overhead beyond one stat() syscall.
-_PRECOG_HAS_SOURCES: Optional[bool] = None
-_PRECOG_DB_MTIME: float = 0.0
-
-
-def _precog_schema_has_source_predictors(conn) -> bool:
-    """Cached PRAGMA table_info probe — re-probes when DB mtime changes (e.g. live migration)."""
-    global _PRECOG_HAS_SOURCES, _PRECOG_DB_MTIME
-    try:
-        mtime = PRECOG_DB.stat().st_mtime
-    except OSError:
-        mtime = 0.0
-    if _PRECOG_HAS_SOURCES is None or mtime != _PRECOG_DB_MTIME:
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(precognitions)").fetchall()}
-        _PRECOG_HAS_SOURCES = "source_predictors" in cols
-        _PRECOG_DB_MTIME = mtime
-    return _PRECOG_HAS_SOURCES
-
-
 def get_active_precognitions() -> List[Dict]:
-    """Read active precognitions from SQLite.
-
-    Returns id and source_predictors on V2-schema DBs via a cached PRAGMA
-    table_info probe. Falls back to the pre-V2 SELECT on legacy DBs.
-    """
-    if not PRECOG_DB.exists():
-        return []
-
-    import sqlite3
+    """Return active follow-up items from FollowUpStore."""
     try:
-        with sqlite3.connect(str(PRECOG_DB)) as conn:
-            conn.row_factory = sqlite3.Row
-            if _precog_schema_has_source_predictors(conn):
-                sql = """
-                    SELECT id, what AS prediction_text, confidence, when_predicted,
-                           who AS participants, source_predictors
-                    FROM precognitions
-                    WHERE status = 'active' OR status = 'pending'
-                    ORDER BY confidence DESC
-                    LIMIT 5
-                """
-            else:
-                # Fallback for pre-V2-migration DBs — no id, no source_predictors
-                sql = """
-                    SELECT what AS prediction_text, confidence, when_predicted,
-                           who AS participants
-                    FROM precognitions
-                    WHERE status = 'active' OR status = 'pending'
-                    ORDER BY confidence DESC
-                    LIMIT 5
-                """
-            rows = conn.execute(sql).fetchall()
-            return [dict(r) for r in rows]
-    except sqlite3.Error as e:
-        logger.warning("Precognitions query failed (table may not exist yet): %s", e)
+        from nima_core.precognition.storage import FollowUpStore
+        store = FollowUpStore(PRECOG_DB)
+        return store.query_active(max_age_days=14, limit=5)
+    except Exception as e:
+        logger.warning("get_active_precognitions failed: %s", e)
         return []
 
 
 def prepare() -> Dict:
-    """Run all preparation actions based on active precognitions."""
+    """Run prep actions based on active follow-up items."""
     PREP_DIR.mkdir(parents=True, exist_ok=True)
 
-    readiness = assess_prepare_readiness()
-    if not readiness.get("ready"):
-        return {
-            "status": "no_signal",
-            "reason": readiness.get("reason", "not ready"),
-            "active_count": readiness.get("active_count", 0),
-            "useful_count": readiness.get("useful_count", 0),
-            "categories": readiness.get("categories", []),
-            "actions": {},
-        }
+    items = get_active_precognitions()
+    if not items:
+        return {"status": "no_signal", "reason": "no active follow-up items", "actions": {}}
 
-    precogs = readiness.get("precogs", [])
+    # Classify top items for action selection
+    top_text = " ".join(i.get("subject", "") + " " + i.get("summary", "") for i in items[:3])
+    categories = classify(top_text)
 
-    # Classify all predictions
-    all_categories = set()
-    tier_votes = {}
-    for p in precogs:
-        cats = classify(p.get("prediction_text", ""))
-        all_categories.update(cats)
-        for cat in cats:
-            tier = CATEGORIES.get(cat, {}).get("tier", "balanced")
-            tier_votes[tier] = tier_votes.get(tier, 0) + 1
-
-    # Determine winning tier (most votes, "deep" wins ties)
-    if not tier_votes:
-        winning_tier = "balanced"
-    else:
-        max_votes = max(tier_votes.values())
-        tied = [t for t, v in tier_votes.items() if v == max_votes]
-        winning_tier = "deep" if "deep" in tied else tied[0]
-
-    # Resolve tier to actual available model
-    recommended_model = resolve_tier(winning_tier) or "default"
-
-    # Collect unique actions
-    actions_to_run = set()
-    for cat in all_categories:
+    actions_to_run: set = set()
+    for cat in categories:
         cfg = CATEGORIES.get(cat, {})
         for action in cfg.get("actions", []):
             actions_to_run.add(action)
 
-    # Execute actions
     results = {}
     for action_name in actions_to_run:
         fn = ACTION_MAP.get(action_name)
@@ -785,38 +652,16 @@ def prepare() -> Dict:
             except Exception as e:
                 results[action_name] = f"error: {e}"
 
-    # Save prep cache
-    # Resolve all tiers for reference
-    all_resolved = {}
-    for tier_name in MODEL_TIERS:
-        resolved = resolve_tier(tier_name)
-        if resolved:
-            all_resolved[tier_name] = resolved
-
     prep = {
         "timestamp": int(time.time()),
-        "categories": list(all_categories),
-        "winning_tier": winning_tier,
-        "recommended_model": recommended_model,
-        "available_tiers": all_resolved,
+        "categories": categories,
         "mood": mood_check(),
         "actions": results,
-        "precog_count": len(precogs),
+        "follow_up_count": len(items),
     }
-
-    if not results:
-        return {
-            "status": "no_signal",
-            "reason": "no actionable preparation work produced output",
-            "active_count": readiness.get("active_count", 0),
-            "useful_count": readiness.get("useful_count", 0),
-            "categories": list(all_categories),
-            "actions": {},
-        }
 
     cache_path = PREP_DIR / "latest.json"
     cache_path.write_text(json.dumps(prep, indent=2))
-
     return prep
 
 
@@ -838,11 +683,7 @@ def get_prep_context() -> Optional[str]:
         return None  # Stale
 
     # Build compact context
-    tier = prep.get('winning_tier', '?')
-    model = prep.get('recommended_model', 'default')
-    # Show short model name (strip provider prefix)
-    short_model = model.split("/")[-1] if "/" in model else model
-    parts = [f"🔮 Prep: {','.join(prep['categories'])} | {tier}→{short_model} | {prep['mood']}"]
+    parts = [f"Prep: {','.join(prep.get('categories', []))} | {prep.get('mood', '?')}"]
 
     for action, result in prep.get("actions", {}).items():
         if result and result != "clean" and result != "error":
@@ -856,31 +697,26 @@ def status() -> str:
     """Show current prep status."""
     cache_path = PREP_DIR / "latest.json"
     if not cache_path.exists():
-        readiness = assess_prepare_readiness()
+        items = get_active_precognitions()
         return (
             "No preparation cached. "
-            f"Current readiness: {readiness.get('reason')} "
-            f"(active={readiness.get('active_count', 0)}, useful={readiness.get('useful_count', 0)})."
+            f"Active follow-up items: {len(items)}."
         )
 
     prep = json.loads(cache_path.read_text())
     age_min = (int(time.time()) - prep.get("timestamp", 0)) / 60
 
     lines = [
-        f"📋 Precognitive Prep (cached {age_min:.0f}m ago)",
+        f"Precognitive Prep (cached {age_min:.0f}m ago)",
         f"   Categories: {', '.join(prep.get('categories', []))}",
-        f"   Tier: {prep.get('winning_tier', '?')} → {prep.get('recommended_model', '?')}",
         f"   Mood: {prep.get('mood', '?')}",
+        f"   Follow-up items: {prep.get('follow_up_count', '?')}",
         f"   Actions: {len(prep.get('actions', {}))} completed",
     ]
 
-    # Show all available tier mappings
-    for tier, model in prep.get("available_tiers", {}).items():
-        lines.append(f"   🎯 {tier}: {model}")
-
     for action, result in prep.get("actions", {}).items():
         short = (result or "")[:80].replace("\n", " ")
-        lines.append(f"   → {action}: {short}")
+        lines.append(f"   -> {action}: {short}")
 
     return "\n".join(lines)
 
