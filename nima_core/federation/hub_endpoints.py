@@ -761,16 +761,18 @@ def metrics(claims: dict = Depends(verify_federation_jwt)) -> dict:
         rows_by_origin = pg_storage.hub_rows_by_origin_pg()
     except Exception as exc:
         logger.warning("[metrics] PG rows-by-origin failed, falling back to SQLite: %s", exc)
-        import sqlite3 as _sqlite3
-        conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
         try:
-            from nima_core.federation.metrics import hub_rows_by_origin
-            rows_by_origin = hub_rows_by_origin(conn)
-        finally:
-            conn.close()
+            conn = get_unified_conn(str(NIMA_DB_PATH))
+            try:
+                from nima_core.federation.metrics import hub_rows_by_origin
+                rows_by_origin = hub_rows_by_origin(conn)
+            finally:
+                conn.close()
+        except Exception as sqlite_exc:
+            logger.error("[metrics] SQLite rows-by-origin fallback failed: %s", sqlite_exc)
+            rows_by_origin = {"__unavailable": True}
 
-    import sqlite3 as _sqlite3
-    conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
+    conn = get_unified_conn(str(NIMA_DB_PATH))
     try:
         result = snapshot(conn)
     finally:
@@ -861,11 +863,10 @@ def _narrative_impl(req: NarrativeRequest, claims: dict) -> NarrativeResponse:
                 sqlite_ranked = retriever.retrieve(req.query, namespaces, 100)
                 if sqlite_ranked:
                     sqlite_ids = [mid for (mid, _score) in sqlite_ranked]
-                    import sqlite3 as _sqlite3
                     since_ts_sec = since_ts // 1000
                     id_placeholders = ",".join("?" * len(sqlite_ids))
                     ns_placeholders = ",".join("?" * len(namespaces))
-                    _conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
+                    _conn = get_unified_conn(str(NIMA_DB_PATH))
                     try:
                         _rows = _conn.execute(
                             f"SELECT id, text, created_at, origin_node "  # noqa: S608
@@ -899,8 +900,7 @@ def _narrative_impl(req: NarrativeRequest, claims: dict) -> NarrativeResponse:
                 "[narrative] PG recency failed for user=%r: %s; falling back to SQLite",
                 raw_user_id, exc,
             )
-            import sqlite3 as _sqlite3
-            conn = _sqlite3.connect(str(_cfg.NIMA_DB_PATH))
+            conn = get_unified_conn(str(NIMA_DB_PATH))
             try:
                 placeholders = ",".join("?" * len(namespaces))
                 # SQLite memory_nodes stores created_at in seconds (not ms);

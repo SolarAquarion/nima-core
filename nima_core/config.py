@@ -285,6 +285,12 @@ NIMA_PG_PASSWORD: str = os.environ.get("NIMA_PG_PASSWORD", "")
 # Keep well above NIMA_FEDERATION_JWT_REFRESH_WINDOW_SECS.
 NIMA_FEDERATION_JWT_TTL_SECS: int = _get_env_int("NIMA_FEDERATION_JWT_TTL_SECS", 86400)
 
+# ── Retrieval tuning ─────────────────────────────────────────────────────────
+# NIMA_RERANK=0 disables cross-encoder reranking server-wide (fast-path mode).
+# Per-request skipRerank=False still obeys this flag — if NIMA_RERANK=0,
+# reranking is skipped regardless of what the client sends.
+NIMA_RERANK: bool = _get_env_bool("NIMA_RERANK", True)
+
 # ── API keys (extended) ───────────────────────────────────────────────────────
 DEEPINFRA_API_KEY: str = os.environ.get("DEEPINFRA_API_KEY", "")
 

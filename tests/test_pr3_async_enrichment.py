@@ -19,7 +19,6 @@ boxes that don't have a local model server.
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Iterator
 
 import pytest
@@ -146,7 +145,9 @@ def test_embedding_present_synchronously_after_memorize(
     assert memory_id is not None, "memory_id must be returned"
 
     # 1. memory_nodes.embedding is populated (3072 bytes = 768 float32)
-    raw = sqlite3.connect(str(NIMA_DB_PATH))
+    # Use get_unified_conn (sqlean) not raw sqlite3.connect — after other tests
+    # have written sqlite_vec shadow pages, stdlib sqlite3 misreads the file.
+    raw = get_unified_conn(str(NIMA_DB_PATH))
     try:
         row = raw.execute(
             "SELECT embedding IS NOT NULL, length(embedding) "

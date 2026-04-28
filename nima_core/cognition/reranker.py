@@ -401,10 +401,14 @@ class CrossEncoderReranker:
         if not response:
             return 0.0
         text = response.strip()
-        # Try to find any float in the response (handles 0.85, .85, 1.0, 1, 0.123)
-        m = re.search(r'(\d*\.?\d+)', text)
-        if m:
-            val = float(m.group(1))
+        # Collect standalone numeric tokens; prefer the first already in [0, 1].
+        matches = re.findall(r'(?<![\w/])(-?(?:\d*\.\d+|\d+))(?![\w/])', text)
+        for token in matches:
+            val = float(token)
+            if 0.0 <= val <= 1.0:
+                return val
+        if matches:
+            val = float(matches[0])
             return max(0.0, min(1.0, val))
         # Fallback: last-resort
         try:

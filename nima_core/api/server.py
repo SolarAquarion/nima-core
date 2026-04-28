@@ -584,6 +584,22 @@ class ProfileResponse(BaseModel):
 
 
 # ── Retrieve endpoint ──────────────────────────────────────────────────────────
+#
+# Retrieval pipeline — order of operations:
+#
+#   1. Cortical pre-filter  — CorticalFilterEngine detects lobe/region/cortex from
+#                             the query; HippocampalQueryBuilder turns them into a
+#                             spatial SQL candidate-ID set (fast discard).
+#   2. RRF signals          — RRFRetriever runs 7 signals in parallel:
+#                             Vector (sqlite_vec cosine) | FTS5 keyword | Graph 2-hop |
+#                             Hebbian boost | ResponsePatterns | Emotional | Entity
+#   3. RRF fusion           — Reciprocal Rank Fusion (k=60) merges ranked lists.
+#   4. Affect resonance     — If currentAffect (7D Panksepp vector) is provided,
+#                             post-RRF score += affectWeight * affect_match_score.
+#   5. Cross-encoder rerank — Optional (skipRerank=False AND NIMA_RERANK=1 AND
+#                             first-stage elapsed < 500 ms). Ollama → DeepInfra fallback.
+#   6. Normalisation        — Min-max score normalisation + high/medium/low bucket.
+#   7. Return top_k         — Namespace/permission filter applied inside each signal.
 
 @app.post("/retrieve", response_model=RetrieveResponse)
 async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
@@ -596,8 +612,10 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
     try:
         retriever = await _get_retriever()
         from nima_core.mcp_server.namespace_resolver import resolve_read_namespaces
-        # Over-retrieve 3x for reranker candidate pool
-        retrieve_k = max(req.topK * 3, 30) if not req.skipRerank else req.topK
+        import nima_core.config as _nima_cfg
+        rerank_requested = bool(_nima_cfg.NIMA_RERANK) and (not req.skipRerank)
+        # Over-retrieve only when reranking can actually run.
+        retrieve_k = max(req.topK * 3, 30) if rerank_requested else req.topK
 
         # PR2a fail-closed namespace resolution. PR2a round-3
         # hardening (coderabbit PR #258 major):
@@ -704,10 +722,15 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
             except Exception as exc:
                 logger.warning("[retrieve] affect boost failed: %s", exc)
 
-        # Phase 7+8: cross-encoder reranking (default on, skip if requested or latency exceeded)
+        # Phase 7+8: cross-encoder reranking — skipped if NIMA_RERANK=0 (server-wide),
+        # skipRerank=True (per-request), or first-stage elapsed >= 500ms (latency guard).
         elapsed_first_stage = (time.monotonic() - t0) * 1000
-        if not req.skipRerank and len(raw_results) > 1 and elapsed_first_stage < 500:
-            raw_results = _rerank_results(req.query, raw_results, req.topK)
+        if (rerank_requested and len(raw_results) > 1 and elapsed_first_stage < 500):
+            import asyncio as _asyncio
+            _loop = _asyncio.get_running_loop()
+            raw_results = await _loop.run_in_executor(
+                None, lambda: _rerank_results(req.query, raw_results, req.topK)
+            )
 
         # PR2b: normalize scores and bucket confidence on the final
         # top_k slice. We do this on the post-rerank ordering so the
