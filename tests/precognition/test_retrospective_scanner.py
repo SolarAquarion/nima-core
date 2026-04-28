@@ -1,8 +1,11 @@
 import tempfile
+import time
+import uuid
 from pathlib import Path
 import pytest
 from nima_core.storage.unified_db import get_unified_conn
 from nima_core.storage.migrations import nima_runner
+from nima_core.precognition.storage import FollowUpStore
 
 
 def _make_db(tmp_path: Path) -> Path:
@@ -26,11 +29,6 @@ def test_migration_008_is_idempotent(tmp_path):
     db = _make_db(tmp_path)
     nima_runner.run(str(db))
     nima_runner.run(str(db))  # second run must not raise
-
-
-import time
-import uuid
-from nima_core.precognition.storage import FollowUpStore
 
 
 def _store(tmp_path: Path) -> FollowUpStore:
@@ -75,6 +73,7 @@ def test_follow_up_store_dedup_same_subject_within_24h(tmp_path):
     store.store_items([item2])
     results = store.query_active(max_age_days=14, limit=5)
     assert len(results) == 1
+    assert results[0]["summary"] == "first summary"
 
 
 def test_follow_up_store_dismiss(tmp_path):
@@ -91,7 +90,8 @@ def test_follow_up_store_dismiss(tmp_path):
         "memory_ids": [],
         "scanned_at_ms": now_ms,
     }])
-    store.dismiss(item_id)
+    result = store.dismiss(item_id)
+    assert result is True
     results = store.query_active(max_age_days=14, limit=5)
     assert len(results) == 0
 

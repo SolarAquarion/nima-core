@@ -626,9 +626,6 @@ class PrecognitionStorage:
         return [{"what": r[0], "confidence": r[1], "status": r[2]} for r in rows]
 
 
-__all__ = ["PrecognitionStorage", "FollowUpStore"]
-
-
 class FollowUpStore:
     """Stores and queries follow-up items extracted by RetrospectiveScanner."""
 
@@ -637,7 +634,26 @@ class FollowUpStore:
 
     def _conn(self):
         from nima_core.storage.unified_db import get_unified_conn
-        return get_unified_conn(self.db_path)
+        conn = get_unified_conn(self.db_path)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS follow_up_items (
+                id TEXT PRIMARY KEY,
+                type TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                last_seen_ms INTEGER NOT NULL,
+                urgency REAL NOT NULL,
+                memory_ids TEXT,           -- JSON array of memory_node ids
+                scanned_at_ms INTEGER NOT NULL,
+                dismissed INTEGER DEFAULT 0
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_follow_up_urgency
+                ON follow_up_items (dismissed, urgency DESC)
+        """)
+        conn.commit()
+        return conn
 
     def store_items(self, items: List[Dict[str, Any]]) -> int:
         """Store follow-up items, skipping duplicates (same subject within 24h)."""
@@ -648,7 +664,12 @@ class FollowUpStore:
         stored = 0
         try:
             for item in items:
-                subject_norm = item["subject"].strip().lower()
+                subject = item.get("subject", "").strip()
+                item_id = item.get("id")
+                if not subject or not item_id:
+                    logger.warning("FollowUpStore.store_items: skipping malformed item (missing id or subject): %s", item)
+                    continue
+                subject_norm = subject.lower()
                 existing = conn.execute(
                     "SELECT 1 FROM follow_up_items WHERE lower(trim(subject)) = ? AND scanned_at_ms >= ?",
                     (subject_norm, cutoff_24h),
@@ -660,14 +681,14 @@ class FollowUpStore:
                        (id, type, subject, summary, last_seen_ms, urgency, memory_ids, scanned_at_ms, dismissed)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)""",
                     (
-                        item["id"],
-                        item["type"],
-                        item["subject"],
-                        item["summary"],
-                        item["last_seen_ms"],
-                        item["urgency"],
+                        item_id,
+                        item.get("type", "task"),
+                        subject,
+                        item.get("summary", ""),
+                        item.get("last_seen_ms", int(time.time() * 1000)),
+                        float(item.get("urgency", 0.5)),
                         json.dumps(item.get("memory_ids", [])),
-                        item["scanned_at_ms"],
+                        item.get("scanned_at_ms", int(time.time() * 1000)),
                     ),
                 )
                 stored += 1
@@ -704,11 +725,15 @@ class FollowUpStore:
         finally:
             conn.close()
 
-    def dismiss(self, item_id: str) -> None:
-        """Mark a follow-up item as dismissed — it will never surface again."""
+    def dismiss(self, item_id: str) -> bool:
+        """Mark a follow-up item as dismissed — returns True if found, False if not."""
         conn = self._conn()
         try:
-            conn.execute("UPDATE follow_up_items SET dismissed = 1 WHERE id = ?", (item_id,))
+            cursor = conn.execute("UPDATE follow_up_items SET dismissed = 1 WHERE id = ?", (item_id,))
             conn.commit()
+            return cursor.rowcount == 1
         finally:
             conn.close()
+
+
+__all__ = ["PrecognitionStorage", "FollowUpStore"]
