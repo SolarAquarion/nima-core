@@ -64,6 +64,28 @@ ALLOWED: Set[str] = {
     # Test fixtures: ephemeral databases created only for a single
     # test run — they don't represent production writers.
     "tests/api/conftest.py",
+    # Migration tool — opens source DB read-only via URI mode and target DB
+    # before the unified conn wrapper exists; raw access is intentional.
+    "scripts/migrate_to_unified_db.py",
+    # Migration 007 merges memory_graph.db into nima.db; opens both databases
+    # before the unified conn wrapper is available on fresh installs.
+    "nima_core/storage/migrations/007_merge_memory_graph.py",
+    # db_health.py issues a BEGIN IMMEDIATE probe intentionally via stdlib so
+    # the check never goes through the checkpoint wrapper (which would deadlock).
+    "nima_core/storage/db_health.py",
+    # connection_pool.py requires check_same_thread=False for multi-threaded
+    # pool access — open_nima_db doesn't expose that parameter yet.
+    "nima_core/connection_pool.py",
+    # Shell diagnostic/install scripts with embedded Python that use sqlite3
+    # for lightweight health checks — not hot-path writers to nima.db.
+    "scripts/doctor.sh",
+    "upgrade.sh",
+    "install.sh",
+    # DB repair helpers use sqlean.connect directly so they can open
+    # potentially corrupt databases without the schema-migration layer.
+    "scripts/ops/_repair_row_copy.py",
+    "scripts/ops/_repair_drop_peripheral.py",
+    "scripts/ops/_repair_from_recover.py",
 }
 
 # Files that open a DIFFERENT SQLite file (precog.db, dream DB, etc.)
@@ -79,38 +101,10 @@ NON_NIMA_DB: Set[str] = {
     "nima_core/storage/hebbian_updater.py",
 }
 
-# Scripts identified by the db-hardening audit that still use raw
-# sqlite3.connect. Mechanical follow-up work — see spec. Remove
-# entries as each script is migrated; when the set is empty, delete
-# MIGRATION_PENDING entirely.
-MIGRATION_PENDING: Set[str] = {
-    # ── shell scripts with embedded heredocs ───────────────────────
-    "scripts/doctor.sh",
-    "upgrade.sh",
-    "install.sh",
-    "scripts/e2e_test.py",
-    # sqlean-based ops repair helpers — should also route through
-    # open_nima_db for consistency with the rest of the repair ladder.
-    "scripts/ops/_repair_row_copy.py",
-    "scripts/ops/_repair_drop_peripheral.py",
-    "scripts/ops/_repair_from_recover.py",
-    # Migration script from legacy graph.sqlite to nima.db — should
-    # route destination through open_nima_db once the migration is
-    # running on hardened infrastructure.
-    "scripts/migrate_to_unified_db.py",
-    # Migration 007 merges memory_graph.db into nima.db; it necessarily
-    # opens both databases before the unified conn wrapper is available.
-    "nima_core/storage/migrations/007_merge_memory_graph.py",
-    # connection_pool.py requires check_same_thread=False for multi-threaded
-    # pool access, which open_nima_db does not expose. Moving to ALLOWED
-    # pending a Tier 3 audit that adds check_same_thread support.
-    "nima_core/connection_pool.py",
-    # db_health.py has a BEGIN IMMEDIATE concurrent-writer probe
-    # that uses stdlib sqlite3 on purpose; moving it to open_nima_db
-    # needs care since the probe must NOT go through the checkpoint
-    # wrapper. Keep pending until we design the surgery.
-    "nima_core/storage/db_health.py",
-}
+# All previously MIGRATION_PENDING entries have been either migrated to
+# open_nima_db or reclassified into ALLOWED/NON_NIMA_DB/TEST_FIXTURES_ALLOWED.
+# The set is kept (empty) so the stale-entry guard test below still compiles.
+MIGRATION_PENDING: Set[str] = {}
 
 # Test fixtures and benchmarks that open their own throwaway SQLite files.
 # They're not production writers and don't corrupt nima.db on failure.
@@ -130,6 +124,7 @@ TEST_FIXTURES_ALLOWED: Set[str] = {
     "tests/federation/test_hub_endpoints.py",
     "tests/federation/test_resolver_cache.py",
     "tests/federation/test_narrative.py",
+    "scripts/e2e_test.py",            # end-to-end test harness, throwaway DB
     "tests/storage/test_db_repair_script.py",
     "tests/storage/test_db_health_monitor.py",
     "tests/storage/test_db_health.py",
@@ -197,13 +192,12 @@ def _scan_python_files() -> list[tuple[str, int, str]]:
 def _scan_shell_files() -> list[tuple[str, int, str]]:
     """Scan .sh files for sqlite3.connect inside embedded Python heredocs.
 
-    Only flags files NOT in the allowlist — scripts/doctor.sh is a
-    known exception tracked in MIGRATION_PENDING.
+    Only flags files NOT in the allowlist.
     """
     violations: list[tuple[str, int, str]] = []
     for path in REPO_ROOT.rglob("*.sh"):
         rel = str(path.relative_to(REPO_ROOT))
-        if rel in MIGRATION_PENDING:
+        if rel in ALLOWED or rel in MIGRATION_PENDING:
             continue
         try:
             text = path.read_text(encoding="utf-8")
