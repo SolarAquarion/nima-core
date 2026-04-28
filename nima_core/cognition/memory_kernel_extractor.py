@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 from nima_core.llm_client import llm_complete, get_llm_config  # noqa: E402
 from nima_core.storage import open_nima_db
+from nima_core.storage.status_constants import ExtractionStatus
 
 # ---------------------------------------------------------------------------
 # MemCell dataclass
@@ -360,7 +361,7 @@ class MemCellExtractor:
                    memory_type = ?,
                    relationships = ?,
                    cortex = ?,
-                   extraction_status = 'done'
+                   extraction_status = ?
                    WHERE id = ?""",
                 (
                     cell.core_fact,
@@ -372,6 +373,7 @@ class MemCellExtractor:
                     cell.memory_type,
                     json.dumps(cell.relationships),
                     classify_cortex(cell.memory_type),
+                    ExtractionStatus.DONE,
                     memory_id,
                 ),
             )
@@ -448,9 +450,9 @@ class MemCellExtractor:
             conn = open_nima_db(self._db_path, timeout=5.0, readonly=True)
             rows = conn.execute(
                 "SELECT id, text, fe_score FROM memory_nodes "
-                "WHERE extraction_status = 'pending' AND text IS NOT NULL AND text != '' "
+                "WHERE extraction_status = ? AND text IS NOT NULL AND text != '' "
                 "ORDER BY timestamp DESC LIMIT ?",
-                (limit,),
+                (ExtractionStatus.PENDING, limit),
             ).fetchall()
             conn.close()
             results = [{"id": r[0], "text": r[1], "fe_score": r[2]} for r in rows]

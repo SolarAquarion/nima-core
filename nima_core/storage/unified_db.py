@@ -506,7 +506,13 @@ _EDGES_COLUMN_MIGRATIONS = (
 _MEMORY_NODE_COLUMN_MIGRATIONS = (
     ("workspace_path", "TEXT"),
     ("core_fact", "TEXT"),
+    # extraction_status lifecycle: pending → in_progress → done | error
+    # Owner: enrichment worker in server.py (_embed_nodes_sync + background scan).
+    # No other process may write this column.
     ("extraction_status", "TEXT DEFAULT 'pending'"),
+    # ner_status lifecycle: pending → in_progress → enriched | error
+    # Owner: NER backfill in dream/consolidator.py + hub_ner_worker.py.
+    # No other process may write this column.
     ("ner_status", "TEXT DEFAULT 'pending'"),
     ("topic", "TEXT"),
     ("affect_signal", "TEXT"),

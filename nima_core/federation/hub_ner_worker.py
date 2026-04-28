@@ -28,6 +28,7 @@ from nima_core.cognition.ner_extractor import NERExtractor
 from nima_core.cognition.ontology import NIMA_ONTOLOGY
 from nima_core.federation import pg_graph
 from nima_core.federation.pg_storage import _PGConn
+from nima_core.storage.status_constants import NERStatus
 
 logger = logging.getLogger(__name__)
 
@@ -135,10 +136,10 @@ class HubNERWorker:
                 cur.execute(
                     "SELECT id, text, namespace, origin_node "
                     "FROM public.memory_nodes "
-                    "WHERE ner_status = 'pending' AND is_ghost = 0 "
+                    "WHERE ner_status = %s AND is_ghost = 0 "
                     "LIMIT %s "
                     "FOR UPDATE SKIP LOCKED",
-                    (self._batch_size,),
+                    (NERStatus.PENDING, self._batch_size),
                 )
                 claimed = list(cur.fetchall())
                 # Mark as 'in_progress' so a second worker thread within
@@ -148,9 +149,9 @@ class HubNERWorker:
                     placeholders = ",".join("%s" for _ in ids)
                     cur.execute(
                         f"UPDATE public.memory_nodes "
-                        f"SET ner_status='in_progress' "
+                        f"SET ner_status=%s "
                         f"WHERE id IN ({placeholders})",
-                        ids,
+                        [NERStatus.IN_PROGRESS] + ids,
                     )
                 conn.commit()
             except Exception:
@@ -176,7 +177,7 @@ class HubNERWorker:
                 logger.warning(
                     "[hub-ner] memory id=%s failed: %s", hub_id, exc
                 )
-                self._mark_status(int(hub_id), "pending")
+                self._mark_status(int(hub_id), NERStatus.PENDING)
             processed_ids.add(int(hub_id))
 
         # Requeue any rows we claimed but didn't process due to early stop —
@@ -197,9 +198,9 @@ class HubNERWorker:
                 try:
                     placeholders = ",".join("%s" for _ in ids)
                     cur.execute(
-                        f"UPDATE public.memory_nodes SET ner_status='pending' "
-                        f"WHERE id IN ({placeholders}) AND ner_status='in_progress'",
-                        ids,
+                        f"UPDATE public.memory_nodes SET ner_status=%s "
+                        f"WHERE id IN ({placeholders}) AND ner_status=%s",
+                        [NERStatus.PENDING] + ids + [NERStatus.IN_PROGRESS],
                     )
                     conn.commit()
                 finally:
@@ -214,7 +215,7 @@ class HubNERWorker:
     ) -> None:
         """Extract entities/relations and write them to AGE; mark enriched."""
         if not text or not str(text).strip():
-            self._mark_status(hub_id, "enriched")
+            self._mark_status(hub_id, NERStatus.ENRICHED)
             return
 
         assert self._extractor is not None
@@ -223,7 +224,7 @@ class HubNERWorker:
         except Exception as exc:
             # Transient LLM failure — leave at 'pending' for retry on next poll.
             logger.warning("[hub-ner] extract failed for id=%d: %s", hub_id, exc)
-            self._mark_status(hub_id, "pending")
+            self._mark_status(hub_id, NERStatus.PENDING)
             return
 
         entities = ner_result.get("entities", []) or []
@@ -234,7 +235,7 @@ class HubNERWorker:
         # permanently losing graph data.
         if not entities and not relations:
             logger.warning("[hub-ner] extract returned empty payload for id=%d; requeueing", hub_id)
-            self._mark_status(hub_id, "pending")
+            self._mark_status(hub_id, NERStatus.PENDING)
             return
 
         # Step 1: AGE writes — one transaction.
@@ -310,7 +311,7 @@ class HubNERWorker:
             logger.warning(
                 "[hub-ner] AGE write failed for id=%d: %s", hub_id, exc
             )
-            self._mark_status(hub_id, "pending")
+            self._mark_status(hub_id, NERStatus.PENDING)
             return
 
         # Step 1b: mirror entities into plain-PG inventory now that the AGE
@@ -337,7 +338,7 @@ class HubNERWorker:
         # Step 2: flip ner_status in a separate plain PG transaction.
         # If this fails, AGE data is already there — next poll will
         # re-process via idempotent MERGE.
-        self._mark_status(hub_id, "enriched")
+        self._mark_status(hub_id, NERStatus.ENRICHED)
 
     def _mark_status(self, hub_id: int, status: str, retries: int = 3) -> None:
         for attempt in range(1, retries + 1):
