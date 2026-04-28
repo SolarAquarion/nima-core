@@ -391,7 +391,8 @@ class TestSkipRerankApiGate:
     def _fake_retrieve_fn(self):
         def _fake(self, query, namespaces=None, top_k=7, methods=None,
                   spatial_ids=None, use_cortical_filter=True,
-                  strict_spatial=None, signal_counts=None):
+                  strict_spatial=None, signal_counts=None,
+                  current_affect=None):
             return [(1, 0.9), (2, 0.5)]
         return _fake
 
@@ -473,7 +474,8 @@ class TestSkipRerankApiGate:
         # the 500ms elapsed gate we're actually testing here.
         def _slow_retrieve(self, query, namespaces=None, top_k=7, methods=None,
                            spatial_ids=None, use_cortical_filter=True,
-                           strict_spatial=None, signal_counts=None):
+                           strict_spatial=None, signal_counts=None,
+                           current_affect=None):
             time.sleep(0.6)
             return [(1, 0.9), (2, 0.5)]
 

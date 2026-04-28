@@ -50,6 +50,7 @@ def _fake_retrieve_factory(
         use_cortical_filter: bool = True,
         strict_spatial: Optional[bool] = None,
         signal_counts: Optional[Dict[str, int]] = None,
+        current_affect: Optional[List[float]] = None,
     ) -> List[Tuple[int, float]]:
         if signal_counts is not None:
             signal_counts.update(signal_counts_value)

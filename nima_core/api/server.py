@@ -704,6 +704,7 @@ async def retrieve(req: RetrieveRequest) -> RetrieveResponse:
                         top_k=retrieve_k,
                         spatial_ids=spatial_ids,
                         signal_counts=signal_counts,
+                        current_affect=req.currentAffect,
                     ),
                 ),
                 timeout=30.0,  # Raised from 3s: hebbian_rrf with 6 signals on 33k+ nodes can take 5–20s

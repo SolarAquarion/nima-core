@@ -921,46 +921,65 @@ class RRFRetriever:
             return []
 
     def _retrieve_emotional(
-        self, query: str, top_k: int, namespaces: Set[str]
+        self, query: str, top_k: int, namespaces: Set[str],
+        current_affect: Optional[List[float]] = None,
     ) -> List[int]:
         """
         Retrieve memories based on emotional resonance with the query.
-        
-        Uses the 7D Panksepp affect vector from the query to find memories
-        with similar emotional signatures, boosting affectively similar content.
-        
+
+        Uses the 7D Panksepp affect vector from the query (or the caller-supplied
+        ``current_affect`` session vector) to find memories with similar emotional
+        signatures, boosting affectively similar content.
+
         Args:
             query: Natural language query string
             top_k: Maximum number of results to return
-            
+            namespaces: Authorized namespace set (SQL-scoped)
+            current_affect: Optional 7-element Panksepp vector supplied by the
+                caller (e.g. ``req.currentAffect``).  When provided and valid,
+                used directly as the affect vector, bypassing keyword detection.
+
         Returns:
             List of memory IDs ranked by emotional similarity
         """
-        # Detect affect from query
-        affects = detect_affect_from_text(query)
-        if not affects:
-            logger.debug("[rrf_retriever] No affect detected in query, skipping emotional retrieval")
-            return []
-        
-        # Build 7D Panksepp affect vector
-        affect_vector = [0.0] * 7
         affect_order = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"]
-        
-        for affect_name, intensity in affects.items():
-            if affect_name in affect_order:
-                idx = affect_order.index(affect_name)
-                affect_vector[idx] = intensity
-        
-        # Normalize to ensure valid vector
-        norm = sum(x * x for x in affect_vector) ** 0.5
-        if norm == 0:
-            return []
-        affect_vector = [x / norm for x in affect_vector]
-        
+
+        if current_affect is not None and len(current_affect) == 7:
+            # Use caller-supplied session affect vector directly.
+            affect_vector = list(current_affect)
+            norm = sum(x * x for x in affect_vector) ** 0.5
+            if norm == 0:
+                return []
+            affect_vector = [x / norm for x in affect_vector]
+            # Derive dominant affect for valence filter from the normalised vector.
+            dominant_idx = affect_vector.index(max(affect_vector))
+            dominant_affect = affect_order[dominant_idx]
+        else:
+            # Detect affect from query text (original path).
+            affects = detect_affect_from_text(query)
+            if not affects:
+                logger.debug("[rrf_retriever] No affect detected in query, skipping emotional retrieval")
+                return []
+
+            # Build 7D Panksepp affect vector
+            affect_vector = [0.0] * 7
+            for affect_name, intensity in affects.items():
+                if affect_name in affect_order:
+                    idx = affect_order.index(affect_name)
+                    affect_vector[idx] = intensity
+
+            # Normalize to ensure valid vector
+            norm = sum(x * x for x in affect_vector) ** 0.5
+            if norm == 0:
+                return []
+            affect_vector = [x / norm for x in affect_vector]
+
+            # Determine dominant affect for valence filter
+            dominant_affect = max(affects.items(), key=lambda x: x[1])[0]
+
         # Determine valence filter from dominant affect
         # Positive valence: SEEKING, LUST, CARE, PLAY
         # Negative valence: RAGE, FEAR, PANIC
-        dominant_affect = max(affects.items(), key=lambda x: x[1])[0]
         positive_affects = {"SEEKING", "LUST", "CARE", "PLAY"}
         negative_affects = {"RAGE", "FEAR", "PANIC"}
         
@@ -1176,6 +1195,7 @@ class RRFRetriever:
         use_cortical_filter: bool = True,
         strict_spatial: Optional[bool] = None,
         signal_counts: Optional[Dict[str, int]] = None,
+        current_affect: Optional[List[float]] = None,
     ) -> List[Tuple[int, float]]:
         _t_retrieve_start = _perf_time.perf_counter()
         try:
@@ -1188,6 +1208,7 @@ class RRFRetriever:
                 use_cortical_filter=use_cortical_filter,
                 strict_spatial=strict_spatial,
                 signal_counts=signal_counts,
+                current_affect=current_affect,
             )
         finally:
             record_nima_retrieve_latency(
@@ -1204,6 +1225,7 @@ class RRFRetriever:
         use_cortical_filter: bool = True,
         strict_spatial: Optional[bool] = None,
         signal_counts: Optional[Dict[str, int]] = None,
+        current_affect: Optional[List[float]] = None,
     ) -> List[Tuple[int, float]]:
         """
         Run multi-signal RRF retrieval and return fused results.
@@ -1341,6 +1363,7 @@ class RRFRetriever:
         subject_name = _extract_relationship_subject(query)
         is_relationship_question = bool(subject_name)
         entity_idx: Optional[int] = None
+        emotional_idx: Optional[int] = None
 
         if is_relationship_question:
             # Get speaker lobe for relevance ordering
@@ -1371,9 +1394,9 @@ class RRFRetriever:
             # This avoids overly restrictive filtering that would silence
             # relevant vector/graph/hebbian hits that keyword missed.
             if self._parallel:
-                other_lists, _ = self._run_parallel(query, enabled, namespaces)
+                other_lists, _, _ = self._run_parallel(query, enabled, namespaces, current_affect=current_affect)
             else:
-                other_lists, _ = self._run_sequential(query, enabled, namespaces)
+                other_lists, _, _ = self._run_sequential(query, enabled, namespaces, current_affect=current_affect)
 
             for other_list in other_lists:
                 if other_list:
@@ -1386,9 +1409,9 @@ class RRFRetriever:
         else:
             # Normal retrieval: all signals + spatial filtering
             if self._parallel:
-                ranked_lists, entity_idx = self._run_parallel(query, enabled, namespaces, prefiltered_spatial_ids, query_vec)
+                ranked_lists, entity_idx, emotional_idx = self._run_parallel(query, enabled, namespaces, prefiltered_spatial_ids, query_vec, current_affect)
             else:
-                ranked_lists, entity_idx = self._run_sequential(query, enabled, namespaces)
+                ranked_lists, entity_idx, emotional_idx = self._run_sequential(query, enabled, namespaces, current_affect=current_affect)
 
             if prefiltered_spatial_ids is not None:
                 ranked_lists = self._apply_spatial_strategy(
@@ -1446,6 +1469,13 @@ class RRFRetriever:
         if entity_idx is not None and RRF_ENTITY_WEIGHT != 1.0:
             rrf_weights = [1.0] * len(ranked_lists)
             rrf_weights[entity_idx] = RRF_ENTITY_WEIGHT
+        # Boost emotional signal weight when caller explicitly provides a
+        # session affect vector — doubles influence so minority-affect memories
+        # (RAGE=1.5%, FEAR=0.7%) can break through semantic dominance.
+        if emotional_idx is not None and current_affect is not None and len(current_affect) == 7:
+            if rrf_weights is None:
+                rrf_weights = [1.0] * len(ranked_lists)
+            rrf_weights[emotional_idx] = 2.0
         fused = reciprocal_rank_fusion(ranked_lists, k=self._k, weights=rrf_weights)
 
         # Downweight generic prompts (Issue 3 fix)
@@ -1529,6 +1559,7 @@ class RRFRetriever:
         namespaces: Set[str],
         spatial_ids: Optional[set] = None,
         query_vec: Optional[list] = None,
+        current_affect: Optional[List[float]] = None,
     ) -> Tuple[List[List[int]], Optional[int]]:
         """Run all enabled retrieval methods.
 
@@ -1553,6 +1584,7 @@ class RRFRetriever:
         pool = self._get_pool()
         ranked_lists: List[List[int]] = []
         entity_idx: Optional[int] = None
+        emotional_idx: Optional[int] = None
         futures: Dict[str, concurrent.futures.Future] = {}
         keyword_ids: List[int] = []
 
@@ -1627,10 +1659,18 @@ class RRFRetriever:
                 pool, "response_patterns", self._retrieve_response_patterns,
                 query, self._response_pattern_top_k, namespaces,
             )
-        if _has_affect and "emotional" in enabled:
+        # Emotional signal fires when query has detectable affect OR when the
+        # caller passes a session affect vector (current_affect).  The latter
+        # ensures minority-affect memories (e.g. RAGE, ~1.5 % of corpus) can
+        # enter the result set via a dedicated signal even when they rank low
+        # on semantic similarity alone.
+        _fire_emotional = _has_affect or (
+            current_affect is not None and len(current_affect) == 7
+        )
+        if _fire_emotional and "emotional" in enabled:
             futures["emotional"] = self._submit_signal(
                 pool, "emotional", self._retrieve_emotional,
-                query, self._emotional_top_k, namespaces,
+                query, self._emotional_top_k, namespaces, current_affect,
             )
 
         # ── entity ──────────────────────────────────────────────────────────
@@ -1694,6 +1734,8 @@ class RRFRetriever:
                     if result:
                         if name == "entity":
                             entity_idx = len(ranked_lists)
+                        elif name == "emotional":
+                            emotional_idx = len(ranked_lists)
                         ranked_lists.append(result)
                 except Exception as exc:
                     logger.debug("[rrf_retriever] %s future failed: %s", name, exc)
@@ -1712,16 +1754,16 @@ class RRFRetriever:
             else:
                 record_nima_signal_orphaned("graph")
 
-        return ranked_lists, entity_idx
+        return ranked_lists, entity_idx, emotional_idx
 
     def _run_sequential(
-        self, query: str, enabled: set, namespaces: Set[str]
-    ) -> Tuple[List[List[int]], Optional[int]]:
+        self, query: str, enabled: set, namespaces: Set[str],
+        current_affect: "Optional[List[float]]" = None,
+    ) -> Tuple[List[List[int]], Optional[int], Optional[int]]:
         """Run all enabled retrieval methods one at a time.
 
         Returns:
-            (ranked_lists, entity_idx) where entity_idx is the index of the
-            entity signal list in ranked_lists, or None if entity was not added.
+            (ranked_lists, entity_idx, emotional_idx)
         """
         ranked_lists: List[List[int]] = []
         entity_idx: Optional[int] = None
@@ -1754,11 +1796,14 @@ class RRFRetriever:
             if hb:
                 ranked_lists.append(hb)
 
+        emotional_idx: Optional[int] = None
         if "emotional" in enabled:
             em = self._retrieve_emotional(
-                query, self._emotional_top_k, namespaces
+                query, self._emotional_top_k, namespaces,
+                current_affect=current_affect,
             )
             if em:
+                emotional_idx = len(ranked_lists)
                 ranked_lists.append(em)
 
         if "entity" in enabled:
@@ -1767,7 +1812,7 @@ class RRFRetriever:
                 entity_idx = len(ranked_lists)
                 ranked_lists.append(ent)
 
-        return ranked_lists, entity_idx
+        return ranked_lists, entity_idx, emotional_idx
 
     # ------------------------------------------------------------------
     # Thalamic Routing (Cortical Pre-Filter)
