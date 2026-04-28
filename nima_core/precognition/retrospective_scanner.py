@@ -36,7 +36,7 @@ _SYSTEM_PROMPT = (
 _USER_TEMPLATE = """\
 Review the following memory excerpts and identify items that require follow-up.
 For each item return a JSON object with keys:
-  "type"         : "task" | "question" | "issue" | "decision"
+  "type"         : "task" | "project" | "person" | "issue" | "decision"
   "subject"      : concise label (max 80 chars)
   "summary"      : one-sentence explanation of what is unresolved
   "last_seen_days": approximate days since last mentioned (integer)
