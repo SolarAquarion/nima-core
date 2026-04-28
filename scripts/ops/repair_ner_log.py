@@ -17,8 +17,9 @@ Options:
 
 import argparse
 import os
-import sqlite3
 import sys
+
+from nima_core.storage import open_nima_db
 
 EXPECTED_COLUMNS: list[tuple[str, str]] = [
     ("memory_id",       "INTEGER"),
@@ -52,7 +53,7 @@ def main() -> int:
         print(f"❌ Database not found: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db, timeout=10.0)
+    conn = open_nima_db(args.db, timeout=10.0)
     try:
         tables = {
             r[0]

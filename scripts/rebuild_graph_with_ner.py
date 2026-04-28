@@ -30,6 +30,7 @@ from nima_core.config import (
     NIMA_LLM_MODEL,
     NIMA_LLM_BASE_URL,
 )
+from nima_core.storage import open_nima_db
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,7 +45,7 @@ def load_memories_from_db(db_path: Path, limit: Optional[int] = None) -> list:
 
     memories = []
     try:
-        conn = sqlite3.connect(str(db_path))
+        conn = open_nima_db(db_path)
         conn.row_factory = sqlite3.Row
 
         # Try memory_nodes table first (unified schema)

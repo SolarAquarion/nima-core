@@ -28,6 +28,8 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from nima_core.storage import open_nima_db
+
 from nima_core.storage.db_health import apply_safety_pragmas, run_integrity_check  # noqa: E402
 
 _TABLES_TO_DIFF = (
@@ -74,7 +76,7 @@ def main(argv: list | None = None) -> int:
 
     print(f"source: {src}  ({src.stat().st_size} bytes)")
 
-    src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    src_conn = open_nima_db(src, readonly=True)
     try:
         before = _counts(src_conn)
         ok_before, details_before = run_integrity_check(src_conn)
@@ -95,7 +97,7 @@ def main(argv: list | None = None) -> int:
         repaired.unlink()
 
     t0 = time.perf_counter()
-    src_conn = sqlite3.connect(str(src))
+    src_conn = open_nima_db(src, readonly=True)
     try:
         apply_safety_pragmas(src_conn)
         src_conn.execute("VACUUM INTO ?", (str(repaired),))
@@ -106,7 +108,7 @@ def main(argv: list | None = None) -> int:
         f"{repaired} ({repaired.stat().st_size} bytes)"
     )
 
-    dst_conn = sqlite3.connect(str(repaired))
+    dst_conn = open_nima_db(str(repaired))
     try:
         apply_safety_pragmas(dst_conn)
         try:

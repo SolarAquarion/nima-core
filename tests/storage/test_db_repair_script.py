@@ -59,7 +59,18 @@ def test_backup_script_reports_missing_source(tmp_path):
 def _make_fixture_db(path: Path) -> None:
     c = sqlite3.connect(str(path))
     try:
-        c.execute("CREATE TABLE memory_nodes(id INTEGER PRIMARY KEY, text TEXT)")
+        c.execute(
+            "CREATE TABLE memory_nodes("
+            "id INTEGER PRIMARY KEY, text TEXT, who TEXT, layer TEXT, "
+            "summary TEXT, affect_json TEXT, session_key TEXT, "
+            "conversation_id TEXT, turn_id TEXT, created_at INTEGER, "
+            "embedding BLOB, fe_score REAL, strength REAL, decay_rate REAL, "
+            "last_accessed INTEGER, is_ghost INTEGER DEFAULT 0, "
+            "dismissal_count INTEGER DEFAULT 0, themes TEXT, "
+            "extraction_status TEXT DEFAULT 'pending', timestamp INTEGER, "
+            "lobe TEXT, region TEXT, cortex TEXT"
+            ")"
+        )
         c.execute("INSERT INTO memory_nodes(id, text) VALUES (1, 'hi')")
         c.commit()
     finally:

@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import argparse
 import logging
-import sqlite3
 import sys
 from typing import List, Tuple
 
 from nima_core.cognition.memory_kernel_extractor import MemCellExtractor
 from nima_core.config import NIMA_DB_PATH
+from nima_core.storage import open_nima_db
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,7 @@ def fetch_pending_rows(
         f"ORDER BY timestamp DESC "
         f"LIMIT ?"
     )
-    conn = sqlite3.connect(db_path, timeout=10.0)
+    conn = open_nima_db(db_path, timeout=10.0)
     conn.execute("PRAGMA journal_mode=WAL")
     try:
         rows = conn.execute(query, (*layers, limit)).fetchall()

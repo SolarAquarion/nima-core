@@ -30,6 +30,8 @@ import logging
 import os
 import sqlite3
 import sys
+
+from nima_core.storage import open_nima_db
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -258,7 +260,7 @@ def run(
     logger.info(f"Database: {NIMA_DB_PATH}")
     logger.info("=" * 60)
 
-    conn = sqlite3.connect(str(NIMA_DB_PATH), timeout=10.0)
+    conn = open_nima_db(NIMA_DB_PATH, timeout=10.0)
     conn.execute("PRAGMA journal_mode=WAL")
 
     memories = get_memories_to_process(conn, reprocess_all, limit)

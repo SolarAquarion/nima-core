@@ -12,7 +12,6 @@ Usage:
 """
 
 import argparse
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -23,11 +22,12 @@ if str(_repo_root) not in sys.path:
 
 from nima_core.cognition.memory_kernel_extractor import infer_memory_type, classify_cortex  # noqa: E402
 from nima_core.config import NIMA_DB_PATH  # noqa: E402
+from nima_core.storage import open_nima_db  # noqa: E402
 
 
 def backfill_memory_types(db_path: str, dry_run: bool = False, verbose: bool = False) -> dict:
     """Backfill memory_type and cortex for all NULL records."""
-    conn = sqlite3.connect(db_path, timeout=10.0)
+    conn = open_nima_db(db_path, timeout=10.0)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         

@@ -35,6 +35,7 @@ if _REPO_ROOT not in sys.path:
 
 from nima_core.config import _load_nima_dotenv  # noqa: E402
 from nima_core.embeddings import EMBEDDING_DIM, embed_batch, is_ollama_available  # noqa: E402
+from nima_core.storage import open_nima_db  # noqa: E402
 
 
 _load_nima_dotenv()
@@ -95,7 +96,7 @@ def backfill(
         )
         return 0
 
-    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn = open_nima_db(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
 
     try:

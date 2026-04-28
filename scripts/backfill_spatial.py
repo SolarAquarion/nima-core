@@ -37,6 +37,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from nima_core.cognition.memory_kernel_extractor import classify_lobe, classify_cortex  # noqa: E402
+from nima_core.storage import open_nima_db  # noqa: E402
 
 DEFAULT_DB = os.path.expanduser(
     os.environ.get("NIMA_DB_PATH", "~/.nima/memory/nima.db")
@@ -184,7 +185,7 @@ def main() -> None:
         print(f"Error: DB not found at {args.db}")
         sys.exit(1)
 
-    conn = sqlite3.connect(args.db, timeout=10.0)
+    conn = open_nima_db(args.db, timeout=10.0)
     conn.execute("PRAGMA journal_mode=WAL")
 
     # Ensure columns exist

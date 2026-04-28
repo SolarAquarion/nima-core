@@ -81,17 +81,6 @@ NON_NIMA_DB: Set[str] = {
 # entries as each script is migrated; when the set is empty, delete
 # MIGRATION_PENDING entirely.
 MIGRATION_PENDING: Set[str] = {
-    # ── ops ────────────────────────────────────────────────────────
-    "scripts/ops/repair_nima_db.py",
-    "scripts/ops/repair_ner_log.py",
-    "scripts/ops/backfill_memory_kernels.py",
-    # ── backfills ──────────────────────────────────────────────────
-    "scripts/backfill_embeddings.py",
-    "scripts/backfill_workspace_path.py",
-    "scripts/backfill_memory_type.py",
-    "scripts/backfill_spatial.py",
-    "scripts/reprocess_affect_llm.py",
-    "scripts/rebuild_graph_with_ner.py",
     # ── shell scripts with embedded heredocs ───────────────────────
     "scripts/doctor.sh",
     "upgrade.sh",

@@ -15,7 +15,6 @@ Usage:
 """
 
 import argparse
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -25,6 +24,7 @@ if str(_repo_root) not in sys.path:
     sys.path.insert(0, str(_repo_root))
 
 from nima_core.config import NIMA_DB_PATH  # noqa: E402  # noqa: E402
+from nima_core.storage import open_nima_db  # noqa: E402
 
 
 def derive_workspace_from_session_key(session_key: str) -> str:
@@ -48,7 +48,7 @@ def derive_workspace_from_session_key(session_key: str) -> str:
 
 def backfill_workspace_paths(db_path: str, dry_run: bool = False, verbose: bool = False) -> dict:
     """Backfill workspace_path for all memories with NULL workspace_path."""
-    conn = sqlite3.connect(db_path, timeout=10.0)
+    conn = open_nima_db(db_path, timeout=10.0)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         
