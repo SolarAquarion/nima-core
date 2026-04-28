@@ -3,12 +3,13 @@ import time
 import uuid
 from pathlib import Path
 import pytest
-from nima_core.storage.unified_db import get_unified_conn
+from nima_core.storage.unified_db import get_unified_conn, reset_schema_init_cache
 from nima_core.storage.migrations import nima_runner
 from nima_core.precognition.storage import FollowUpStore
 
 
 def _make_db(tmp_path: Path) -> Path:
+    reset_schema_init_cache()
     db = tmp_path / "nima.db"
     conn = get_unified_conn(db)
     conn.close()
@@ -111,3 +112,61 @@ def test_follow_up_store_excludes_old_items(tmp_path):
     }])
     results = store.query_active(max_age_days=14, limit=5)
     assert len(results) == 0
+
+
+# ── RetrospectiveScanner tests ────────────────────────────────────────────────
+
+from unittest.mock import patch
+from nima_core.precognition.retrospective_scanner import RetrospectiveScanner
+
+
+def _db_with_memories(tmp_path: Path) -> Path:
+    db = _make_db(tmp_path)
+    nima_runner.run(str(db))
+    now_ms = int(time.time() * 1000)
+    conn = get_unified_conn(db)
+    conn.execute(
+        """INSERT INTO memory_nodes
+           (text, timestamp, memory_type, is_ghost, extraction_status, ner_status)
+           VALUES ('Working on JWT auth flow with Alex, still debugging the token expiry issue', ?, 'episodic', 0, 'done', 'enriched')""",
+        (now_ms - 2 * 86400000,),
+    )
+    conn.execute(
+        """INSERT INTO memory_nodes
+           (text, timestamp, memory_type, is_ghost, extraction_status, ner_status)
+           VALUES ('Need to follow up on payment webhook PR — no review yet', ?, 'episodic', 0, 'done', 'enriched')""",
+        (now_ms - 4 * 86400000,),
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_scanner_returns_follow_up_items(tmp_path):
+    db = _db_with_memories(tmp_path)
+    fake_response = '''[
+        {"type": "task", "subject": "JWT auth flow with Alex", "summary": "Token expiry debugging unresolved", "last_seen_days": 2, "urgency": 0.85, "memory_ids": ["m1"]},
+        {"type": "task", "subject": "Payment webhook PR", "summary": "No review received", "last_seen_days": 4, "urgency": 0.7, "memory_ids": ["m2"]}
+    ]'''
+    with patch("nima_core.precognition.retrospective_scanner.llm_complete", return_value=fake_response):
+        scanner = RetrospectiveScanner(db_path=db, lookback_days=14, batch_size=40)
+        items = scanner.scan()
+    assert len(items) == 2
+    assert items[0]["subject"] == "JWT auth flow with Alex"
+    assert items[0]["urgency"] == pytest.approx(1.0, abs=0.01)  # 0.85 + 0.15 boost for <=3d
+
+
+def test_scanner_returns_empty_when_no_memories(tmp_path):
+    db = _make_db(tmp_path)
+    nima_runner.run(str(db))
+    scanner = RetrospectiveScanner(db_path=db, lookback_days=14, batch_size=40)
+    items = scanner.scan()
+    assert items == []
+
+
+def test_scanner_handles_invalid_llm_json(tmp_path):
+    db = _db_with_memories(tmp_path)
+    with patch("nima_core.precognition.retrospective_scanner.llm_complete", return_value="not json at all"):
+        scanner = RetrospectiveScanner(db_path=db, lookback_days=14, batch_size=40)
+        items = scanner.scan()
+    assert items == []
