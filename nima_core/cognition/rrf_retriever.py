@@ -1016,19 +1016,7 @@ class RRFRetriever:
                     (*tokens, *ns_params, limit),
                 ).fetchall()
 
-                # Lifecycle modulation — only when ENTITY_LIFECYCLE_MIN_COUNT is set
                 phase_map: Dict[str, str] = {}
-                from nima_core.config import ENTITY_LIFECYCLE_MIN_COUNT
-                if ENTITY_LIFECYCLE_MIN_COUNT is not None and count >= ENTITY_LIFECYCLE_MIN_COUNT:
-                    try:
-                        from nima_core.precognition.miners.entity_lifecycle import EntityLifecycle
-                        miner_result = EntityLifecycle().mine(conn)
-                        phase_map = {
-                            p["entity"]: p["phase"]
-                            for p in (miner_result.patterns or [])
-                        }
-                    except Exception:
-                        pass
             finally:
                 conn.close()
         except Exception as exc:
