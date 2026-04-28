@@ -83,7 +83,7 @@ def _get_affect_system(session_key: str) -> Dict[str, Any]:
     if session_key in _affect_systems:
         _affect_systems.move_to_end(session_key)
         return _affect_systems[session_key]
-    state: Dict[str, Any] = {"session_key": session_key, "vector": None, "valence": 0.0}
+    state: Dict[str, Any] = {"session_key": session_key, "vector": None, "valence": "neutral"}
     _affect_systems[session_key] = state
     if len(_affect_systems) > _AFFECT_CACHE_MAX:
         _affect_systems.popitem(last=False)
@@ -1266,7 +1266,11 @@ def _is_ingest_noise(text: str) -> bool:
 
 def _resolve_session_key(session_key: Optional[str], conversation_id: Optional[str]) -> str:
     """Return the effective session key: session_key → conversation_id → 'default'."""
-    return session_key or conversation_id or "default"
+    if (session_key or "").strip():
+        return session_key.strip()
+    if (conversation_id or "").strip():
+        return conversation_id.strip()
+    return "default"
 
 
 def _compute_dedup_hash(namespace: str, hour_bucket: int, text: str) -> str:
