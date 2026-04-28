@@ -95,10 +95,7 @@ class RetrospectiveScanner:
             rows = conn.execute(
                 """SELECT id, text, timestamp
                    FROM memory_nodes
-                   WHERE is_ghost = 0
-                     AND timestamp >= ?
-                     AND extraction_status = 'done'
-                     AND ner_status = 'enriched'
+                   WHERE is_ghost = 0 AND timestamp >= ?
                    ORDER BY timestamp DESC
                    LIMIT ?""",
                 (cutoff_ms, self.batch_size * 10),
@@ -130,11 +127,14 @@ class RetrospectiveScanner:
         ]
         prompt = _USER_TEMPLATE.format(memories_block="\n".join(lines))
         try:
-            response = llm_complete(prompt, system=_SYSTEM_PROMPT, max_tokens=self.max_tokens, timeout=60)
+            raw = llm_complete(prompt, system=_SYSTEM_PROMPT, max_tokens=self.max_tokens, timeout=60)
         except Exception as exc:
             logger.warning("RetrospectiveScanner: LLM call failed: %s", exc)
             return []
-        return self._parse_response(response)
+        if not raw:
+            logger.warning("RetrospectiveScanner: LLM returned no response (model unavailable?)")
+            return []
+        return self._parse_response(raw)
 
     def _parse_response(self, response: str) -> List[Dict[str, Any]]:
         """Parse JSON array from LLM response, returning [] on failure."""

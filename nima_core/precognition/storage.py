@@ -634,26 +634,7 @@ class FollowUpStore:
 
     def _conn(self):
         from nima_core.storage.unified_db import get_unified_conn
-        conn = get_unified_conn(self.db_path)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS follow_up_items (
-                id TEXT PRIMARY KEY,
-                type TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                last_seen_ms INTEGER NOT NULL,
-                urgency REAL NOT NULL,
-                memory_ids TEXT,           -- JSON array of memory_node ids
-                scanned_at_ms INTEGER NOT NULL,
-                dismissed INTEGER DEFAULT 0
-            )
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_follow_up_urgency
-                ON follow_up_items (dismissed, urgency DESC)
-        """)
-        conn.commit()
-        return conn
+        return get_unified_conn(self.db_path)
 
     def store_items(self, items: List[Dict[str, Any]]) -> int:
         """Store follow-up items, skipping duplicates (same subject within 24h)."""
