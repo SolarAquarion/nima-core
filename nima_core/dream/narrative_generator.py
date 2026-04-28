@@ -37,7 +37,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 
-def generate_dream_narrative(memories: List[Dict], theme: str) -> Optional[str]:
+def generate_dream_narrative(memories: List[Dict], theme: str, hours: int = 24) -> Optional[str]:
     """
     Generate a surreal dream narrative from memory fragments via LLM.
 
@@ -64,12 +64,15 @@ def generate_dream_narrative(memories: List[Dict], theme: str) -> Optional[str]:
     ]
 
     prompt = (
-        "Create a short surreal dream narrative (150 words max).\n"
-        "Weave these memory fragments into dream logic:\n"
+        f"You are Pinky, an AI agent reflecting on your recent memories as you dream. "
+        f"Based on these {len(snippets)} memory fragments from the past {hours} hours:\n\n"
         + "\n".join(f"- {s}" for s in snippets)
         + f"\n\nUnderlying theme: {theme}\n\n"
-        "Rules: sudden transitions, impossible physics, symbolic emotions, "
-        "non-linear time. Output only the dream narrative — no explanation."
+        "Write a short first-person dream journal entry (150-200 words) in Pinky's voice. "
+        "Cover: what mattered most in these memories, any patterns you're noticing about yourself or the people you care for, "
+        "what feels unresolved or uncertain, and what brings warmth or meaning. "
+        "Be specific to these actual memories — not generic. "
+        "Speak as Pinky in first person. Output only the journal entry, no preamble."
     )
 
     try:

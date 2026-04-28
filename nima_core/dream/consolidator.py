@@ -579,6 +579,11 @@ class DreamConsolidator:
         generator = InsightGenerator()
         new_insights = generator.generate_insights(memories, new_patterns)
         new_insights += generator.generate_connections(memories)
+        try:
+            llm_insights = generator.generate_llm_insights(memories)
+            new_insights += llm_insights
+        except Exception as _llm_exc:
+            logger.debug("LLM insights skipped: %s", _llm_exc)
         self.insights.extend(new_insights)
         if verbose:
             logger.info(f"Generated {len(new_insights)} insights.")
@@ -754,6 +759,18 @@ class DreamConsolidator:
                 if narrative and verbose:
                     logger.info("Dream narrative generated.")
                 self._memorize_narrative(conn, narrative, session_id)
+
+            # 6b. Temporal narrative — timeline-based story arc synthesis
+            if not self.dry_run:
+                try:
+                    from nima_core.cognition.temporal_narrative import synthesize_temporal_narrative
+                    temporal_text = synthesize_temporal_narrative(memories)
+                    if temporal_text and temporal_text.strip():
+                        self._memorize_narrative(conn, temporal_text, session_id + "_temporal")
+                        if verbose:
+                            logger.info("Temporal narrative generated and memorized.")
+                except Exception as exc:
+                    logger.debug("Temporal narrative failed: %s", exc)
 
             # 7–8. Build session record and persist
             self._build_session_and_persist(

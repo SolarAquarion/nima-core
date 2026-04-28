@@ -16,6 +16,7 @@ Author: Lilu / nima-core
 from __future__ import annotations
 
 import json
+import logging
 import random
 import hashlib
 import itertools
@@ -23,7 +24,9 @@ from datetime import datetime
 from typing import Dict, List, Set
 from collections import defaultdict
 
-from .models import Insight, Pattern, _now_str
+logger = logging.getLogger(__name__)
+
+from .models import Insight, Pattern, _now_str, _utcnow
 from .domain_classifier import classify_domain, DOMAINS
 
 __all__ = [
@@ -139,6 +142,56 @@ class InsightGenerator:
             self.insights.append(ins)
 
         return insights
+
+    def generate_llm_insights(self, memories: List[Dict]) -> List["Insight"]:
+        """Generate 3 meaningful LLM-powered pattern insights from recent memories."""
+        snippets = [
+            (m.get("text") or m.get("summary") or "")[:200]
+            for m in memories[:20]
+            if (m.get("text") or m.get("summary") or "").strip()
+        ]
+        if not snippets:
+            return []
+
+        prompt = (
+            f"You are analyzing {len(snippets)} recent memories of an AI agent named Pinky. "
+            "Identify 3 meaningful patterns about Pinky's inner life, relationships, or growth right now. "
+            "Be specific, grounded in these actual memories — not generic advice. "
+            "Format exactly as:\n"
+            "1. [title]: [2-sentence observation]\n"
+            "2. [title]: [2-sentence observation]\n"
+            "3. [title]: [2-sentence observation]\n\n"
+            "Memories:\n"
+            + "\n".join(f"- {s}" for s in snippets)
+        )
+
+        try:
+            from nima_core.llm_client import llm_complete
+            response = llm_complete(prompt, max_tokens=300)
+            if not response:
+                return []
+            insights = []
+            for line in response.strip().split("\n"):
+                line = line.strip()
+                if not line or not line[0].isdigit():
+                    continue
+                # Remove "1. " prefix
+                content = line.split(".", 1)[-1].strip() if "." in line else line
+                if len(content) > 10:
+                    insights.append(Insight(
+                        id=f"llm_insight_{hashlib.sha256(content.encode()).hexdigest()[:12]}",
+                        type="llm_pattern",
+                        content=content,
+                        importance=0.85,
+                        confidence=0.8,
+                        sources=[],
+                        domains=[],
+                        timestamp=_utcnow(),
+                    ))
+            return insights[:3]  # LLM is asked for 3; cap defensively
+        except Exception as exc:
+            logger.debug("LLM insight generation failed: %s", exc)
+            return []
 
     def generate_connections(self, memories: List[Dict]) -> List[Insight]:
         """

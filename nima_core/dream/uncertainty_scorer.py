@@ -109,7 +109,11 @@ class UncertaintyScorer:
                        affect_json, last_accessed, consolidation_epoch
                 FROM memory_nodes
                 WHERE COALESCE(is_ghost, 0) = 0 AND embedding IS NOT NULL
-                ORDER BY timestamp DESC LIMIT ?
+                ORDER BY
+                  CASE WHEN COALESCE(consolidation_epoch, 0) = 0 THEN 0 ELSE 1 END,
+                  COALESCE(uncertainty, 0.5) DESC,
+                  id DESC
+                LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
@@ -141,19 +145,37 @@ class UncertaintyScorer:
                 return []
 
             # Pre-compute pairwise similarities for isolation + drift
-            # For each memory, store sorted list of (sim, other_id)
+            # For each memory, store sorted list of sim values (descending)
             ids = list(embeddings.keys())
             neighbor_sims: Dict[int, List[float]] = {mid: [] for mid in ids}
 
-            for i in range(len(ids)):
-                for j in range(i + 1, len(ids)):
-                    sim = cosine_similarity(embeddings[ids[i]], embeddings[ids[j]])
-                    neighbor_sims[ids[i]].append(sim)
-                    neighbor_sims[ids[j]].append(sim)
-
-            # Sort descending for easy top-k extraction
-            for mid in neighbor_sims:
-                neighbor_sims[mid].sort(reverse=True)
+            try:
+                import numpy as np
+                matrix = np.array(
+                    [embeddings[mid] for mid in ids], dtype=np.float32
+                )  # n × d
+                norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+                norms = np.where(norms < 1e-8, 1e-8, norms)
+                normalized = matrix / norms
+                sim_matrix = normalized @ normalized.T  # n × n, O(n²) in BLAS
+                np.fill_diagonal(sim_matrix, 0.0)
+                for i, mid in enumerate(ids):
+                    row = sim_matrix[i]
+                    # np.sort is C-layer; reverse with [::-1] to get descending
+                    neighbor_sims[mid] = np.sort(row)[::-1].tolist()
+            except Exception:
+                # numpy absent or failed — reset and use O(n²) Python loop
+                neighbor_sims = {mid: [] for mid in ids}
+                for i in range(len(ids)):
+                    for j in range(i + 1, len(ids)):
+                        sim = cosine_similarity(
+                            embeddings[ids[i]], embeddings[ids[j]]
+                        )
+                        neighbor_sims[ids[i]].append(sim)
+                        neighbor_sims[ids[j]].append(sim)
+                # Sort descending for easy top-k extraction
+                for mid in neighbor_sims:
+                    neighbor_sims[mid].sort(reverse=True)
 
             # Pre-build affects lookup: {id: affect_json}
             affects_by_ts: Dict[int, Dict] = {}
