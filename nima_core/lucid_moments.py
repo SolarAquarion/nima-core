@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from nima_core.config import NIMA_BOT_NAME, NIMA_DB_PATH, NIMA_HOME, OPENCLAW_SESSION_KEY
+from nima_core.storage.open import open_nima_db
 from nima_core.llm_config import resolve_llm_config
 
 logger = logging.getLogger(__name__)
@@ -260,7 +261,7 @@ class LucidMoments:
     def _open_source(self) -> Optional[sqlite3.Connection]:
         if self.db_path is None or not self.db_path.exists():
             return None
-        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        conn = open_nima_db(self.db_path, readonly=True)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -439,8 +440,7 @@ class LucidMoments:
         if self.db_path is None or not self.db_path.exists():
             return
         try:
-            # Use read-write connection for the write
-            conn = sqlite3.connect(str(self.db_path))
+            conn = open_nima_db(self.db_path)
             now_ts = int(datetime.now().timestamp() * 1000)
             conn.execute(
                 """

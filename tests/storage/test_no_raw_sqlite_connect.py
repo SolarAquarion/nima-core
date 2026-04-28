@@ -71,9 +71,6 @@ ALLOWED: Set[str] = {
 # these subsystems have their own open/checkpoint policies.
 NON_NIMA_DB: Set[str] = {
     "nima_core/precognition/__main__.py",        # precog_db_path
-    "nima_core/dream/somni_consolidator.py",     # dream DB
-    "nima_core/dream/db_operations.py",          # dream DB
-    "nima_core/dream/uncertainty_scorer.py",     # dream DB
 }
 
 # Scripts identified by the db-hardening audit that still use raw
@@ -127,7 +124,6 @@ MIGRATION_PENDING: Set[str] = {
     # ── standalone nima_core modules that write nima.db ───────────
     "nima_core/dream_db_sync.py",
     "nima_core/delta_scorer.py",
-    "nima_core/lucid_moments.py",
     "nima_core/memory_pruner.py",
     # Connection pool — the spec calls this out for Tier 3 audit.
     "nima_core/connection_pool.py",

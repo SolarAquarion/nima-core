@@ -28,6 +28,7 @@ import statistics
 import time
 from typing import Dict, List, Optional
 
+from nima_core.storage.open import open_nima_db
 from nima_core.config import (
     NIMA_DB_PATH,
     SOMNI_CONSOLIDATION_PERCENTILE,
@@ -98,8 +99,7 @@ class UncertaintyScorer:
         Returns:
             List of ``{id, uncertainty, isolation, recall, hebbian, volatility, drift}``
         """
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = open_nima_db(self.db_path)
         try:
             rows = conn.execute(
                 """
@@ -393,8 +393,7 @@ class UncertaintyScorer:
 
         own_conn = conn is None
         if own_conn:
-            conn = sqlite3.connect(self.db_path, timeout=10)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = open_nima_db(self.db_path)
 
         try:
             updates = [
@@ -416,7 +415,7 @@ class UncertaintyScorer:
 
     def print_stats_from_db(self) -> None:
         """Query and print current uncertainty distribution from DB."""
-        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn = open_nima_db(self.db_path)
         try:
             rows = conn.execute(
                 "SELECT uncertainty FROM memory_nodes "

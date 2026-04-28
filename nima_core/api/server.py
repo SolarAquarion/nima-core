@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import struct
+from collections import OrderedDict
 
 from nima_core.cognition.memory_kernel_extractor import classify_lobe, infer_memory_type, classify_cortex
 
@@ -71,6 +72,22 @@ _retriever_lock = asyncio.Lock()
 # ── CorticalFilterEngine singleton (avoids per-request regex recompilation) ──
 from nima_core.cognition.cortical_filter import CorticalFilterEngine
 _region_engine = CorticalFilterEngine()
+
+# ── Per-session affective state cache (LRU, bounded) ─────────────────────────
+_AFFECT_CACHE_MAX: int = 50
+_affect_systems: OrderedDict[str, Dict[str, Any]] = OrderedDict()
+
+
+def _get_affect_system(session_key: str) -> Dict[str, Any]:
+    """Return the affect state dict for session_key, creating it if absent (LRU)."""
+    if session_key in _affect_systems:
+        _affect_systems.move_to_end(session_key)
+        return _affect_systems[session_key]
+    state: Dict[str, Any] = {"session_key": session_key, "vector": None, "valence": 0.0}
+    _affect_systems[session_key] = state
+    if len(_affect_systems) > _AFFECT_CACHE_MAX:
+        _affect_systems.popitem(last=False)
+    return state
 
 
 async def _get_retriever() -> "RRFRetriever":  # noqa: F821
@@ -1245,6 +1262,11 @@ def _is_ingest_noise(text: str) -> bool:
         if pattern.lower() in lower:
             return True
     return False
+
+
+def _resolve_session_key(session_key: Optional[str], conversation_id: Optional[str]) -> str:
+    """Return the effective session key: session_key → conversation_id → 'default'."""
+    return session_key or conversation_id or "default"
 
 
 def _compute_dedup_hash(namespace: str, hour_bucket: int, text: str) -> str:

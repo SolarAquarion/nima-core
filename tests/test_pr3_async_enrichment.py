@@ -92,6 +92,22 @@ def cleanup_pr3_rows() -> Iterator[None]:
                     )
                 except Exception:
                     pass
+                try:
+                    conn.execute(
+                        f"DELETE FROM recent_recalls WHERE memory_id IN ({placeholders})",
+                        ids,
+                    )
+                except Exception:
+                    pass
+                try:
+                    conn.execute(
+                        f"DELETE FROM memory_turns WHERE input_node_id IN ({placeholders})"
+                        f" OR contemplation_node_id IN ({placeholders})"
+                        f" OR output_node_id IN ({placeholders})",
+                        ids + ids + ids,
+                    )
+                except Exception:
+                    pass
             conn.execute(
                 "DELETE FROM memory_nodes WHERE namespace = ?",
                 (PR3_NS,),

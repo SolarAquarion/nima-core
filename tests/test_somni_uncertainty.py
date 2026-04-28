@@ -31,39 +31,10 @@ def _make_embedding_vec(values: list[float]) -> bytes:
     return struct.pack(f"{EMBED_DIM}f", *values)
 
 
-def _create_test_db(db_path: str) -> sqlite3.Connection:
-    """Create a minimal test database with memory_nodes + hebbian_edges."""
-    conn = sqlite3.connect(db_path)
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS memory_nodes (
-            id INTEGER PRIMARY KEY,
-            timestamp INTEGER,
-            layer TEXT,
-            text TEXT,
-            summary TEXT,
-            who TEXT,
-            affect_json TEXT,
-            session_key TEXT,
-            embedding BLOB,
-            strength REAL,
-            last_accessed INTEGER,
-            is_ghost INTEGER DEFAULT 0,
-            uncertainty REAL DEFAULT 0.5,
-            consolidation_epoch INTEGER DEFAULT 0,
-            last_consolidated INTEGER,
-            neighbor_mean_sim REAL
-        );
-
-        CREATE TABLE IF NOT EXISTS hebbian_edges (
-            node_a         INTEGER NOT NULL,
-            node_b         INTEGER NOT NULL,
-            weight         REAL    NOT NULL DEFAULT 0.0,
-            co_activations INTEGER NOT NULL DEFAULT 0,
-            last_updated   TEXT,
-            PRIMARY KEY (node_a, node_b)
-        );
-    """)
-    conn.commit()
+def _create_test_db(db_path: str):
+    """Create a test database using the full nima.db schema (sqlean-compatible)."""
+    from nima_core.storage.unified_db import get_unified_conn
+    conn = get_unified_conn(db_path)
     return conn
 
 

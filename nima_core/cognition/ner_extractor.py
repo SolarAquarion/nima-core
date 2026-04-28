@@ -103,8 +103,9 @@ class NERExtractor:
             {"role": "user", "content": user_msg},
         ]
 
-        # Fixed token budget — conservative ceiling for small models with verbose JSON
-        max_tokens = 4096
+        # 2048 is ample for cloud models that return concise JSON;
+        # 4096 was needed for small local models prone to verbose output.
+        max_tokens = 2048
 
         last_error = None
         for attempt in range(self.max_retries + 1):

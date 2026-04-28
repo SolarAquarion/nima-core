@@ -499,8 +499,6 @@ Return ONLY valid JSON:
             max_tokens: Maximum tokens to generate
             model: Optional model override
         """
-        from nima_core.llm_client import llm_complete
-
         system_parts: List[str] = []
         user_parts: List[str] = []
         for message in messages:
@@ -521,14 +519,14 @@ Return ONLY valid JSON:
                 prompt=user_content,
                 model=model,
                 max_tokens=max_tokens,
-                timeout=90,
+                timeout=120,
                 system=system_content,
             ),
             "chat_json LLM call",
         )
 
         if response is None:
-            raise ValueError("LLM returned no response")
+            raise ValueError("LLM call failed: no response returned")
 
         result = self._parse_and_validate(response)
 
@@ -547,8 +545,6 @@ Return ONLY valid JSON:
     def _extract_with_model(self, prompt: str, model: str) -> ExtractionResult:
         """Extract using a specific model directly."""
         try:
-            from nima_core.llm_client import llm_complete
-            
             response = llm_complete(
                 prompt=prompt,
                 model=model,
