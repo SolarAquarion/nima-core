@@ -170,3 +170,43 @@ def test_scanner_handles_invalid_llm_json(tmp_path):
         scanner = RetrospectiveScanner(db_path=db, lookback_days=14, batch_size=40)
         items = scanner.scan()
     assert items == []
+
+
+from nima_core.precognition.context_generator import get_session_briefing
+
+
+def test_get_session_briefing_formats_items(tmp_path):
+    store = _store(tmp_path)
+    now_ms = int(time.time() * 1000)
+    store.store_items([
+        {
+            "id": str(uuid.uuid4()),
+            "type": "task",
+            "subject": "JWT auth flow with Alex",
+            "summary": "Debugging session, unclear if resolved",
+            "last_seen_ms": now_ms - 2 * 86400000,
+            "urgency": 0.85,
+            "memory_ids": [],
+            "scanned_at_ms": now_ms,
+        },
+        {
+            "id": str(uuid.uuid4()),
+            "type": "project",
+            "subject": "Payment webhook PR",
+            "summary": "No review received",
+            "last_seen_ms": now_ms - 4 * 86400000,
+            "urgency": 0.7,
+            "memory_ids": [],
+            "scanned_at_ms": now_ms,
+        },
+    ])
+    briefing = get_session_briefing(store)
+    assert briefing is not None
+    assert "JWT auth flow with Alex" in briefing
+    assert "Payment webhook PR" in briefing
+    assert "🔁" in briefing
+
+
+def test_get_session_briefing_returns_none_when_empty(tmp_path):
+    store = _store(tmp_path)
+    assert get_session_briefing(store) is None
