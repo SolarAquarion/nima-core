@@ -1,4 +1,19 @@
 #!/usr/bin/env python3
+# ⚠️  DEPRECATED — use nima-claude-code-hooks/ instead.
+#
+# This file implements an older single-script Claude Code hook. It references
+# the non-existent AssistantResponse hook event and uses older session JSONL paths.
+#
+# The canonical implementation is:
+#   nima-claude-code-hooks/nima_session.py    (SessionStart)
+#   nima-claude-code-hooks/nima_prefetch.py   (UserPromptSubmit)
+#   nima-claude-code-hooks/nima_memorize.py   (Stop)
+#
+# See docs/GATEWAY_SETUP.md §8 for setup instructions.
+#
+# This file is kept for backward compatibility only.
+# -------------------------------------------------------------------
+
 """
 NIMA Claude Code Hook
 =====================

@@ -1050,7 +1050,7 @@ def _create_schema(conn: Any) -> None:
             dominant_affect TEXT,
             intensity REAL,
             valence TEXT,
-            captured_at INTEGER
+            created_at INTEGER
         );
 
         -- Affective Core: Entity affective profiles
@@ -1397,7 +1397,7 @@ def store_memory_affective_tag(
 
     conn.execute(
         """INSERT OR REPLACE INTO memory_affective_tags
-           (memory_id, affect_vector, dominant_affect, intensity, valence, captured_at)
+           (memory_id, affect_vector, dominant_affect, intensity, valence, created_at)
            VALUES (?,?,?,?,?,?)""",
         (
             memory_id,
@@ -1415,7 +1415,7 @@ def get_memory_affective_tag(conn: Any, memory_id: int) -> Optional[Dict[str, An
     import json
 
     row = conn.execute(
-        """SELECT affect_vector, dominant_affect, intensity, valence, captured_at
+        """SELECT affect_vector, dominant_affect, intensity, valence, created_at
            FROM memory_affective_tags WHERE memory_id = ?""",
         (memory_id,),
     ).fetchone()
@@ -1429,7 +1429,7 @@ def get_memory_affective_tag(conn: Any, memory_id: int) -> Optional[Dict[str, An
         "dominant_affect": row[1],
         "intensity": row[2],
         "valence": row[3],
-        "captured_at": row[4],
+        "created_at": row[4],
     }
 
 

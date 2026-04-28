@@ -113,6 +113,11 @@ _MIGRATIONS: List[NimaMigration] = [
         name="setup_agent_user_groups",
         module="nima_core.storage.migrations.011_setup_agent_user_groups",
     ),
+    NimaMigration(
+        version=12,
+        name="normalize_affective_tags_column",
+        module="nima_core.storage.migrations.012_normalize_affective_tags_column",
+    ),
 ]
 
 

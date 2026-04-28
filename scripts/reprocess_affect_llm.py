@@ -206,14 +206,14 @@ def process_memory(
         # Upsert memory_affective_tags
         conn.execute(
             """INSERT INTO memory_affective_tags
-               (memory_id, affect_vector, dominant_affect, intensity, valence, captured_at)
+               (memory_id, affect_vector, dominant_affect, intensity, valence, created_at)
                VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(memory_id) DO UPDATE SET
                affect_vector = excluded.affect_vector,
                dominant_affect = excluded.dominant_affect,
                intensity = excluded.intensity,
                valence = excluded.valence,
-               captured_at = excluded.captured_at""",
+               created_at = excluded.created_at""",
             (memory_id, json.dumps(affect_vector), dominant, intensity, valence,
              int(time.time())),
         )
