@@ -14,6 +14,8 @@ import sqlite3
 import time
 from unittest.mock import patch
 
+import pytest
+
 
 from nima_core.cognition.rrf_retriever import RRFRetriever, _ENTITY_COUNT_CACHE
 
@@ -118,6 +120,17 @@ def _make_retriever(db_path: str) -> RRFRetriever:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _patch_open_nima_db(monkeypatch):
+    """Route open_nima_db → stdlib sqlite3.connect for unit tests that build
+    minimal schemas directly, avoiding schema-init / migration overhead."""
+    import sqlite3 as _sqlite3
+    monkeypatch.setattr(
+        "nima_core.cognition.rrf_retriever.open_nima_db",
+        lambda path, **kw: _sqlite3.connect(path),
+    )
+
 
 class TestRetrieveEntity:
 

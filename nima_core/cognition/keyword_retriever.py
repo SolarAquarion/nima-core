@@ -26,6 +26,7 @@ from typing import List, Optional, Set
 
 from nima_core.config import NIMA_DB_PATH
 from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
+from nima_core.storage import open_nima_db
 from nima_core.storage.db_health import guard_db_errors
 
 logger = logging.getLogger(__name__)
@@ -215,7 +216,7 @@ class KeywordRetriever:
 
             def _execute() -> None:
                 try:
-                    _conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+                    _conn = open_nima_db(str(self._db_path), timeout=10.0, readonly=True)
                     _conn_holder.append(_conn)
                     try:
                         _cursor = _conn.cursor()
@@ -258,7 +259,7 @@ class KeywordRetriever:
                 f"SELECT id FROM memory_nodes mn "
                 f"WHERE mn.id IN ({id_placeholders}) AND mn.is_ghost = 0 AND {ns_sql}"
             )
-            post_conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+            post_conn = open_nima_db(str(self._db_path), timeout=10.0, readonly=True)
             try:
                 allowed_rows = post_conn.execute(
                     post_sql,
@@ -326,7 +327,7 @@ class KeywordRetriever:
         over_k = max(top_k * 50, 200)
         conn = None
         try:
-            conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+            conn = open_nima_db(str(self._db_path), timeout=10.0, readonly=True)
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT rowid, bm25(memory_fts) AS rank "
@@ -345,7 +346,7 @@ class KeywordRetriever:
                 f"SELECT id FROM memory_nodes mn "
                 f"WHERE mn.id IN ({id_placeholders}) AND mn.is_ghost = 0 AND {ns_sql}"
             )
-            post_conn = sqlite3.connect(str(self._db_path), timeout=10.0)
+            post_conn = open_nima_db(str(self._db_path), timeout=10.0, readonly=True)
             try:
                 allowed_rows = post_conn.execute(post_sql, list(candidate_ids) + ns_params).fetchall()
             finally:

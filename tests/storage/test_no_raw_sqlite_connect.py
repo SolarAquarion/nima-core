@@ -71,6 +71,9 @@ ALLOWED: Set[str] = {
 # these subsystems have their own open/checkpoint policies.
 NON_NIMA_DB: Set[str] = {
     "nima_core/precognition/__main__.py",        # precog_db_path
+    "nima_core/cognition/reranker.py",           # reranker_cache.sqlite (scoring cache, not nima.db)
+    "nima_core/cognition/boundary_detector.py",  # conv_buffers.sqlite (conversation buffers)
+    "nima_core/cognition/profile_manager.py",    # profiles.sqlite (user profiles)
 }
 
 # Scripts identified by the db-hardening audit that still use raw
@@ -94,20 +97,6 @@ MIGRATION_PENDING: Set[str] = {
     "upgrade.sh",
     "install.sh",
     "scripts/e2e_test.py",
-    # ── cognition modules (biggest finding of the audit) ───────────
-    # Every path here opens nima.db directly to read cache rows or
-    # write intermediate results. Each needs open_nima_db so the
-    # WAL + checkpoint-on-close + mmap-cleanup invariants hold for
-    # the cognition hot path too. Highest-priority cleanup batch
-    # for the Tier 1.5 follow-up PR.
-    "nima_core/cognition/reranker.py",
-    "nima_core/cognition/synthesis_memory.py",
-    "nima_core/cognition/memory_kernel_extractor.py",
-    "nima_core/cognition/rrf_retriever.py",
-    "nima_core/cognition/boundary_detector.py",
-    "nima_core/cognition/case_memory.py",
-    "nima_core/cognition/profile_manager.py",
-    "nima_core/cognition/keyword_retriever.py",
     # sqlean-based ops repair helpers — should also route through
     # open_nima_db for consistency with the rest of the repair ladder.
     "scripts/ops/_repair_row_copy.py",

@@ -35,8 +35,9 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import time
+
+from nima_core.storage import open_nima_db
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -315,11 +316,8 @@ class SynthesisMemory:
         except Exception as exc:
             logger.warning("[synthesis] _ensure_schema: %s", exc)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+    def _connect(self):
+        return open_nima_db(self._db_path, timeout=5.0)
 
 
 # ---------------------------------------------------------------------------

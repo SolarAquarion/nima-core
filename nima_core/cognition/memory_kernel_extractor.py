@@ -51,6 +51,7 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 from nima_core.llm_client import llm_complete, get_llm_config  # noqa: E402
+from nima_core.storage import open_nima_db
 
 # ---------------------------------------------------------------------------
 # MemCell dataclass
@@ -346,11 +347,8 @@ class MemCellExtractor:
 
         Returns True on success.
         """
-        import sqlite3
-
         try:
-            conn = sqlite3.connect(self._db_path, timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
+            conn = open_nima_db(self._db_path, timeout=5.0)
             conn.execute(
                 """UPDATE memory_nodes SET
                    core_fact = ?,
@@ -391,16 +389,12 @@ class MemCellExtractor:
         Each relationship {from, to, relation} becomes an entity pair + edge in
         the memory_edges table. Returns number of edges created.
         """
-        import sqlite3
-
         if not cell.relationships:
             return 0
 
         created = 0
         try:
-            conn = sqlite3.connect(self._db_path, timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA foreign_keys = ON")
+            conn = open_nima_db(self._db_path, timeout=5.0)
             now_ts = int(time.time() * 1000)
 
             for rel in cell.relationships:
@@ -449,11 +443,9 @@ class MemCellExtractor:
         Return memory_nodes rows where extraction_status = 'pending'.
         Used by dream consolidation for batched extraction.
         """
-        import sqlite3
-
         results = []
         try:
-            conn = sqlite3.connect(self._db_path, timeout=5.0)
+            conn = open_nima_db(self._db_path, timeout=5.0, readonly=True)
             rows = conn.execute(
                 "SELECT id, text, fe_score FROM memory_nodes "
                 "WHERE extraction_status = 'pending' AND text IS NOT NULL AND text != '' "

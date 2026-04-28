@@ -74,10 +74,10 @@ def test_keyword_retrieve_sql_contains_namespace_filter(tmp_path) -> None:
     # Provide fake FTS5 rowids so the two-step retriever reaches Step 2.
     captured_cursor = FakeCursor(first_rows=[(1, -1.0), (2, -2.0)])
 
-    def fake_connect(path: str, timeout: float = 0) -> FakeCursor:  # noqa: ARG001
+    def fake_connect(path: str, timeout: float = 0, readonly: bool = False) -> FakeCursor:  # noqa: ARG001
         return captured_cursor
 
-    with patch("sqlite3.connect", side_effect=fake_connect):
+    with patch("nima_core.cognition.keyword_retriever.open_nima_db", side_effect=fake_connect):
         retriever.retrieve("test query", top_k=20, namespaces={"alice", "bob"})
 
     # Two SQL calls expected: Step 1 = bare FTS5 MATCH, Step 2 = namespace post-filter
@@ -113,10 +113,10 @@ def test_keyword_retrieve_with_scores_sql_contains_namespace_filter(tmp_path) ->
     # post-filter step (two-step approach — no JOIN in step 1).
     captured_cursor = FakeCursor(first_rows=[(1, -1.0), (2, -2.0)])
 
-    def fake_connect(path: str, timeout: float = 0) -> FakeCursor:  # noqa: ARG001
+    def fake_connect(path: str, timeout: float = 0, readonly: bool = False) -> FakeCursor:  # noqa: ARG001
         return captured_cursor
 
-    with patch("sqlite3.connect", side_effect=fake_connect):
+    with patch("nima_core.cognition.keyword_retriever.open_nima_db", side_effect=fake_connect):
         retriever.retrieve_with_scores("scores query", top_k=10, namespaces={"lilu"})
 
     # Two calls: Step 1 = FTS5 MATCH, Step 2 = namespace post-filter on memory_nodes

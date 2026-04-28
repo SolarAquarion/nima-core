@@ -43,6 +43,7 @@ from typing import ClassVar, Dict, List, Optional, Set, Tuple, Union
 
 from nima_core.mcp_server.namespace_resolver import NAMESPACE_ADMIN_ALL
 from nima_core.cognition.embedding_cache import get_embedding_cache
+from nima_core.storage import open_nima_db
 from nima_core.storage.db_health import (
     DBHealthStatus,
     get_db_health,
@@ -979,7 +980,7 @@ class RRFRetriever:
         cached = _ENTITY_COUNT_CACHE.get(self._db_path)
         if not cached or (now - cached[1]) >= _ENTITY_CACHE_TTL:
             try:
-                conn = sqlite3.connect(self._db_path, timeout=5.0)
+                conn = open_nima_db(self._db_path, timeout=5.0, readonly=True)
                 try:
                     count = conn.execute("SELECT COUNT(1) FROM entities").fetchone()[0]
                 finally:
@@ -998,7 +999,7 @@ class RRFRetriever:
             return []
 
         try:
-            conn = sqlite3.connect(self._db_path, timeout=5.0)
+            conn = open_nima_db(self._db_path, timeout=5.0)
             try:
                 placeholders = ",".join("?" * len(tokens))
                 if namespaces:
