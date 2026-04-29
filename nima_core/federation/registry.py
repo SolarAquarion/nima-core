@@ -3,13 +3,14 @@
 This module manages the registry of gateway memory endpoints for federation.
 It is completely optional — local memory works without it.
 
-Example registry.json:
+Example registry.json (substitute your own gateway id, display name, and URL —
+do not copy the placeholder values verbatim):
 {
   "gateways": [
     {
-      "gateway_id": "nova",
-      "label": "Nova",
-      "memory_url": "http://127.0.0.1:8766",
+      "gateway_id": "<gateway-id>",
+      "label": "<Display Name>",
+      "memory_url": "<NIMA_API_URL, e.g. http://127.0.0.1:8766>",
       "enabled": true,
       "priority": 100,
       "tags": ["primary", "local"]

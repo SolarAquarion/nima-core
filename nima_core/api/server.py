@@ -193,6 +193,63 @@ async def _nima_lifespan(app: FastAPI):
             NIMA_DB_PATH, NIMA_DB_PATH,
         )
 
+    # ── Schema migration gate ────────────────────────────────────────────────
+    # Bots used to launch with stale schemas, then crash at the first query
+    # that needed a missing column. We now apply pending nima.db migrations
+    # before any subsystem opens a connection. Race-safe via writer_lock so
+    # two processes coming up together can't double-apply.
+    #
+    # Set NIMA_MIGRATIONS_AUTO=0 to skip (manual control, e.g. when running
+    # an integration test against a fixture DB you've already migrated).
+    if os.environ.get("NIMA_MIGRATIONS_AUTO", "1") not in ("0", "false", "False"):
+        from nima_core.storage.migrations import nima_runner
+        from nima_core.storage.open import writer_lock
+        try:
+            with writer_lock(timeout=30.0):
+                pending = nima_runner.get_pending(nima_db_path=str(NIMA_DB_PATH))
+                if pending:
+                    logger.info(
+                        "STARTUP: applying %d pending migration(s): %s",
+                        len(pending),
+                        [m.version for m in pending],
+                    )
+                    results = nima_runner.run(nima_db_path=str(NIMA_DB_PATH))
+                    failed = [
+                        r for r in results
+                        if isinstance(r, dict) and r.get("status") == "failed"
+                    ]
+                    if failed:
+                        # Fail fast rather than half-boot on a bad schema —
+                        # a partially-migrated DB is worse than no DB.
+                        raise RuntimeError(
+                            f"STARTUP: {len(failed)} migration(s) failed; "
+                            "see logs above. Refusing to start until schema is consistent."
+                        )
+                    logger.info("STARTUP: schema migrations applied cleanly")
+                else:
+                    logger.info("STARTUP: schema up to date (no pending migrations)")
+        except TimeoutError as exc:
+            # Log explicitly before re-raising — this is the strict startup
+            # gate, and operators looking at the logs need the full context
+            # (lock path, who's holding it) before the RuntimeError fires.
+            logger.error(
+                "STARTUP: could not acquire writer_lock within 30s: %s. "
+                "Another process is holding the writer.lock — check for a "
+                "stuck migration or hung backfill (lsof "
+                "$NIMA_HOME/locks/writer.lock).",
+                exc,
+            )
+            raise RuntimeError(
+                f"STARTUP: could not acquire writer_lock within 30s: {exc}. "
+                "Another process is holding it; check for a stuck migration "
+                "or a hung backfill before retrying."
+            ) from exc
+    else:
+        logger.info(
+            "STARTUP: schema migrations skipped (NIMA_MIGRATIONS_AUTO=0). "
+            "Run `python3 -m nima_core.storage.migrations.nima_runner` manually."
+        )
+
     _db_health_monitor = DBHealthMonitor(
         db_path=NIMA_DB_PATH,
         interval_seconds=float(NIMA_DB_HEALTH_INTERVAL_SEC),
@@ -953,6 +1010,61 @@ async def health() -> Dict[str, Any]:
     }
 
 
+# ── Diagnostics ────────────────────────────────────────────────────────────────
+#
+# Single source of truth for installation health. The same module backs the
+# CLI doctor (`python3 -m nima_core.diagnostics`), the install-time gate, and
+# this HTTP endpoint — so the fleet operator gets a uniform view whether they
+# SSH to the bot or curl /diagnostics from a remote dashboard.
+
+@app.get("/diagnostics")
+async def diagnostics(
+    only: Optional[str] = Query(
+        None,
+        description=(
+            "Comma-separated subset of check names (e.g. db.integrity,env.required). "
+            "Default runs all registered checks."
+        ),
+    ),
+    strict: bool = Query(
+        False,
+        description=(
+            "When true, the response status code is 503 if any check returned "
+            "'error'. Returns 200 otherwise. Useful for liveness probes that "
+            "should fail on broken installs."
+        ),
+    ),
+) -> JSONResponse:
+    """Run all registered diagnostics and return a structured report.
+
+    Returns the same shape as ``python3 -m nima_core.diagnostics --json``.
+    With ``strict=true`` and any error present, responds 503 so simple
+    HTTP-status liveness probes can use a single endpoint.
+    """
+    from nima_core.diagnostics import registered_checks, run_all
+
+    only_list: Optional[List[str]] = None
+    if only:
+        requested = [s.strip() for s in only.split(",") if s.strip()]
+        registered = set(registered_checks())
+        unknown = [n for n in requested if n not in registered]
+        if unknown:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "unknown check name(s)",
+                    "unknown": unknown,
+                    "available": sorted(registered),
+                },
+            )
+        only_list = requested
+
+    report = run_all(only=only_list)
+    payload = report.to_dict()
+    code = 503 if (strict and report.has_errors) else 200
+    return JSONResponse(status_code=code, content=payload)
+
+
 # ── Precognition endpoints ─────────────────────────────────────────────────────
 
 
@@ -978,19 +1090,30 @@ class AffectDetectRequest(BaseModel):
 
 @app.post("/precognitions/prepare", response_model=PreparePrecognitionsResponse)
 async def prepare_precognitions() -> PreparePrecognitionsResponse:
-    """Refresh PREP_DIR/latest.json via precog_actions.prepare().
+    """Run a retrospective scan cycle and report active follow-up count.
 
     Non-blocking semantics: callers should fire-and-forget; degrades on failure
-    rather than returning 500. Preserves the 4h PREP_TTL freshness contract so
-    the compact 🔮 Prep line stays valid between miner-cron runs.
+    rather than returning 500.
     """
-    from nima_core.cognition import precog_actions
+    from nima_core.precognition import NimaPrecognition
+    from nima_core.precognition.storage import FollowUpStore
     try:
-        result = precog_actions.prepare()
+        with NimaPrecognition(lookback_days=14, batch_size=40) as pc:
+            cycle = pc.run_mining_cycle() or {}
+        items = FollowUpStore(NIMA_DB_PATH).query_active(max_age_days=14, limit=5)
+        # Propagate the actual cycle outcome when the engine reports one —
+        # falling through to "ok if items else no_signal" hides real scan
+        # failures and can even mark a failed run as "ok" because of stale
+        # follow-up rows from a prior cycle.
+        cycle_status = cycle.get("status")
+        if cycle_status:
+            status = str(cycle_status)
+        else:
+            status = "ok" if items else "no_signal"
         return PreparePrecognitionsResponse(
-            status=result.get("status", "ok"),
-            precog_count=result.get("active_count", 0),
-            detail=result.get("reason"),
+            status=status,
+            precog_count=len(items),
+            detail=cycle.get("reason"),
         )
     except Exception as exc:
         logger.warning("/precognitions/prepare failed (non-fatal): %s", exc)
@@ -1004,13 +1127,14 @@ async def get_precognitions(top_k: int = Query(5, ge=1, le=50)) -> Precognitions
     Caller should POST /precognitions/prepare first to ensure compact freshness
     (PREP_TTL is 4h; stale cache returns compact=None).
     """
-    from nima_core.cognition.precog_actions import get_active_precognitions, get_prep_context
+    from nima_core.precognition import NimaPrecognition
     from nima_core.precognition.context_generator import ContextGenerator
+    from nima_core.precognition.storage import FollowUpStore
 
     try:
-        precogs = get_active_precognitions()[:top_k]
+        precogs = FollowUpStore(NIMA_DB_PATH).query_active(max_age_days=14, limit=top_k)
     except Exception as exc:
-        logger.warning("get_active_precognitions failed: %s", exc)
+        logger.warning("FollowUpStore.query_active failed: %s", exc)
         precogs = []
 
     # Normalize fields; handle JSON-string vs list source_predictors (PM4)
@@ -1042,9 +1166,10 @@ async def get_precognitions(top_k: int = Query(5, ge=1, le=50)) -> Precognitions
 
     compact = None
     try:
-        compact = get_prep_context()
+        with NimaPrecognition() as pc:
+            compact = pc.inject("") or None
     except Exception as exc:
-        logger.debug("get_prep_context failed: %s", exc)
+        logger.debug("NimaPrecognition.inject failed: %s", exc)
 
     logger.info(
         "/precognitions served count=%d compact=%s rich=%s",

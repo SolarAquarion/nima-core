@@ -263,8 +263,8 @@ if ! $SKIP_HOOKS; then
 
     # ── Step 4b: Sync core Python package (nima_core/) ───────────────────────
     # nima_core/ Python files are NOT user-customizable — always overwrite.
-    # Cognitive modules (precog_actions, lucid_moments, precognition, etc.)
-    # must always match the repo version to pick up threshold/silence fixes.
+    # Cognitive modules (lucid_moments, precognition, etc.) must always
+    # match the repo version to pick up threshold/silence fixes.
     echo ""
     echo "📋 Step 4b: Syncing nima_core Python package..."
     PY_SRC="$SCRIPT_DIR/nima_core"

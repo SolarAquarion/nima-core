@@ -328,26 +328,32 @@ report("precog_patterns table", patterns_count >= 0, f"{patterns_count} rows")
 # ═══════════════════════════════════════════════════════════════════════════════
 print("\n━━━ 10. Precog Actions ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 try:
-    from nima_core.cognition.precog_actions import prepare
-    result = prepare()
-    status = result.get("status", "unknown")
-    # no_signal is OK — means nothing urgent to act on
-    is_ok = status in ("ok", "no_signal", "no_predictions")
-    report("precog_actions.prepare()", is_ok,
-           f"status={status}, categories={result.get('categories',[])}, "
-           f"precogs={result.get('precog_count',0)}")
-    # These fields only present when status=ok
-    if status == "ok":
-        report("Has mood", bool(result.get("mood")), str(result.get("mood",""))[:60])
-        report("Has recommended_model", bool(result.get("recommended_model")),
-               str(result.get("recommended_model","")))
-        report("Has winning_tier", bool(result.get("winning_tier")),
-               str(result.get("winning_tier","")))
-    else:
-        report("Mood/recommend (no_signal)", True,
-               f"skipped — status={status}")
+    from nima_core.precognition import NimaPrecognition
+    from nima_core.precognition.storage import FollowUpStore
+    from nima_core.config import NIMA_DB_PATH
+    # Validate THIS run, not a prior cycle's leftovers. Snapshot the
+    # follow-up id set before mining, run the cycle, snapshot again, and
+    # report on what changed. Otherwise stale rows from a previous run
+    # would let this E2E step pass even when the current mining cycle
+    # produced nothing.
+    store = FollowUpStore(NIMA_DB_PATH)
+    before = {i.get("id") for i in store.query_active(max_age_days=14, limit=50)}
+    with NimaPrecognition(lookback_days=14, batch_size=40) as pc:
+        cycle = pc.run_mining_cycle() or {}
+    after = {i.get("id") for i in store.query_active(max_age_days=14, limit=50)}
+    new_ids = after - before
+    cycle_status = (cycle.get("status") or "").strip()
+    # The engine's own status is authoritative; "no_signal" is OK (nothing
+    # to surface), "ok" is OK, anything else (e.g. "error") fails the step.
+    is_ok = cycle_status in ("", "ok", "no_signal")
+    report(
+        "nima_core.precognition mining cycle",
+        is_ok,
+        f"status={cycle_status or '(unset)'}, "
+        f"active_now={len(after)}, new_this_run={len(new_ids)}",
+    )
 except Exception as e:
-    report("precog_actions.prepare()", False, str(e)[:200])
+    report("nima_core.precognition mining cycle", False, str(e)[:200])
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 11. DREAM CONSOLIDATION

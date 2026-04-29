@@ -41,9 +41,16 @@ import { analyzeAffect } from "./src/affect/vader-affect.js";
 // file.
 
 // ── LLM Affect Classification (Ollama local, VADER fallback) ─────────────────
-
-const LLM_CLASSIFY_URL = "http://localhost:11434/v1/chat/completions";
-const LLM_CLASSIFY_MODEL = process.env.NIMA_LLM_MODEL || "ministral-3:14b-cloud";
+//
+// URL is derived from NIMA_LLM_BASE_URL (preferred) or NIMA_OLLAMA_BASE_URL —
+// no string fallback. Model comes from NIMA_AFFECT_MODEL — no string fallback.
+// When either is unset, classifyAffectLLM() returns null and the caller falls
+// back to VADER. Never bake in localhost or a model name here: bots run with
+// Ollama on Tailscale / cloud endpoints, and the affect classifier MUST honor
+// the same base URL the rest of NIMA uses.
+const _LLM_CLASSIFY_BASE = process.env.NIMA_LLM_BASE_URL || process.env.NIMA_OLLAMA_BASE_URL || null;
+const LLM_CLASSIFY_URL = _LLM_CLASSIFY_BASE ? _LLM_CLASSIFY_BASE.replace(/\/$/, "") + "/chat/completions" : null;
+const LLM_CLASSIFY_MODEL = process.env.NIMA_AFFECT_MODEL || null;
 const LLM_CLASSIFY_TIMEOUT = 5000;
 const LLM_AFFECTS = ["SEEKING", "RAGE", "FEAR", "LUST", "CARE", "PANIC", "PLAY"];
 
@@ -71,6 +78,7 @@ Respond with ONLY valid JSON:`;
 
 async function classifyAffectLLM(text) {
   if (!text || text.length < 10) return null;
+  if (!LLM_CLASSIFY_URL || !LLM_CLASSIFY_MODEL) return null;  // unconfigured → VADER fallback
   const truncated = text.length > 800 ? text.substring(0, 800) + "..." : text;
   const prompt = LLM_AFFECT_PROMPT.replace("{TEXT}", truncated.replace(/"/g, '\\"'));
   const controller = new AbortController();
@@ -116,16 +124,19 @@ async function classifyAffectLLM(text) {
 }
 
 // ── Default config ─────────────────────────────────────────────────────────────
+// baseUrl/identityName have NO string fallback. baseUrl reads NIMA_API_URL;
+// identityName resolves at register() time from NIMA_IDENTITY_NAME →
+// NIMA_BOT_DISPLAY_NAME → cfg.identityName. Hardcoding either bakes one bot's
+// identity into infra that runs on every bot's machine.
 const DEFAULTS = {
-  baseUrl: "http://localhost:8766",
+  baseUrl: process.env.NIMA_API_URL || null,
   topK: 7,
   memoryTypes: ["episodic", "semantic", "profile", "case", "skill"],
   retrieveMethod: "hebbian_rrf",
   userId: null,
-  // agentId: author id written as `who` on assistant messages. Null
-  // means fall back to `identityName` (e.g. "nova", "celeste") below.
-  // Subagent turns override both with their derived `subagent-<short>`
-  // id via subagentIdFrom(ctx).
+  // agentId: author id written as `who` on assistant messages. Null means
+  // fall back to identityName resolved at register() time. Subagent turns
+  // override both via subagentIdFrom(ctx).
   agentId: null,
   skipSubagents: true,
   skipHeartbeats: true,
@@ -136,7 +147,7 @@ const DEFAULTS = {
   boundaryDetection: false,
   // Affect config
   affectEnabled: true,
-  identityName: "nova",
+  identityName: null,  // resolved from env at register(); see below
   baseline: null, // uses archetype or DEFAULT_BASELINE
   // Wire Issue 1: structured context format mode ("raw" | "structured" | "hybrid" | "compact")
   formatMode: "hybrid",
@@ -426,7 +437,7 @@ function resolveBaseline(configValue) {
   return [...DEFAULT_BASELINE];
 }
 
-function runPrecogActionsSubcommand(subcommand, cfg) {
+function runPrecognitionSubcommand(subcommand, cfg) {
   const python = cfg.pythonPath || "python3";
   const nimaCoreDir = cfg.nimaCoreDir || join(dirname(__filename), "..");
   const pythonPath = process.env.PYTHONPATH
@@ -434,7 +445,7 @@ function runPrecogActionsSubcommand(subcommand, cfg) {
     : nimaCoreDir;
   return execFileSync(
     python,
-    ["-m", "nima_core.cognition.precog_actions", subcommand],
+    ["-m", "nima_core.precognition", subcommand],
     {
       env: { ...process.env, PYTHONPATH: pythonPath },
       timeout: 8000,
@@ -443,7 +454,7 @@ function runPrecogActionsSubcommand(subcommand, cfg) {
 }
 
 // Async version for modern capability handlers (non-blocking)
-async function runPrecogActionsSubcommandAsync(subcommand, cfg) {
+async function runPrecognitionSubcommandAsync(subcommand, cfg) {
   const python = cfg.pythonPath || "python3";
   const nimaCoreDir = cfg.nimaCoreDir || join(dirname(__filename), "..");
   const pythonPath = process.env.PYTHONPATH
@@ -451,7 +462,7 @@ async function runPrecogActionsSubcommandAsync(subcommand, cfg) {
     : nimaCoreDir;
   const { stdout } = await execFileAsync(
     python,
-    ["-m", "nima_core.cognition.precog_actions", subcommand],
+    ["-m", "nima_core.precognition", subcommand],
     {
       env: { ...process.env, PYTHONPATH: pythonPath },
       timeout: 8000,
@@ -472,9 +483,34 @@ async function runPrecogActionsSubcommandAsync(subcommand, cfg) {
 export function register(api) {
     const log = api.log || console;
     const cfg = { ...DEFAULTS, ...(api.pluginConfig || {}) };
+
+    // Surface configuration problems BEFORE constructing the API client.
+    // createNimaApi throws when NIMA_API_URL and config.baseUrl are both
+    // unset — without this pre-check the operator only sees the throw,
+    // not the actionable explanation of which env var to set.
+    if (!cfg.baseUrl) {
+      log.error?.(
+        "[nima-plugin] NIMA_API_URL is not set and config.baseUrl is empty — "
+        + "memory + affect will fail. Set NIMA_API_URL in ~/.nima/.env."
+      );
+    }
+
+    let identityName = process.env.NIMA_IDENTITY_NAME
+      || process.env.NIMA_BOT_DISPLAY_NAME
+      || cfg.identityName
+      || null;
+
+    if (!identityName && cfg.affectEnabled) {
+      log.warn?.(
+        "[nima-plugin] affect identity not set "
+        + "(NIMA_IDENTITY_NAME / NIMA_BOT_DISPLAY_NAME / config.identityName all unset) "
+        + "— disabling affect persistence for this gateway"
+      );
+      cfg.affectEnabled = false;
+    }
+
     const nimaApi = createNimaApi(cfg);
     const baseline = resolveBaseline(cfg.baseline);
-    const identityName = process.env.NIMA_IDENTITY_NAME || cfg.identityName || "nova";
 
     nimaApi.health().then((ok) => {
       if (ok) log.info?.("[nima-plugin] ✅ NIMA API reachable at " + cfg.baseUrl);
@@ -596,25 +632,25 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
       }
     }
 
-    // Precognition: prepare + context (async, non-blocking)
+    // Precognition: scan + briefing (async, non-blocking)
     try {
-      await runPrecogActionsSubcommandAsync("prepare", cfg);
+      await runPrecognitionSubcommandAsync("scan", cfg);
     } catch (err) {
-      log.debug?.("[nima-plugin/precog] prepare failed (non-fatal): " + err.message);
+      log.debug?.("[nima-plugin/precog] scan failed (non-fatal): " + err.message);
     }
 
     try {
-      const precogContext = await runPrecogActionsSubcommandAsync("context", cfg);
-      if (precogContext && precogContext !== "No context available.") {
+      const precogContext = await runPrecognitionSubcommandAsync("briefing", cfg);
+      if (precogContext && precogContext !== "No follow-up items to surface.") {
         if (!prompt.context) prompt.context = {};
         prompt.context.precognition = precogContext;
         // Wire Issue 5: prepend precognition to prompt.text so LLM actually reads it
         const precogBlock = `[Precognition] ${precogContext}`;
         prompt.text = precogBlock + "\n\n" + (prompt.text || "");
-        log.debug?.("[nima-plugin] Injected precog prep context");
+        log.debug?.("[nima-plugin] Injected precog briefing");
       }
     } catch (err) {
-      log.debug?.("[nima-plugin/precog] prep context unavailable (non-fatal): " + err.message);
+      log.debug?.("[nima-plugin/precog] briefing unavailable (non-fatal): " + err.message);
     }
 
     // Memory: retrieve relevant memories
@@ -813,19 +849,19 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
     }
 
     try {
-      runPrecogActionsSubcommand("prepare", cfg);
+      runPrecognitionSubcommand("scan", cfg);
     } catch (err) {
-      log.debug?.("[nima-plugin/precog] prepare failed (non-fatal): " + err.message);
+      log.debug?.("[nima-plugin/precog] scan failed (non-fatal): " + err.message);
     }
 
     try {
-      const precogContext = runPrecogActionsSubcommand("context", cfg);
-      if (precogContext && precogContext !== "No context available.") {
+      const precogContext = runPrecognitionSubcommand("briefing", cfg);
+      if (precogContext && precogContext !== "No follow-up items to surface.") {
         ctx.inject?.(precogContext);
-        log.debug?.("[nima-plugin] Injected precog prep context");
+        log.debug?.("[nima-plugin] Injected precog briefing");
       }
     } catch (err) {
-      log.debug?.("[nima-plugin/precog] prep context unavailable (non-fatal): " + err.message);
+      log.debug?.("[nima-plugin/precog] briefing unavailable (non-fatal): " + err.message);
     }
 
     if (cfg.retrieveEnabled) {

@@ -772,13 +772,39 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 
 ### Adding All Cron Jobs
 
-Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
+The source-of-truth lives at `~/.openclaw/cron/jobs.template.json` with two
+placeholders — `{{TELEGRAM_CHAT_ID}}` and `{{NIMA_BOT_NAME}}` — that are resolved
+from `~/.nima/.env` at deploy time. The OpenClaw cron runner reads
+`delivery.to` and `payload.message` verbatim (no env interpolation), so this
+template/render step is required.
 
-> **⚠️ Replace `<your-bot-name>` everywhere it appears** (in every
-> `"agentId"` field *and* inside the `"message"` strings) with your
-> bot's actual name (same value as `NIMA_BOT_NAME` in `~/.nima/.env`).
-> The cron scheduler uses `agentId` to build the session key when it
-> spawns the job — a cron with `"agentId": "main"` produces a session
+```bash
+# Per-bot env values must be set first
+echo 'TELEGRAM_CHAT_ID=<your_chat_id>' >> ~/.nima/.env
+echo 'NIMA_BOT_NAME=<your_bot_name>'   >> ~/.nima/.env
+
+# Render: substitutes placeholders, backs up the previous jobs.json,
+# writes the rendered file, validates JSON.
+python3 ~/.openclaw/workspace/nima-core/scripts/render_cron_jobs.py
+```
+
+Re-run the render script any time the template or those env vars change. The
+script also backs up the previous `jobs.json` to `jobs.json.bak.render-<timestamp>`
+in case you need to roll back.
+
+If you don't yet have `~/.openclaw/cron/jobs.template.json`, copy it from this
+repo (any bot's checkout has the canonical version) and edit your `~/.nima/.env`
+to include `TELEGRAM_CHAT_ID` and `NIMA_BOT_NAME` — never inline them in the
+template itself.
+
+> **Legacy note:** Older docs told you to find-and-replace `<your-bot-name>`
+> manually in every `"agentId"` field and `"message"` string. Don't do that —
+> use the render script. The historical inline-replace approach left bot
+> names and chat IDs scattered through prompts ("You are Lilu running...")
+> which leaked one bot's identity into every other bot's cron payloads.
+
+The cron scheduler uses `agentId` to build the session key when it
+spawns the job — a cron with `"agentId": "main"` produces a session
 > key like `agent:main:...` which collides across bots on the same
 > gateway (a known footgun that caused production incidents where the
 > wrong bot picked up another bot's cron work). Using the bot's own
@@ -995,35 +1021,15 @@ At session start (before_agent_start hook):
 ### Checking Precog Status
 
 ```bash
-# Check what's cached
-python3 -m nima_core.cognition.precog_actions status
+# Count active follow-up items
+python3 -m nima_core.precognition status
 
-# Run manually
-PYTHONPATH=~/.openclaw/workspace/nima-core python3 -m nima_core.cognition.precog_actions prepare
+# Run a fresh retrospective scan cycle
+PYTHONPATH=~/.openclaw/workspace/nima-core python3 -m nima_core.precognition scan
 
-# Get the context string that gets injected at session start
-python3 -m nima_core.cognition.precog_actions context
-
-# Clear the cache
-python3 -m nima_core.cognition.precog_actions clear
+# Print the session briefing that gets injected at session start
+python3 -m nima_core.precognition briefing
 ```
-
-### Model Tiers
-
-Instead of hardcoding model names, precog resolves **capability tiers** from your `openclaw.json` providers:
-
-| Tier | Best for | Resolved by |
-|------|----------|-------------|
-| `deep` | Research, synthesis, architecture | Keywords: opus, o1, o3, pro, r1; prefers reasoning=true |
-| `fast` | Coding sprints, quick tasks | Keywords: haiku, flash, mini, nano, lite |
-| `balanced` | General work, marketing | Keywords: sonnet, gpt-4, gemini, qwen |
-| `vision` | Image-needed tasks | Requires image in model input |
-
-The winning tier is determined by vote across all active precognitions' detected domains.
-
-### Supported Domains
-
-`coding` · `architecture` · `debugging` · `research` · `learning` · `marketing` · `content` · `creative` · `business` · `finance` · `sales` · `ops` · `security` · `data` · `communication` · `personal` · `philosophy` · `general`
 
 ---
 

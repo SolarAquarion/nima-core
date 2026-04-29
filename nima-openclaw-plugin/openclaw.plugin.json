@@ -22,7 +22,7 @@
       },
       "baseUrl": {
         "type": "string",
-        "default": "http://localhost:8766"
+        "description": "NIMA API base URL. Reads NIMA_API_URL env var when this is unset; the plugin throws at load time if neither is provided."
       },
       "topK": {
         "type": "integer",
@@ -118,8 +118,7 @@
       },
       "identityName": {
         "type": "string",
-        "default": "nova",
-        "description": "Identity name for affect state persistence"
+        "description": "Identity name for affect state persistence. Reads NIMA_IDENTITY_NAME / NIMA_BOT_DISPLAY_NAME env vars when unset; affect persistence is disabled (with a warning) if all sources are unset. Never default to a specific bot name here — that bakes one bot's identity into infra that runs on every machine."
       },
       "baseline": {
         "description": "Affect baseline: archetype name (string) or 7-element array"

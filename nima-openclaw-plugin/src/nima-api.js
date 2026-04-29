@@ -9,7 +9,10 @@
  * Co-Authored-By: Nova <nova@nova.ai>
  */
 
-const DEFAULT_BASE_URL = "http://localhost:8766";
+// No string fallback for the base URL — read NIMA_API_URL or fail loud at
+// createNimaApi(). Hardcoding localhost here used to silently break clients
+// whose NIMA API runs over Tailscale or on a non-default port.
+const DEFAULT_BASE_URL = process.env.NIMA_API_URL || null;
 const DEFAULT_TOP_K = 7;
 const DEFAULT_MEMORY_TYPES = ["episodic", "semantic", "profile", "case", "skill"];
 const DEFAULT_RETRIEVE_METHOD = "hebbian_rrf";
@@ -135,7 +138,14 @@ async function fetchWithRetry(url, options, breaker, retries = MAX_RETRIES) {
  * @returns {{ retrieve, memorize, getProfile, health }}
  */
 export function createNimaApi(config = {}) {
-  const baseUrl = (config.baseUrl || DEFAULT_BASE_URL).replace(/\/$/, "");
+  const resolved = config.baseUrl || DEFAULT_BASE_URL;
+  if (!resolved) {
+    throw new Error(
+      "createNimaApi: NIMA_API_URL is not set and no baseUrl was provided in plugin config. "
+      + "Set NIMA_API_URL in ~/.nima/.env (e.g. http://127.0.0.1:8766)."
+    );
+  }
+  const baseUrl = resolved.replace(/\/$/, "");
   const defaultTopK = config.topK ?? DEFAULT_TOP_K;
   const defaultTypes = config.memoryTypes ?? DEFAULT_MEMORY_TYPES;
   const defaultMethod = config.retrieveMethod ?? DEFAULT_RETRIEVE_METHOD;

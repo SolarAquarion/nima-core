@@ -44,34 +44,59 @@ def reset_schema_init_cache() -> None:
 
 logger = logging.getLogger(__name__)
 
+# sqlean is REQUIRED. It used to be optional with a stdlib sqlite3 fallback,
+# but the fallback caused subtle production failures: stdlib sqlite3 has
+# different locking semantics, lacks the FTS5 tokenizers NIMA depends on,
+# and silently degrades retrieval quality. Bots running the fallback path
+# were the dominant source of "DB locks on other bots" reports. Failing
+# loud at import is the only honest behavior.
 try:
     import sqlean
     import sqlean.extensions as _sqlean_ext
+except ImportError as _exc:
+    raise ImportError(
+        "nima_core requires sqlean.py. Install it with:\n"
+        "    uv pip install sqlean.py\n"
+        "or:\n"
+        "    python3 -m pip install sqlean.py\n\n"
+        "There is no stdlib-sqlite3 fallback — stdlib sqlite3 lacks the "
+        "FTS5 tokenizers and locking semantics NIMA's retrieval pipeline "
+        "depends on, and falling back silently is what caused the recurring "
+        "'DB locks' reports across the fleet."
+    ) from _exc
 
-    # Enable sqlean extensions ONCE at import time. Previously
-    # ``get_unified_conn`` called ``_sqlean_ext.enable_all()`` on every
-    # connection open, which mutates SQLite's global extension registry.
-    # When another thread had an active FTS5 query in flight, the
-    # registry mutation corrupted its cursor state and produced a bus
-    # error. Calling it once at import ensures the global state is
-    # stable by the time any query runs.
-    try:
-        _sqlean_ext.enable_all()
-    except Exception:  # pragma: no cover
-        pass
-    _HAS_SQLEAN = True
-except ImportError:
-    sqlean = None  # type: ignore[assignment]
-    _sqlean_ext = None  # type: ignore[assignment]
-    _HAS_SQLEAN = False
+# Enable sqlean extensions ONCE at import time. Previously
+# ``get_unified_conn`` called ``_sqlean_ext.enable_all()`` on every
+# connection open, which mutates SQLite's global extension registry.
+# When another thread had an active FTS5 query in flight, the registry
+# mutation corrupted its cursor state and produced a bus error. Calling
+# it once at import ensures the global state is stable by the time any
+# query runs.
+try:
+    _sqlean_ext.enable_all()
+except Exception:  # pragma: no cover
+    pass
 
+# sqlite_vec is REQUIRED for vector retrieval. Same rationale — a silent
+# fallback to "no vector search" produces opaque retrieval-quality
+# regressions that are hard to debug.
 try:
     import sqlite_vec
+except ImportError as _exc:
+    raise ImportError(
+        "nima_core requires sqlite-vec. Install it with:\n"
+        "    uv pip install sqlite-vec\n"
+        "or:\n"
+        "    python3 -m pip install sqlite-vec\n\n"
+        "Vector retrieval is the load-bearing path for /retrieve; there "
+        "is no fallback."
+    ) from _exc
 
-    _HAS_SQLITE_VEC = True
-except ImportError:
-    sqlite_vec = None  # type: ignore[assignment]
-    _HAS_SQLITE_VEC = False
+# Compatibility export: nima_core.cognition.rrf_retriever and other
+# modules import _HAS_SQLITE_VEC from here to gate their vec paths.
+# Now that the import is required, the value is always True — but the
+# symbol must remain so existing importers don't break at import time.
+_HAS_SQLITE_VEC = True
 
 from nima_core.config import NIMA_HOME as _CFG_NIMA_HOME, NIMA_DB_PATH as _CFG_DB_PATH  # noqa: E402
 from nima_core.storage.db_health import (  # noqa: E402
@@ -362,21 +387,11 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
     path.parent.mkdir(parents=True, exist_ok=True)
     path_key = str(path)
 
-    if _HAS_SQLEAN:
-        # _sqlean_ext.enable_all() is called ONCE at module-import
-        # time (see top of file). Do NOT call it here — it races
-        # with in-flight FTS5 queries on other threads.
-        connect = getattr(sqlean, "connect")
-        conn = _CheckpointOnCloseConn(connect(str(path)))
-    else:
-        _log.warning(
-            "sqlean not available — falling back to stdlib sqlite3 "
-            "(FTS tokenizers and other extensions will be limited)"
-        )
-        # Wrap in _StdlibConnWrapper so _nima_db_path can be stamped —
-        # stdlib Connection rejects attribute assignment AND weak
-        # references, so a wrapper is the only reliable path.
-        conn = _StdlibConnWrapper(_stdlib_sqlite3.connect(str(path)))
+    # sqlean is required (enforced at module-import). _sqlean_ext.enable_all()
+    # was called ONCE at module-import time (see top of file). Do NOT call it
+    # here — it races with in-flight FTS5 queries on other threads.
+    connect = getattr(sqlean, "connect")
+    conn = _CheckpointOnCloseConn(connect(str(path)))
 
     # Stamp the db_path so write helpers can pass it to
     # with_writer_lock(db_path=...) via db_health.db_path_of(conn). Both
@@ -393,15 +408,11 @@ def get_unified_conn(db_path: str | Path | None = None) -> Any:
     # when the env var is unset.
     install_drift_detector(conn)
 
-    if _HAS_SQLITE_VEC:
-        with _EXTENSION_LOAD_LOCK:
-            conn.enable_load_extension(True)
-            sqlite_vec.load(conn)
-            conn.enable_load_extension(False)
-    else:
-        _log.warning(
-            "sqlite_vec not available — vector similarity search disabled"
-        )
+    # sqlite_vec is required (enforced at module-import).
+    with _EXTENSION_LOAD_LOCK:
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
 
     if path_key not in _SCHEMA_INITIALIZED_PATHS:
         with _SCHEMA_INIT_LOCK:
@@ -1135,13 +1146,12 @@ def _create_schema(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_response_patterns_topic ON response_patterns(context_topic);
     """)
 
-    # Vector table — created separately (sqlite-vec syntax)
-    # memory_id corresponds to memory_nodes(id), enforced by application
-    if _HAS_SQLITE_VEC:
-        conn.execute("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
-            USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768])
-        """)
+    # Vector table — created separately (sqlite-vec syntax).
+    # memory_id corresponds to memory_nodes(id), enforced by application.
+    conn.execute("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec
+        USING vec0(memory_id INTEGER PRIMARY KEY, embedding float[768])
+    """)
     conn.commit()
 
 
@@ -1204,11 +1214,9 @@ def insert_memory_vec(conn: Any, memory_id: int, embedding_blob: bytes) -> None:
     """Insert or update the vector index entry for a memory node.
 
     Called at store time so that every memory with an embedding gets a
-    corresponding row in the ``memories_vec`` virtual table.  Silently
-    no-ops when *sqlite_vec* is not installed.
+    corresponding row in the ``memories_vec`` virtual table. sqlite_vec is
+    a hard import requirement (see top of module), so this always executes.
     """
-    if not _HAS_SQLITE_VEC:
-        return
     conn.execute(
         "INSERT OR REPLACE INTO memories_vec (memory_id, embedding) VALUES (?, ?)",
         (memory_id, embedding_blob),
@@ -1264,7 +1272,7 @@ def unified_retrieve(
     limit: int = 7,
 ) -> list[dict]:
     """Reciprocal Rank Fusion retrieval: vector + FTS combined."""
-    if query_vec is not None and _HAS_SQLITE_VEC:
+    if query_vec is not None:
         vec_bytes = struct.pack(f"{len(query_vec)}f", *query_vec)
         vec_rows = conn.execute(
             """

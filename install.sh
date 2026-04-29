@@ -717,15 +717,15 @@ MSGS = {
     300, None
   ),
   "nima-precognition-miner": (
-    f"Run NIMA precognition mining. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 -m nima_core.precognition mine. "
+    f"Run NIMA precognition mining. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 -m nima_core.precognition scan. "
     f"If output contains \"status\": \"no_signal\", output NOTHING and stop. Otherwise report patterns generated.",
     120, None
   ),
   "nima-precognitive-actions": (
-    f"Run NIMA precognitive actions preparation. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 "
-    f"-m nima_core.cognition.precog_actions prepare. "
-    f"If output contains \"status\": \"no_signal\" or \"status\": \"no_predictions\", output NOTHING and stop. "
-    f"Otherwise report winning tier, recommended model, mood, and actions completed.",
+    f"Run NIMA precognitive briefing. Execute: NIMA_LLM_MODEL=$NIMA_LLM_MODEL NIMA_LLM_API_KEY=$NIMA_LLM_API_KEY NIMA_LLM_PROVIDER=$NIMA_LLM_PROVIDER NIMA_LLM_BASE_URL=$NIMA_LLM_BASE_URL {p}/.venv/bin/python3 "
+    f"-c \"from nima_core.precognition import NimaPrecognition; print(NimaPrecognition().inject('') or 'NO_SIGNAL')\". "
+    f"If output is 'NO_SIGNAL' or empty, output NOTHING and stop. "
+    f"Otherwise report the briefing — the surfaced follow-up items (unfinished work, blockers, open threads).",
     120, 300000
   ),
   "nima-delta-scorer": (
@@ -1198,10 +1198,30 @@ if [ -d "$HOME/.hermes/plugins" ] || [ -d "$HOME/.hermes" ]; then
     echo "   ℹ️  Add 'memory:\\n  provider: nima' to ~/.hermes/config.yaml"
 fi
 
-# Run doctor.sh to verify everything
+# Run doctor in strict mode as the install gate. Diagnostics is the single
+# source of truth for "is this install healthy" — if it reports any error,
+# the install is not done. We deliberately do not declare 🎉 success in that
+# case; operators should fix the reported issues and re-run doctor.
 echo ""
 echo "🩺 Running full health check..."
-bash scripts/doctor.sh 2>&1 | tail -20
+if bash scripts/doctor.sh --strict; then
+    DOCTOR_RC=0
+else
+    DOCTOR_RC=$?
+fi
+
+if [ "$DOCTOR_RC" -ne 0 ]; then
+    echo ""
+    echo "❌ Installation incomplete — diagnostics reported errors above."
+    echo "   Fix the items marked ❌, then re-run:"
+    echo "     bash scripts/doctor.sh --strict"
+    echo ""
+    echo "   For more detail on a single check:"
+    echo "     bash scripts/doctor.sh <check.name>"
+    echo "   List all check names:"
+    echo "     bash scripts/doctor.sh --list"
+    exit "$DOCTOR_RC"
+fi
 
 # Post-install
 echo ""
