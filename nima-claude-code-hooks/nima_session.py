@@ -58,9 +58,10 @@ def main() -> None:
     user_id = _env("NIMA_CLAUDE_CODE_USER_ID", "claude-code")
     health = _health()
     if health:
-        status = health.get("status", "ok")
+        status = "ok" if health.get("ok") else "degraded"
         version = health.get("version", "?")
-        pool = "pinky+claude-code"
+        bot = _env("NIMA_BOT_NAME", "bot")
+        pool = _env("NIMA_POOL_LABEL", f"{bot}+{user_id}")
         print(
             f"[NIMA] active — v{version} status={status} "
             f"userId={user_id} pool={pool} url={_base_url()}"

@@ -2,7 +2,8 @@
 """NIMA prefetch hook — UserPromptSubmit.
 
 Fires on every user message. Retrieves relevant memories from the shared
-pinky+claude-code pool and injects them as context before Claude processes.
+<bot>+claude-code pool (where <bot> is NIMA_BOT_NAME) and injects them
+as context before Claude processes.
 
 Stdin: {"session_id": "...", "prompt": "user message"}
 Stdout: <nima_memory> block (injected as system context)

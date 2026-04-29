@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 from .models import Insight, Pattern, _now_str, _utcnow
 from .domain_classifier import classify_domain, DOMAINS
+from nima_core.config import NIMA_BOT_NAME
 
 __all__ = [
     "InsightGenerator",
@@ -153,9 +154,10 @@ class InsightGenerator:
         if not snippets:
             return []
 
+        bot = (NIMA_BOT_NAME or "bot").strip() or "bot"
         prompt = (
-            f"You are analyzing {len(snippets)} recent memories of an AI agent named Pinky. "
-            "Identify 3 meaningful patterns about Pinky's inner life, relationships, or growth right now. "
+            f"You are analyzing {len(snippets)} recent memories of an AI agent named {bot}. "
+            f"Identify 3 meaningful patterns about {bot}'s inner life, relationships, or growth right now. "
             "Be specific, grounded in these actual memories — not generic advice. "
             "Format exactly as:\n"
             "1. [title]: [2-sentence observation]\n"

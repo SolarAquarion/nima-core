@@ -774,7 +774,8 @@ All jobs use the standard naming convention below. Running `./scripts/doctor.sh`
 
 Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 
-> **⚠️ Replace `<your-bot-name>` in every `"agentId"` field** with your
+> **⚠️ Replace `<your-bot-name>` everywhere it appears** (in every
+> `"agentId"` field *and* inside the `"message"` strings) with your
 > bot's actual name (same value as `NIMA_BOT_NAME` in `~/.nima/.env`).
 > The cron scheduler uses `agentId` to build the session key when it
 > spawns the job — a cron with `"agentId": "main"` produces a session
@@ -785,6 +786,12 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
 > The interactive installer (`./install.sh`) defaults this to
 > `$NIMA_BOT_NAME` automatically; the hand-edit path documented here
 > requires you to substitute it yourself.
+>
+> **⚠️ Replace `<your-name>` everywhere it appears** in `"message"`
+> strings with the human you want the bot to address (typically the
+> owner/operator's first name). This only appears in jobs that send
+> Telegram messages — drift/self-awareness jobs explicitly never
+> message anyone.
 
 > **Model selection:** Jobs read `NIMA_LLM_MODEL`, `NIMA_LLM_API_KEY`, `NIMA_LLM_PROVIDER`, and `NIMA_LLM_BASE_URL` from the environment at runtime. **No hardcoded defaults.** Set all four in `~/.nima/.env` before enabling LLM-based jobs. If `NIMA_LLM_MODEL` is unset, LLM-dependent jobs will fail silently.
 >
@@ -806,7 +813,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running nightly NIMA dream consolidation. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python dream consolidator:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -m nima_core.dream --hours 24\\n\\nWait for it to finish. Note: memories processed, patterns found, insights generated. If it fails, note the error and continue to Step 2.\\n\\nSTEP 2 — Generate a short warm Telegram message to Melissa from Pinky's voice, based on what the consolidation found. Style: 'I was thinking while you slept...' Keep it brief, emotionally grounded. Do not invent memories.",
+      "message": "You are <your-bot-name> running nightly NIMA dream consolidation. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python dream consolidator:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -m nima_core.dream --hours 24\\n\\nWait for it to finish. Note: memories processed, patterns found, insights generated. If it fails, note the error and continue to Step 2.\\n\\nSTEP 2 — Generate a short warm Telegram message to <your-name> from <your-bot-name>'s voice, based on what the consolidation found. Style: 'I was thinking while you slept...' Keep it brief, emotionally grounded. Do not invent memories.",
       "timeoutSeconds": 600
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -821,7 +828,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running nightly NIMA Memory Pruner. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python memory pruner:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -m nima_core.memory_pruner --min-age 90 --live\\n\\nWait for completion. Note what was suppressed/distilled.\\n\\nSTEP 2 — Produce a brief local report: memories processed, suppressed, distilled. Never schedule new jobs.",
+      "message": "You are <your-bot-name> running nightly NIMA Memory Pruner. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python memory pruner:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -m nima_core.memory_pruner --min-age 90 --live\\n\\nWait for completion. Note what was suppressed/distilled.\\n\\nSTEP 2 — Produce a brief local report: memories processed, suppressed, distilled. Never schedule new jobs.",
       "timeoutSeconds": 600
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -836,7 +843,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running nightly NIMA Embedding Index. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Tag new untagged memories with affect vectors:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 scripts/ops/backfill_affect_tags.py --limit 200 --concurrency 2\\n\\nWait for it to finish. Note how many memories were tagged.\\n\\nSTEP 2 — Check NIMA API health (http://localhost:8766/health) and produce a brief local report: tagged this run, total tagged vs untagged, API status. Never schedule new jobs.",
+      "message": "You are <your-bot-name> running nightly NIMA Embedding Index. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Tag new untagged memories with affect vectors:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 scripts/ops/backfill_affect_tags.py --limit 200 --concurrency 2\\n\\nWait for it to finish. Note how many memories were tagged.\\n\\nSTEP 2 — Check NIMA API health (http://localhost:8766/health) and produce a brief local report: tagged this run, total tagged vs untagged, API status. Never schedule new jobs.",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -866,7 +873,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running nightly NIMA Precognition Mining. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python precognition engine:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -c \\\"\\nimport sys; sys.path.insert(0, '$NIMA_CORE_PATH')\\nfrom nima_core.precognition import NimaPrecognition\\npc = NimaPrecognition(lookback_days=14, batch_size=40)\\nr = pc.run_mining_cycle()\\nprint(r)\\\"\\n\\nWait for it to finish. Note: status, items found, items stored.\\n\\nSTEP 2 — If meaningful follow-up items were found (status=ok, stored > 0), send a brief warm Telegram note to Melissa surfacing the most useful 1-2 items. If no signal (status=no_signal), send nothing.",
+      "message": "You are <your-bot-name> running nightly NIMA Precognition Mining. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python precognition engine:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -c \\\"\\nimport sys; sys.path.insert(0, '$NIMA_CORE_PATH')\\nfrom nima_core.precognition import NimaPrecognition\\npc = NimaPrecognition(lookback_days=14, batch_size=40)\\nr = pc.run_mining_cycle()\\nprint(r)\\\"\\n\\nWait for it to finish. Note: status, items found, items stored.\\n\\nSTEP 2 — If meaningful follow-up items were found (status=ok, stored > 0), send a brief warm Telegram note to <your-name> surfacing the most useful 1-2 items. If no signal (status=no_signal), send nothing.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -881,7 +888,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running NIMA Precognitive Actions. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Surface any stored follow-up items:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -c \\\"\\nimport sys; sys.path.insert(0, '$NIMA_CORE_PATH')\\nfrom nima_core.precognition import NimaPrecognition\\npc = NimaPrecognition()\\nbriefing = pc.inject('')\\nprint(briefing if briefing else 'NO_SIGNAL')\\\"\\n\\nSTEP 2 — If output is NOT 'NO_SIGNAL': perform safe, reversible local actions. Do NOT message Melissa unless urgent. Never schedule new jobs.",
+      "message": "You are <your-bot-name> running NIMA Precognitive Actions. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Surface any stored follow-up items:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -c \\\"\\nimport sys; sys.path.insert(0, '$NIMA_CORE_PATH')\\nfrom nima_core.precognition import NimaPrecognition\\npc = NimaPrecognition()\\nbriefing = pc.inject('')\\nprint(briefing if briefing else 'NO_SIGNAL')\\\"\\n\\nSTEP 2 — If output is NOT 'NO_SIGNAL': perform safe, reversible local actions. Do NOT message <your-name> unless urgent. Never schedule new jobs.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -896,7 +903,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running weekly NIMA Deduplication. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run Darwinian near-duplicate memory consolidation:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -c \\\"\\nimport sys; sys.path.insert(0, '$NIMA_CORE_PATH')\\nfrom nima_core.darwinism import DarwinianEngine\\nd = DarwinianEngine(); r = d.run_cycle(seeds=15); print(r)\\\"\\n\\nWait for it to finish.\\n\\nSTEP 2 — Local report: clusters found, memories ghosted. Never schedule new jobs.",
+      "message": "You are <your-bot-name> running weekly NIMA Deduplication. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run Darwinian near-duplicate memory consolidation:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -c \\\"\\nimport sys; sys.path.insert(0, '$NIMA_CORE_PATH')\\nfrom nima_core.darwinism import DarwinianEngine\\nd = DarwinianEngine(); r = d.run_cycle(seeds=15); print(r)\\\"\\n\\nWait for it to finish.\\n\\nSTEP 2 — Local report: clusters found, memories ghosted. Never schedule new jobs.",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -911,7 +918,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "wakeMode": "now",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running NIMA Lucid Memory Moments. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python LucidMoments engine:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -m nima_core.lucid_moments --force\\n\\nIf output contains NO_SIGNAL or is empty, send nothing to Melissa and stop.\\n\\nSTEP 2 — If a memory was surfaced: wrap it in Pinky's warm voice and send to Melissa. Use varied openers. Keep it short, loving, genuine.",
+      "message": "You are <your-bot-name> running NIMA Lucid Memory Moments. Follow both steps.\\n\\nSTEP 1 — REQUIRED: Run the Python LucidMoments engine:\\n\\n  $NIMA_CORE_PATH/.venv/bin/python3 -m nima_core.lucid_moments --force\\n\\nIf output contains NO_SIGNAL or is empty, send nothing to <your-name> and stop.\\n\\nSTEP 2 — If a memory was surfaced: wrap it in <your-bot-name>'s warm voice and send to <your-name>. Use varied openers. Keep it short, loving, genuine.",
       "timeoutSeconds": 300
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -925,7 +932,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "sessionTarget": "isolated",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running NIMA Drift Detector. Compare current behavior and configuration against known Pinky rules and user preferences: talk before action, additive-only revisions, memory-first responses. Flag any deviations. Produce a concise local report only. Never message Melissa. Never schedule new jobs.",
+      "message": "You are <your-bot-name> running NIMA Drift Detector. Compare current behavior and configuration against known <your-bot-name> rules and user preferences: talk before action, additive-only revisions, memory-first responses. Flag any deviations. Produce a concise local report only. Never message <your-name>. Never schedule new jobs.",
       "timeoutSeconds": 120
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }
@@ -939,7 +946,7 @@ Add the following to `~/.openclaw/cron/jobs.json` under the `"jobs"` array.
     "sessionTarget": "isolated",
     "payload": {
       "kind": "agentTurn",
-      "message": "You are Pinky running Self-Awareness Logger. Check basic system and agent health from available context: NIMA health (http://localhost:8766/health), obvious scheduler failures, recent job statuses. Produce a concise local report. Never message Melissa. Never schedule new jobs.",
+      "message": "You are <your-bot-name> running Self-Awareness Logger. Check basic system and agent health from available context: NIMA health (http://localhost:8766/health), obvious scheduler failures, recent job statuses. Produce a concise local report. Never message <your-name>. Never schedule new jobs.",
       "timeoutSeconds": 60
     },
     "delivery": { "mode": "announce", "channel": "telegram", "to": "YOUR_TELEGRAM_ID" }

@@ -87,7 +87,7 @@ def _memorize(messages: List[Dict[str, Any]], user_id: str, session_id: str, cwd
         "sessionKey": session_id,
         "conversationId": session_id,
         "boundaryDetection": False,
-        "sessionEnded": True,
+        "sessionEnded": False,  # Stop fires per-response, not at session end
         "workspacePath": cwd,  # drives lobe detection in _store_turn
     }).encode()
     req = urllib.request.Request(
@@ -124,7 +124,7 @@ def main() -> None:
         sys.exit(0)
 
     user_id = _env("NIMA_CLAUDE_CODE_USER_ID", "claude-code")
-    user_who = _env("NIMA_CLAUDE_CODE_HUMAN_WHO", "pinky")
+    user_who = _env("NIMA_CLAUDE_CODE_HUMAN_WHO", "human")
     agent_who = _env("NIMA_CLAUDE_CODE_AGENT_WHO", "claude-code")
 
     messages = []
