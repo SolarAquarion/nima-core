@@ -103,16 +103,20 @@ _MIGRATIONS: List[NimaMigration] = [
         name="normalize_extraction_status",
         module="nima_core.storage.migrations.009_normalize_extraction_status",
     ),
-    NimaMigration(
-        version=10,
-        name="migrate_lilu_to_pinky",
-        module="nima_core.storage.migrations.010_migrate_lilu_to_pinky",
-    ),
-    NimaMigration(
-        version=11,
-        name="setup_agent_user_groups",
-        module="nima_core.storage.migrations.011_setup_agent_user_groups",
-    ),
+    # Versions 10 and 11 were bot-specific (migrate_lilu_to_pinky,
+    # setup_agent_user_groups with hardcoded pinky↔claude-code grants).
+    # Removed in favor of `scripts/setup_sibling_namespaces.py` which
+    # configures these per-install for any bot.
+    #
+    # The version numbers stay PERMANENTLY RESERVED — do NOT reuse them
+    # for new migrations. Existing DBs that ran 010/011 before they were
+    # removed have rows in `nima_schema_version` for versions 10 and 11.
+    # If a future migration claims one of those slots, `get_pending()`
+    # will see version=N already in the version table and silently skip
+    # it on every previously-seeded DB. The new migration would then run
+    # on greenfield installs but never on pre-existing ones — a corruption
+    # mode that would only surface when behavior diverges between old
+    # and new deployments. New migrations must use version >= 13.
     NimaMigration(
         version=12,
         name="normalize_affective_tags_column",
