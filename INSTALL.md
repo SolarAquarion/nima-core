@@ -349,6 +349,77 @@ capture them with per-subagent authorship, set:
 Each subagent's turn lands with `who="subagent-<short-id>"` derived
 from its `sessionKey` or workspace directory.
 
+### Sibling-agent namespace separation (per-agent pools)
+
+By default the plugin writes every memorize call under a single
+`userId` (the bot's name). When you run multiple **sibling agents** in
+the same OpenClaw gateway — i.e. additional agent ids registered in
+`openclaw.json` alongside your primary bot — you can give each of them
+their own NIMA namespace.
+
+> Examples below use `<your-bot>` for your primary bot's name (the value
+> of `NIMA_BOT_NAME`) and `<sibling-1>`, `<sibling-2>`, … for the other
+> agent ids you've registered in `openclaw.json` under `agents`. Substitute
+> with your actual ids.
+
+**Quick path — one-shot helper:**
+
+```bash
+# Discovers sibling agents from openclaw.json, adds the user_groups
+# grants, and prints the userIdByAgent block to paste into openclaw.json.
+# Always bridges 'claude-code' (the external coding-agent namespace) too;
+# pass --no-external to skip, or --extra opencode --extra cursor to add more.
+python3 scripts/setup_sibling_namespaces.py --primary "$NIMA_BOT_NAME"
+```
+
+**Manual path — `userIdByAgent` plugin config:**
+
+```json
+{
+  "nima-openclaw-plugin": {
+    "userId": "<your-bot>",
+    "userIdByAgent": {
+      "main":        "<your-bot>",
+      "<sibling-1>": "<sibling-1>",
+      "<sibling-2>": "<sibling-2>",
+      "<sibling-3>": "<sibling-3>"
+    }
+  }
+}
+```
+
+The plugin parses `ctx.sessionKey` (which OpenClaw sets to
+`agent:<agentId>:<rest>` per spawned agent) and looks up `<agentId>` in
+the `userIdByAgent` map. Mapped → mapped value wins. Unmapped → the raw
+`<agentId>` becomes the namespace (pass-through). When the sessionKey
+doesn't match `agent:<id>:` at all (CLI direct invocations, hub
+callbacks), the resolver falls through to `userId`. Note: the
+`"main": "<your-bot>"` row is a translation — OpenClaw uses `main` as
+the default agent slot, and this row routes its writes into your
+human-meaningful bot namespace.
+
+**To bridge those per-agent pools back together** so retrieval still
+sees everyone's memories, add bidirectional `user_groups` rows. For
+example, to let `<your-bot>` read everything sibling agents write and
+vice-versa:
+
+```sql
+-- run in ~/.nima/memory/nima.db
+INSERT OR IGNORE INTO user_groups (user_id, group_namespace, role, joined_at)
+VALUES ('<your-bot>', '<sibling-1>', 'member', datetime('now')),
+       ('<sibling-1>', '<your-bot>', 'member', datetime('now')),
+       ('<your-bot>', '<sibling-2>', 'member', datetime('now')),
+       ('<sibling-2>', '<your-bot>', 'member', datetime('now')),
+       ('<your-bot>', '<sibling-3>', 'member', datetime('now')),
+       ('<sibling-3>', '<your-bot>', 'member', datetime('now'));
+```
+
+> **Note:** This is a write-side change only — historic rows already
+> stored under `<your-bot>` stay under `<your-bot>`. Once a sibling
+> agent starts writing into its own namespace, those rows live there
+> permanently (revert paths require a SQL
+> `UPDATE memory_nodes SET namespace=...`).
+
 ### Retrieval by author
 
 `/retrieve` already returns `who` on every result (no request change

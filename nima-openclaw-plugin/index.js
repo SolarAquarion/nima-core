@@ -18,7 +18,7 @@
 
 import { createNimaApi } from "./src/nima-api.js";
 import { format } from "./src/formatter.js";
-import { toNimaMessages, toNimaToolCalls, subagentIdFrom } from "./src/message-utils.js";
+import { toNimaMessages, toNimaToolCalls, subagentIdFrom, namespaceFromAgent } from "./src/message-utils.js";
 import { execFileSync, execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -638,7 +638,7 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
           topK: cfg.topK,
           types: cfg.memoryTypes,
           method: cfg.retrieveMethod,
-          userId: cfg.userId,
+          userId: namespaceFromAgent(ctx, cfg.userIdByAgent || {}) || cfg.userId || ctx.userId || ctx.senderId,
         });
         if (!memories || memories.length === 0) return prompt;
         // Wire Issue 1: pass formatMode so format() uses formatStructured internally
@@ -689,7 +689,7 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
         const result = await nimaApi.memorize({
           messages: nimaMessages,
           toolCalls: nimaToolCalls,
-          userId: cfg.userId || ctx.userId || ctx.senderId,
+          userId: namespaceFromAgent(ctx, cfg.userIdByAgent || {}) || cfg.userId || ctx.userId || ctx.senderId,
           sessionKey: ctx.sessionKey,
           conversationId: ctx.conversationId || ctx.channelId,
           workspacePath: workspacePath,
@@ -758,7 +758,7 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
         try {
           const result = await nimaApi.memorize({
             messages: [msg],
-            userId: cfg.userId || ctx.userId || ctx.senderId,
+            userId: namespaceFromAgent(ctx, cfg.userIdByAgent || {}) || cfg.userId || ctx.userId || ctx.senderId,
             sessionKey: ctx.sessionKey,
             conversationId: ctx.conversationId || ctx.channelId,
             workspacePath: deriveWorkspaceFromContext(ctx),
@@ -837,7 +837,7 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
           topK: cfg.topK,
           types: cfg.memoryTypes,
           method: cfg.retrieveMethod,
-          userId: cfg.userId,
+          userId: namespaceFromAgent(ctx, cfg.userIdByAgent || {}) || cfg.userId || ctx.userId || ctx.senderId,
         });
         if (!memories || memories.length === 0) return;
         const block = format(memories, { title: `NIMA RECALL — ${memories.length} memor${memories.length === 1 ? "y" : "ies"}`, formatMode: cfg.formatMode || "hybrid" });
@@ -894,7 +894,7 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
         const result = await nimaApi.memorize({
           messages: nimaMessages,
           toolCalls: nimaToolCalls,
-          userId: cfg.userId || ctx.userId || ctx.senderId,
+          userId: namespaceFromAgent(ctx, cfg.userIdByAgent || {}) || cfg.userId || ctx.userId || ctx.senderId,
           sessionKey: ctx.sessionKey,
           conversationId: ctx.conversationId || ctx.channelId,
           workspacePath: workspacePath,

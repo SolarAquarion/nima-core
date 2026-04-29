@@ -66,7 +66,13 @@
         "default": "hebbian_rrf"
       },
       "userId": {
-        "type": "string"
+        "type": "string",
+        "description": "Default NIMA namespace for memorize+retrieve. Used only when ctx.sessionKey does NOT match the `agent:<id>:` grammar (e.g. CLI direct invocations, hub callbacks). Once a sessionKey carries an agent prefix, the resolver derives the namespace from that agentId — applying userIdByAgent if mapped, otherwise passing the raw agentId through as the namespace. So userId does not act as a fallback for unmapped agents."
+      },
+      "userIdByAgent": {
+        "type": "object",
+        "additionalProperties": { "type": "string" },
+        "description": "Per-agent NIMA namespace overrides keyed by the agent slot id from openclaw.json (e.g. {\"main\": \"<your-bot>\", \"<sibling-id>\": \"<sibling-id>\"}). The resolver parses `agent:<id>:` from ctx.sessionKey and looks up <id> in this map. If the id has an entry the mapped value wins; if it has NO entry the raw <id> becomes the namespace (pass-through, not a fallback to userId). To force an unmapped agent through to userId, set its entry to an empty string. Pre-emptive bidirectional grants in user_groups bridge namespaces back together at retrieve time. Operators must substitute their own ids — this plugin ships no per-install defaults."
       },
       "skipSubagents": {
         "type": "boolean",

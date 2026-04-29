@@ -93,6 +93,38 @@ export function subagentIdFrom(ctx) {
 }
 
 /**
+ * Derive the memory namespace (NIMA `userId`) from an agent's session key.
+ *
+ * OpenClaw's session keys follow the shape `agent:<agentId>:<rest>`, e.g.
+ * `agent:korben:cron:nightly:run:...` or `agent:main:telegram:direct:...`.
+ * Each sibling agent registered in `openclaw.json` (korben, ruby, vito,
+ * diva, ...) gets its own `<agentId>` slot, which gives us a deterministic
+ * way to route their writes into a per-agent NIMA namespace without
+ * needing per-workspace `.env` files (the plugin runs in the gateway
+ * process, so `process.env` can't differ per spawned agent).
+ *
+ * The optional `mapping` lets callers translate raw agent ids into
+ * different namespace names — most commonly to map `main` (OpenClaw's
+ * default agent id) to the human-meaningful bot name (e.g. `lilu`).
+ * Unknown agent ids pass through unchanged.
+ *
+ * @param {object} ctx
+ * @param {Record<string,string>} [mapping] - agentId → namespace overrides
+ * @returns {string|null} resolved namespace, or null if sessionKey doesn't
+ *   start with `agent:<id>:` (e.g. CLI direct invocations, hub callbacks)
+ */
+export function namespaceFromAgent(ctx, mapping = {}) {
+  const key = (ctx && ctx.sessionKey) || "";
+  const m = key.match(/^agent:([^:]+):/);
+  if (!m) return null;
+  const agentId = m[1];
+  if (mapping && Object.prototype.hasOwnProperty.call(mapping, agentId)) {
+    return mapping[agentId];
+  }
+  return agentId;
+}
+
+/**
  * Convert an array of OpenClaw tool-call events to NIMA ToolCallItem format.
  *
  * @param {object[]} toolCalls - OpenClaw tool call records from ctx.toolCalls
