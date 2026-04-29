@@ -120,7 +120,7 @@ def get_llm_config(
     return _openai_config(resolved.api_key, resolved.base_url, resolved.model)
 
 
-def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, timeout: int = 30, system: Optional[str] = None) -> Optional[str]:
+def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 4096, timeout: int = 120, system: Optional[str] = None) -> Optional[str]:
     endpoint = config.get("endpoint")
     if not endpoint:
         return None
@@ -175,8 +175,8 @@ def _do_llm_request(prompt: str, config: Dict[str, Any], max_tokens: int = 200, 
 def llm_complete(
     prompt: str,
     model: Optional[str] = None,
-    max_tokens: int = 2048,
-    timeout: int = 30,
+    max_tokens: int = 4096,
+    timeout: int = 120,
     system: Optional[str] = None,
     provider_override: Optional[str] = None,
     api_key: Optional[str] = None,
@@ -269,7 +269,7 @@ def llm_complete(
     return None
 
 
-def llm_complete_with_fallback(prompt: str, model: Optional[str] = None, max_tokens: int = 200, timeout: int = 30, system: Optional[str] = None) -> Optional[str]:
+def llm_complete_with_fallback(prompt: str, model: Optional[str] = None, max_tokens: int = 4096, timeout: int = 120, system: Optional[str] = None) -> Optional[str]:
     """Try auto-detected provider first, then explicit providers without duplicating request logic."""
     tried = set()
     for provider in (None, "openai", "anthropic"):

@@ -2266,7 +2266,19 @@ async def _llm_detect_affect(text: str) -> List[float]:
         '{"SEEKING":f,"RAGE":f,"FEAR":f,"LUST":f,"CARE":f,"PANIC":f,"PLAY":f} '
         f'Values 0.0-1.0. Text: "{text[:500]}"'
     )
-    payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
+    # Reasoning-class cloud models (e.g. deepseek-v4-flash:cloud) emit
+    # a `reasoning` preamble before content; defaults of 5s/10s/128 tokens
+    # truncated everything. Bump generously: 1024 tokens for reasoning +
+    # 7-affect JSON (some reasoning models emit several hundred tokens of
+    # rationale before the JSON), 120s urlopen for cloud round-trip, 130s
+    # outer wait_for so the inner urllib timeout fires first with a more
+    # specific error rather than asyncio's generic TimeoutError.
+    payload = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"num_predict": 1024, "temperature": 0.1},
+    }).encode()
 
     def _call_ollama() -> dict:
         req = urllib.request.Request(
@@ -2274,19 +2286,83 @@ async def _llm_detect_affect(text: str) -> List[float]:
             data=payload,
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             return json.loads(resp.read())
 
-    result = await asyncio.wait_for(asyncio.to_thread(_call_ollama), timeout=5.0)
+    result = await asyncio.wait_for(asyncio.to_thread(_call_ollama), timeout=130.0)
     response_text = result.get("response", "")
 
-    start = response_text.find("{")
-    end = response_text.rfind("}") + 1
-    if start == -1 or end == 0:
-        raise ValueError(f"No JSON object found in Ollama response: {response_text[:200]!r}")
-
-    vector_dict = json.loads(response_text[start:end])
+    vector_dict = _extract_affect_json_object(response_text)
     return [float(vector_dict.get(a, 0.0)) for a in _AFFECT_KEYS]
+
+
+def _extract_affect_json_object(response_text: str) -> dict:
+    """Find the affect JSON object in a (possibly reasoning-heavy) LLM response.
+
+    Reasoning-class models (deepseek, cogito, R1-style) emit a prose
+    preamble before the JSON answer, and that preamble routinely contains
+    braces — code samples, set literals, even nested JSON in quoted text.
+    The naïve `find('{') / rfind('}')` slice picks up the OUTERMOST braces
+    across the whole response, which captures any earlier brace as the
+    start point and yields invalid JSON.
+
+    Strategy:
+      1. If the entire response parses as JSON containing any affect key,
+         use that. (Covers tidy non-reasoning models.)
+      2. Otherwise scan from the LAST `}` backwards and find the matching
+         `{` by depth, then attempt to parse that span. If parsing fails,
+         keep walking back to find an earlier balanced span.
+
+    Raises ValueError if no balanced `{...}` parses to a dict that
+    contains ALL seven affect keys with numeric (int/float) values.
+    Partial dicts (e.g. `{"FEAR": 0.9}` from a truncated response) are
+    rejected so they can't slip through and get zero-filled into a
+    plausible-looking 7D vector at the call site, which would corrupt
+    affect tags written back to memory.
+    """
+    if not isinstance(response_text, str) or not response_text:
+        raise ValueError("Empty Ollama response")
+
+    def _is_complete_affect_dict(d: object) -> bool:
+        return (
+            isinstance(d, dict)
+            and all(k in d for k in _AFFECT_KEYS)
+            and all(isinstance(d[k], (int, float)) and not isinstance(d[k], bool) for k in _AFFECT_KEYS)
+        )
+
+    # Fast path — whole response is the JSON object.
+    try:
+        candidate = json.loads(response_text)
+        if _is_complete_affect_dict(candidate):
+            return candidate
+    except (json.JSONDecodeError, ValueError):
+        pass
+
+    # Slow path — depth-walk from the last `}` to find a balanced span.
+    last_close = response_text.rfind("}")
+    while last_close != -1:
+        depth = 0
+        for i in range(last_close, -1, -1):
+            c = response_text[i]
+            if c == "}":
+                depth += 1
+            elif c == "{":
+                depth -= 1
+                if depth == 0:
+                    span = response_text[i:last_close + 1]
+                    try:
+                        candidate = json.loads(span)
+                    except (json.JSONDecodeError, ValueError):
+                        break  # try an earlier `}` window
+                    if _is_complete_affect_dict(candidate):
+                        return candidate
+                    break
+        # Step left to find a prior `}` and try a shorter window.
+        last_close = response_text.rfind("}", 0, last_close)
+
+    raise ValueError(
+        f"No complete affect JSON object found in Ollama response: {response_text[:200]!r}"
+    )
 
 
 def _affect_valence_dominant(vector: List[float]) -> tuple[str, str]:

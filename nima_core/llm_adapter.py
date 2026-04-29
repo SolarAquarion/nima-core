@@ -165,8 +165,8 @@ class ProviderConfig:
     name: str
     model: str
     temperature: float = 0.1
-    max_tokens: int = 4096
-    timeout: int = 30
+    max_tokens: int = 8192
+    timeout: int = 120
     system_prompt_template: str = field(default_factory=lambda: _DEFAULT_SYSTEM_PROMPT)
 
 
@@ -483,7 +483,7 @@ Return ONLY valid JSON:
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.1,
-        max_tokens: int = 4096,  # restored from 2048 — 2048 risks truncating JSON and causing parse failures on larger ontologies
+        max_tokens: int = 8192,  # 8192 covers reasoning-model preamble + JSON; 4096 truncated cogito/deepseek output
         model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Pass messages to the LLM as a proper chat completion and return parsed JSON.
@@ -519,7 +519,7 @@ Return ONLY valid JSON:
                 prompt=user_content,
                 model=model,
                 max_tokens=max_tokens,
-                timeout=120,
+                timeout=300,
                 system=system_content,
             ),
             "chat_json LLM call",
@@ -548,8 +548,8 @@ Return ONLY valid JSON:
             response = llm_complete(
                 prompt=prompt,
                 model=model,
-                max_tokens=4096,
-                timeout=60,
+                max_tokens=8192,
+                timeout=300,
                 system="You are a named entity extraction system. Extract entities and relations from text. Output only valid JSON.",
             )
             if response:

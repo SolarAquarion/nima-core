@@ -103,9 +103,13 @@ class NERExtractor:
             {"role": "user", "content": user_msg},
         ]
 
-        # 2048 is ample for cloud models that return concise JSON;
-        # 4096 was needed for small local models prone to verbose output.
-        max_tokens = 2048
+        # 8192 fits reasoning-class cloud models (cogito-2.1:671b-cloud,
+        # deepseek-v4-flash:cloud) that emit a reasoning preamble before
+        # the entity JSON. The previous 2048 cap silently truncated
+        # reasoning-model responses mid-JSON and failed validation. Non-
+        # reasoning models that return concise JSON spend nowhere near
+        # the cap, so the bump costs nothing for them.
+        max_tokens = 8192
 
         last_error = None
         for attempt in range(self.max_retries + 1):
