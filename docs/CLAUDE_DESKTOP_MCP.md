@@ -31,12 +31,19 @@ nano ~/Library/Application\ Support/Claude/claude_desktop_config.json
       ],
       "env": {
         "NIMA_API_URL": "http://127.0.0.1:8766",
-        "NIMA_BOT_NAME": "your-username"
+        "NIMA_BOT_NAME": "your-bot-name",
+        "NIMA_HUMAN_WHO": "your-name",
+        "NIMA_AGENT_ID": "claude-desktop"
       }
     }
   }
 }
 ```
+
+The three identity vars do different jobs:
+- `NIMA_BOT_NAME` — memory **namespace owner**. Routes Claude Desktop's writes into the same pool as the rest of this operator's bot/agent traffic so retrieval can fuse across CLIs.
+- `NIMA_HUMAN_WHO` — canonical **human author** stamped on user-role rows. Must be set separately; the bot's name is never a valid fallback for the human's identity.
+- `NIMA_AGENT_ID` — author stamped on assistant-role rows (defaults to `claude-desktop`).
 
 **Windows:**
 ```json
@@ -49,7 +56,9 @@ nano ~/Library/Application\ Support/Claude/claude_desktop_config.json
       ],
       "env": {
         "NIMA_API_URL": "http://127.0.0.1:8766",
-        "NIMA_BOT_NAME": "lilu"
+        "NIMA_BOT_NAME": "your-bot-name",
+        "NIMA_HUMAN_WHO": "your-name",
+        "NIMA_AGENT_ID": "claude-desktop"
       }
     }
   }
@@ -81,7 +90,13 @@ The memory system helps maintain continuity across conversations. Treat it as es
 
 To use memory:
 - Recall: Call nima_recall with {"query": "what you're looking for"}
-- Store: Call nima_memorize with {"text": "key insight to remember", "role": "assistant", "memoryType": "episodic"}
+- Store: Call nima_memorize with {"text": "key insight to remember", "role": "assistant", "conversationId": "<stable-conversation-id>"}
+
+Pass the same conversationId across the back-and-forth turns of a
+single chat so NIMA's boundary-detection buffer flushes coherently.
+The 2-hour rolling dedup actually runs on `(namespace, hour-bucket,
+text)` — not on conversationId — so restating the same fact within
+the same hour will collapse regardless of which conversation it's in.
 ```
 
 ### 4. Verify MCP is Working

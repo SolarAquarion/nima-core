@@ -7,7 +7,9 @@
       ],
       "env": {
         "NIMA_API_URL": "http://127.0.0.1:8766",
-        "NIMA_BOT_NAME": "lilu"
+        "NIMA_BOT_NAME": "your-bot-name",
+        "NIMA_HUMAN_WHO": "your-name",
+        "NIMA_AGENT_ID": "claude-desktop"
       }
     }
   }

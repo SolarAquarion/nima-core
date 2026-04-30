@@ -17,8 +17,17 @@ Setup:
   3. Use system prompt to instruct Claude to call tools
 
 Environment:
-  NIMA_API_URL - NIMA API endpoint (default: http://127.0.0.1:8766)
-  NIMA_BOT_NAME - User ID for memories (default: $USER)
+  NIMA_API_URL    - NIMA API endpoint (default: http://127.0.0.1:8766)
+  NIMA_BOT_NAME   - Memory namespace owner (default: $USER). Used as
+                    `userId` on /memorize and /retrieve so Claude
+                    Desktop's writes land in the same pool as the rest
+                    of this operator's bot/agent traffic.
+  NIMA_HUMAN_WHO  - Canonical human author stamped on user-role rows.
+                    NEVER falls back to NIMA_BOT_NAME — that would
+                    attribute the human's prompts to the bot, breaking
+                    retrieval-by-author. Defaults to "human" if unset.
+  NIMA_AGENT_ID   - Author stamped on assistant-role rows
+                    (default: "claude-desktop").
 """
 
 from __future__ import annotations
@@ -37,13 +46,42 @@ _parsed = urllib.parse.urlparse(BASE_URL)
 if _parsed.scheme not in ("http", "https"):
     print(f"[nima-mcp] Invalid NIMA_API_URL scheme '{_parsed.scheme}': must be http or https", file=sys.stderr)
     sys.exit(1)
+# Memory namespace owner — drives `userId` on memorize/retrieve.
 DEFAULT_USER = os.environ.get("NIMA_BOT_NAME", os.environ.get("USER", "user"))
+# Canonical human-author identity. The bot's name MUST NEVER be the
+# fallback for the human's `who` column; mirrors the resolution shape
+# nima-codex-hooks and nima-claude-code-hooks already use.
+HUMAN_WHO = os.environ.get("NIMA_HUMAN_WHO", "human")
 AGENT_ID = os.environ.get("NIMA_AGENT_ID", "claude-desktop")
 TIMEOUT = 10
 
 
+def _execute_request(req: urllib.request.Request, endpoint: str) -> dict:
+    """Run a prepared urllib request and surface API error bodies.
+
+    Both helpers below delegate here. urllib's bare HTTPError
+    stringifies to just `HTTP Error 422` with no body — useless for
+    debugging — so we read the response body (capped at 500 chars)
+    and bake it into the raised RuntimeError so the tool result
+    surfaces the actual Pydantic validation failure or schema
+    mismatch downstream.
+    """
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:500]
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"HTTP {exc.code} from {endpoint}: {body or exc.reason}"
+        ) from exc
+
+
 def _post(endpoint: str, payload: dict) -> dict:
-    """Make POST request to NIMA API."""
+    """POST `payload` to the NIMA API. Returns the JSON response."""
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         f"{BASE_URL}{endpoint}",
@@ -51,15 +89,13 @@ def _post(endpoint: str, payload: dict) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        return json.loads(resp.read())
+    return _execute_request(req, endpoint)
 
 
 def _get(endpoint: str) -> dict:
-    """Make GET request to NIMA API."""
+    """GET an endpoint from the NIMA API. Returns the JSON response."""
     req = urllib.request.Request(f"{BASE_URL}{endpoint}", method="GET")
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        return json.loads(resp.read())
+    return _execute_request(req, endpoint)
 
 
 def handle_initialize(request_id: Any) -> dict:
@@ -99,17 +135,19 @@ def handle_tools_list(request_id: Any) -> dict:
                                 "type": "string",
                                 "enum": ["user", "assistant"],
                                 "default": "assistant",
-                                "description": "Who is storing this memory"
+                                "description": "Who is storing this memory: 'user' for human turns, 'assistant' for Claude's own"
                             },
                             "memoryType": {
                                 "type": "string",
-                                "enum": ["episodic", "semantic", "procedural", "insight", "decision"],
-                                "default": "episodic",
-                                "description": "Type of memory: episodic (event), semantic (fact), procedural (how-to), insight (discovery), decision (choice made)"
+                                "description": "Advisory tag for the operator's mental model (e.g., 'decision', 'insight', 'bugfix'). NIMA infers memory_type at ingest from the text itself, so this field is informational only — pass whatever fits, no fixed enum."
                             },
                             "sessionKey": {
                                 "type": "string",
-                                "description": "Optional session identifier"
+                                "description": "Optional session identifier. Pass the same value across a back-and-forth turn so input + output rows stay linked."
+                            },
+                            "conversationId": {
+                                "type": "string",
+                                "description": "Optional stable conversation id. Used by NIMA's boundary-detection buffer so a multi-turn topic flushes together; not the dedup key. (Dedup is `(namespace, hour-bucket, text)`.) Pass the same value across the same chat to keep its boundary buffer coherent."
                             }
                         },
                         "required": ["text"]
@@ -154,42 +192,76 @@ def handle_tools_list(request_id: Any) -> dict:
 
 
 def handle_nima_memorize(params: dict) -> dict:
-    """Store memory to NIMA."""
+    """Store memory to NIMA.
+
+    Author resolution:
+      - role='user'      → who = HUMAN_WHO   (NIMA_HUMAN_WHO env, NEVER the bot name)
+      - role='assistant' → who = AGENT_ID    (NIMA_AGENT_ID env, default 'claude-desktop')
+
+    `memoryType` is accepted for compatibility with the schema's hint
+    field but the API doesn't read it — type is inferred from the text
+    at ingest. We don't forward it to /memorize so we don't pollute
+    the request with a no-op key (and to avoid a future 422 if the
+    server flips to extra='forbid').
+    """
     text = params.get("text", "")
-    role = params.get("role", "assistant")
-    memory_type = params.get("memoryType", "episodic")
-    session_key = params.get("sessionKey", "claude-desktop")
-    
-    who = DEFAULT_USER if role == "user" else AGENT_ID
-    
-    try:
-        result = _post(
-            "/memorize",
-            {
-                "messages": [{
-                    "role": role,
-                    "content": text,
-                    "who": who
-                }],
-                "userId": DEFAULT_USER,
-                "sessionKey": session_key,
-                "memoryType": memory_type
-            }
-        )
+    raw_role = params.get("role", "assistant")
+    # Reject typos before they leak into the DB. /memorize stores `role`
+    # as a free-form string and downstream code branches only on the
+    # canonical pair, so an unknown value would silently default to
+    # the assistant `who`.
+    if raw_role not in ("user", "assistant"):
         return {
             "content": [{
                 "type": "text",
-                "text": "✓ Stored to NIMA memory"
+                "text": (
+                    f"✗ Invalid role {raw_role!r}: must be 'user' or "
+                    "'assistant'."
+                ),
             }],
-            "isError": False
+            "isError": True,
+        }
+    role = raw_role
+    session_key = params.get("sessionKey") or "claude-desktop"
+    # Don't synthesize conversationId from the default sessionKey —
+    # that collapses every chat into one boundary-buffer bucket and
+    # made unrelated turns share the same flush window. Only use the
+    # session_key as a conversationId hint when the caller explicitly
+    # passed one (i.e. they opted into linking the two ids).
+    raw_session_key = params.get("sessionKey")
+    raw_conv_id = params.get("conversationId")
+    conversation_id = raw_conv_id or (raw_session_key if raw_session_key else None)
+
+    who = HUMAN_WHO if role == "user" else AGENT_ID
+
+    payload = {
+        "messages": [{
+            "role": role,
+            "content": text,
+            "who": who,
+        }],
+        "userId": DEFAULT_USER,
+        "sessionKey": session_key,
+    }
+    if conversation_id:
+        payload["conversationId"] = conversation_id
+
+    try:
+        _post("/memorize", payload)
+        return {
+            "content": [{
+                "type": "text",
+                "text": f"✓ Stored to NIMA memory (who={who}, role={role})",
+            }],
+            "isError": False,
         }
     except Exception as exc:
         return {
             "content": [{
                 "type": "text",
-                "text": f"✗ Failed to store memory: {exc}"
+                "text": f"✗ Failed to store memory: {exc}",
             }],
-            "isError": True
+            "isError": True,
         }
 
 
