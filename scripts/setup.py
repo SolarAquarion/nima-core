@@ -62,6 +62,14 @@ ENV_FILE = NIMA_HOME / ".env"
 ENV_EXAMPLE = REPO_DIR / ".env.example"
 OPENCLAW_HOME = Path(os.environ.get("OPENCLAW_HOME", str(Path.home() / ".openclaw"))).expanduser()
 EXT_DIR = OPENCLAW_HOME / "extensions"
+# Plugin backups go into the operator-disabled siblings dir, NOT the live
+# extensions dir. OpenClaw scans every subdir of extensions/ for an
+# `openclaw.plugin.json`, so a `nima-openclaw-plugin.bak.setup-*/` left
+# behind by a previous setup run trips the gateway's "duplicate plugin
+# id" warning and the bak copy can override the live one. Routing
+# backups to extensions-disabled/ keeps them retrievable for rollback
+# without polluting plugin discovery.
+EXT_DISABLED_DIR = OPENCLAW_HOME / "extensions-disabled"
 PLUGIN_SRC = REPO_DIR / "nima-openclaw-plugin"
 PLUGIN_DST = EXT_DIR / "nima-openclaw-plugin"
 CRON_DIR = OPENCLAW_HOME / "cron"
@@ -404,6 +412,7 @@ def phase_plugin(opts: Options) -> PhaseResult:
         _err(f"plugin source missing: {PLUGIN_SRC}")
         return PhaseResult(name="plugin", ok=False, detail="no plugin source")
     EXT_DIR.mkdir(parents=True, exist_ok=True)
+    EXT_DISABLED_DIR.mkdir(parents=True, exist_ok=True)
 
     if opts.dry_run:
         _info(f"DRY-RUN would copy {PLUGIN_SRC} → {PLUGIN_DST}")
@@ -426,9 +435,15 @@ def phase_plugin(opts: Options) -> PhaseResult:
         raise
 
     if PLUGIN_DST.exists():
-        backup = PLUGIN_DST.with_name(f"nima-openclaw-plugin.bak.setup-{stamp}")
+        # Backups go to extensions-disabled/ — NOT extensions/ — because
+        # openclaw scans every subdir of extensions/ for a manifest. A
+        # `*.bak.setup-*/` sibling in extensions/ keeps its own
+        # openclaw.plugin.json with id="nima-openclaw-plugin", which
+        # collides with the live deploy and trips the gateway's
+        # "duplicate plugin id detected" config warning.
+        backup = EXT_DISABLED_DIR / f"nima-openclaw-plugin.bak.setup-{stamp}"
         shutil.move(str(PLUGIN_DST), str(backup))
-        _info(f"backed up existing plugin → {backup.name}")
+        _info(f"backed up existing plugin → {backup.parent.name}/{backup.name}")
 
     try:
         shutil.move(str(staging), str(PLUGIN_DST))
@@ -437,17 +452,72 @@ def phase_plugin(opts: Options) -> PhaseResult:
             shutil.rmtree(staging, ignore_errors=True)
         raise
     _ok(f"copied plugin to {PLUGIN_DST}")
-    # Sweep stale .bak.* and .stale-* siblings older than 14 days so the
-    # extensions dir doesn't accumulate cruft. (Conservative: only delete
-    # plugin-named backups, never anything else in extensions/.)
+
+    # Migrate any pre-existing backups from extensions/ → extensions-disabled/.
+    # Older setup.py runs (and ad-hoc operator backups) put `.bak.*`/
+    # `.stale-*` siblings into extensions/, where openclaw discovers
+    # them as duplicate plugin manifests. Move them out so the next
+    # gateway start is clean. Only move plugin-named backups; never
+    # touch anything else in extensions/.
+    #
+    # Snapshot iterdir() into a list because we mutate the directory
+    # mid-iteration: depending on the filesystem, an open iterator can
+    # skip entries when their parent directory is modified.
+    for sibling in list(EXT_DIR.iterdir()):
+        name = sibling.name
+        if name == "nima-openclaw-plugin":
+            continue  # the live deploy
+        if not name.startswith("nima-openclaw-plugin."):
+            continue
+        if name.startswith(".nima-openclaw-plugin.staging-"):
+            continue  # in-flight staging, leave alone
+        # Suffix after the literal `nima-openclaw-plugin.` prefix.
+        # Substring matching on `.bak` / `.stale` is too loose — it'd
+        # also catch `nima-openclaw-plugin.bakery` or similar
+        # non-backup names. Constrain to the actual shapes we emit:
+        # `.bak.<anything>` and `.stale-<anything>`.
+        suffix = name[len("nima-openclaw-plugin."):]
+        if not (suffix.startswith("bak.") or suffix.startswith("stale-")):
+            continue
+        # Disambiguate against collisions in extensions-disabled/. We
+        # try `<name>` first, then `<name>.relocated-<stamp>`, then
+        # append a counter — the operator may have run setup.py twice
+        # within the same second on a re-run, so the stamp alone isn't
+        # always unique.
+        target = EXT_DISABLED_DIR / name
+        if target.exists():
+            target = EXT_DISABLED_DIR / f"{name}.relocated-{stamp}"
+            counter = 1
+            while target.exists():
+                target = EXT_DISABLED_DIR / (
+                    f"{name}.relocated-{stamp}-{counter}"
+                )
+                counter += 1
+        try:
+            shutil.move(str(sibling), str(target))
+            _dim(f"relocated {name} → {target.relative_to(OPENCLAW_HOME)}")
+        except OSError as exc:
+            _warn(f"could not relocate {name}: {exc}")
+
+    # Sweep stale entries from extensions-disabled/ older than 14 days so
+    # the disabled tree doesn't grow without bound either. Same
+    # snapshot rule as above — we delete inside the loop.
     cutoff = datetime.now().timestamp() - 14 * 86400
-    for sibling in EXT_DIR.iterdir():
+    for sibling in list(EXT_DISABLED_DIR.iterdir()):
         if not sibling.name.startswith("nima-openclaw-plugin."):
             continue
-        if sibling.is_dir() and sibling.stat().st_mtime < cutoff:
+        # stat() can race with another setup process or an operator
+        # cleaning up by hand. Wrap the read so a lost race just
+        # logs a warning instead of aborting the whole phase.
+        try:
+            stat_result = sibling.stat()
+        except OSError as exc:
+            _warn(f"could not stat {sibling.name}: {exc}")
+            continue
+        if sibling.is_dir() and stat_result.st_mtime < cutoff:
             try:
                 shutil.rmtree(sibling)
-                _dim(f"swept stale {sibling.name}")
+                _dim(f"swept stale {EXT_DISABLED_DIR.name}/{sibling.name}")
             except OSError as exc:
                 _warn(f"could not remove {sibling.name}: {exc}")
     return PhaseResult(name="plugin", ok=True)
