@@ -10,11 +10,25 @@ Environment variables (all optional):
   NIMA_BOT_NAME       — Memory namespace / user_id (default: $USER). Drives
                         the `userId` field on /memorize and /retrieve so
                         Hermes' writes land in the same pool as the rest of
-                        this operator's bot/agent traffic.
-  NIMA_HUMAN_WHO      — Canonical human-author identity stamped on user-role
-                        rows' `who` column (default: "human"). MUST NEVER
-                        fall back to NIMA_BOT_NAME; the bot's name is not
-                        a valid attribution for the human's turn.
+                        this operator's bot/agent traffic. Stays constant
+                        across multi-human sessions ("Option A": shared
+                        namespace, distinct authorship).
+  NIMA_HUMAN_WHO      — Default human-author identity stamped on user-role
+                        rows' `who` column when the gateway hasn't supplied
+                        a per-session identity (default: "human"). MUST
+                        NEVER fall back to NIMA_BOT_NAME; the bot's name
+                        is not a valid attribution for the human's turn.
+  NIMA_USER_MAP       — Optional JSON map from gateway user_id to canonical
+                        human name. When the Hermes gateway calls
+                        ``initialize(user_id=...)`` for a session, the
+                        plugin looks up that id in this map and uses the
+                        result as the per-session ``who``. Lets a multi-
+                        human gateway attribute each turn to the correct
+                        speaker without baking the operator's identities
+                        into source. Shape: ``{"<id>":"<canonical>", ...}``.
+                        Falls back to NIMA_HUMAN_WHO when an id has no
+                        entry. Operators populate this in their own
+                        ``~/.nima/.env``; never commit values.
   NIMA_AGENT_ID       — Agent attribution stamped on assistant-role rows
                         (default: hermes@<hostname>)
   NIMA_HOOK_TOP_K     — Recall depth for prefetch (default: 7)
@@ -82,6 +96,62 @@ def _read_nima_dotenv() -> Dict[str, str]:
 def _env_with_fallback(key: str, default: str = "") -> str:
     """Read env var, falling back to ~/.nima/.env, then default."""
     return os.environ.get(key, _read_nima_dotenv().get(key, default))
+
+
+def _resolve_human_who(kwargs: Dict[str, Any]) -> str:
+    """Per-session canonical human identity resolution.
+
+    Resolution order:
+
+      1. ``kwargs["user_name"]`` — gateway provided a canonical name
+         directly (most precise; trusted as-is when stripped non-empty).
+      2. ``NIMA_USER_MAP`` lookup against ``kwargs["user_id"]`` — gateway
+         identifies the speaker only by an opaque id (Telegram chat id,
+         Discord user id, etc.) and the operator has mapped that id to
+         a canonical name in their local env. Map values are passed
+         through unmodified.
+      3. ``NIMA_HUMAN_WHO`` env — single-human fallback, current
+         single-user behavior.
+      4. ``"human"`` — generic placeholder; the bot's name is never
+         valid here.
+
+    The bot identity (``NIMA_BOT_NAME`` / ``self._user_id``) is
+    deliberately NOT in the chain. Stamping the bot's name on a
+    human-authored row is the failure mode that keeps recurring across
+    integrations; this helper exists specifically to keep the human's
+    ``who`` column distinct from the namespace.
+    """
+    name = kwargs.get("user_name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+
+    raw_map = _env_with_fallback("NIMA_USER_MAP", "").strip()
+    if raw_map:
+        user_map: Dict[str, Any] = {}
+        try:
+            parsed = json.loads(raw_map)
+        except Exception as exc:
+            logger.warning("NIMA_USER_MAP is not valid JSON, ignoring: %s", exc)
+            parsed = None
+        # json.loads returns whatever the input encodes — list, string,
+        # number, null. Only dict shapes have a meaningful `.get()`;
+        # anything else is operator misconfiguration and we degrade to
+        # the env fallback rather than crashing the session at init.
+        if isinstance(parsed, dict):
+            user_map = parsed
+        elif parsed is not None:
+            logger.warning(
+                "NIMA_USER_MAP must be a JSON object (got %s), ignoring",
+                type(parsed).__name__,
+            )
+        gw_id = kwargs.get("user_id")
+        if gw_id is not None:
+            mapped = user_map.get(str(gw_id))
+            if isinstance(mapped, str) and mapped.strip():
+                return mapped.strip()
+
+    fallback = _env_with_fallback("NIMA_HUMAN_WHO", "").strip()
+    return fallback or "human"
 
 
 # ---------------------------------------------------------------------------
@@ -304,18 +374,14 @@ class NimaMemoryProvider(MemoryProvider):
         self._user_id = _env_with_fallback("NIMA_BOT_NAME",
                                             os.environ.get("USER", "user"))
         # Canonical human-author identity — stamped on user-role messages'
-        # `who` column. Pre-fix this code reused `_user_id` (which is
-        # NIMA_BOT_NAME, the bot's identity) for both the userId namespace
-        # AND the human's `who`, which mis-attributed every user turn to
-        # the bot. The two are different concepts and must come from
-        # different env vars; "human" is the safe last-resort fallback.
-        #
-        # Strip + truthiness-check the env value: an explicitly-empty
-        # `NIMA_HUMAN_WHO=""` (or whitespace) must NOT win the fallback
-        # chain, otherwise we'd write `who=""` and break attribution the
-        # same way we were trying to fix.
-        _hw_raw = _env_with_fallback("NIMA_HUMAN_WHO", "").strip()
-        self._human_who = _hw_raw or "human"
+        # `who` column. The Hermes gateway (or any other host) can pass
+        # the speaker's identity as ``user_name`` / ``user_id`` kwargs at
+        # session-init time, and operators can map opaque ids to
+        # canonical names via NIMA_USER_MAP for multi-human gateways.
+        # Falls back to NIMA_HUMAN_WHO env, then "human". `_user_id`
+        # (bot namespace) is intentionally NOT in this chain — that's
+        # the column-conflation bug we keep correcting across hooks.
+        self._human_who = _resolve_human_who(kwargs)
         try:
             host = socket.gethostname()
         except Exception:
