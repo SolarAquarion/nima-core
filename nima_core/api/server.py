@@ -1571,8 +1571,17 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
         input_text = last_user.content[:8000]
         input_who = last_user.who or req.userId or "user"
 
+    # Mirror the input side: prefer the message-level `who` the plugin
+    # stamped (post-PR #355 the openclaw plugin runs `agentSlotFrom`
+    # for sibling-agent assistant turns and bot-name for main turns).
+    # Falling back to NIMA_BOT_NAME keeps backwards compatibility for
+    # callers that pre-date the plugin fix; final fallback is "self"
+    # for parity with legacy storage.
+    output_who = "self"
     if assistant_msgs:
-        output_text = assistant_msgs[-1].content[:8000]
+        last_assistant = assistant_msgs[-1]
+        output_text = last_assistant.content[:8000]
+        output_who = last_assistant.who or NIMA_BOT_NAME or "self"
 
     # Skip empty turns
     if not input_text and not output_text:
@@ -1667,8 +1676,8 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
                     """INSERT INTO memory_nodes
                        (timestamp, layer, text, summary, who, affect_json, session_key,
                         conversation_id, turn_id, fe_score, workspace_path, lobe, region, memory_type, cortex, namespace)
-                       VALUES (?, 'output', ?, ?, 'self', '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
-                    (timestamp, output_text, summary_output,
+                       VALUES (?, 'output', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
+                    (timestamp, output_text, summary_output, output_who,
                      session_key, conversation_id, turn_id, workspace_path, lobe, output_region, output_memory_type, output_cortex,
                      namespace),
                 )
@@ -1807,7 +1816,15 @@ async def _store_with_boundary(req: "MemorizeRequest") -> Optional[int]:
         from nima_core.cognition.boundary_detector import BoundaryDetector
 
         detector = BoundaryDetector()
-        msgs_dicts = [{"role": m.role, "content": m.content} for m in req.messages]
+        # Preserve `who` through the boundary buffer. Without this, the
+        # message-level who the openclaw plugin stamps gets dropped at
+        # the dict-projection step and the eventual flushed _store_turn
+        # falls back to the legacy "self"/userId default for assistant
+        # turns.
+        msgs_dicts = [
+            {"role": m.role, "content": m.content, "who": m.who}
+            for m in req.messages
+        ]
         result = detector.check(
             conversation_id=req.conversationId,
             messages=msgs_dicts,
@@ -1820,10 +1837,20 @@ async def _store_with_boundary(req: "MemorizeRequest") -> Optional[int]:
         )
 
         if result.should_flush:
-            # Use the flushed buffer messages instead of the raw request messages
+            # Use the flushed buffer messages instead of the raw request messages.
+            # Preserve `who` on the way out: BoundaryDetector stores raw dicts
+            # without explicit projection, so the plugin-stamped who flows
+            # through unchanged. _store_turn now reads it for both layers.
             if result.buffer_messages:
                 flushed_req = MemorizeRequest(
-                    messages=[MessageItem(role=m.get("role", "user"), content=m.get("content", "")) for m in result.buffer_messages],
+                    messages=[
+                        MessageItem(
+                            role=m.get("role", "user"),
+                            content=m.get("content", ""),
+                            who=m.get("who"),
+                        )
+                        for m in result.buffer_messages
+                    ],
                     toolCalls=req.toolCalls,
                     userId=req.userId,
                     sessionKey=req.sessionKey,

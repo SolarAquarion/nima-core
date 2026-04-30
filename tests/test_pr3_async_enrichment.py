@@ -119,6 +119,60 @@ def cleanup_pr3_rows() -> Iterator[None]:
     _cleanup()
 
 
+def test_store_turn_honors_message_who_for_assistant_row(
+    cleanup_pr3_rows: None,
+) -> None:
+    """Assistant rows must adopt the message-level `who` the plugin
+    stamps (post-PR #355). Pre-fix this column was hardcoded to
+    'self' regardless of what the request carried, so a subagent
+    `who="korben"` payload still landed as `who="self"` and drift
+    accumulated turn-by-turn until the operator re-ran the
+    canonicalize backfill. Mirrors the input side, which has always
+    honored `last_user.who`.
+    """
+    with TestClient(app) as client:
+        r = client.post(
+            "/memorize",
+            json={
+                "messages": [
+                    {"role": "user", "content": "who-attribution probe — user side", "who": "david"},
+                    {"role": "assistant", "content": "who-attribution probe — assistant side", "who": "korben"},
+                ],
+                "userId": PR3_NS,
+                "sessionKey": "agent:korben:probe",
+            },
+        )
+    assert r.status_code == 200
+    memory_id = r.json()["memory_id"]
+    assert memory_id is not None
+
+    # Join by turn_id rather than assuming memory_id+1 for the output
+    # row. SQLite reuses freed rowids and triggers/extra inserts could
+    # land between the input and output writes; turn_id is the stable
+    # linkage `_store_turn` writes for both layers in the same call.
+    raw = get_unified_conn(str(NIMA_DB_PATH))
+    try:
+        turn_id_row = raw.execute(
+            "SELECT turn_id FROM memory_nodes WHERE id = ?",
+            (memory_id,),
+        ).fetchone()
+        assert turn_id_row and turn_id_row[0], "input row should have turn_id"
+        rows = raw.execute(
+            "SELECT layer, who FROM memory_nodes WHERE turn_id = ?",
+            (turn_id_row[0],),
+        ).fetchall()
+    finally:
+        raw.close()
+    rows_by_layer = {layer: who for layer, who in rows}
+    assert rows_by_layer.get("input") == "david", (
+        f"user row should preserve who=david, got {rows_by_layer}"
+    )
+    assert rows_by_layer.get("output") == "korben", (
+        f"assistant row should preserve who=korben (the plugin-stamped "
+        f"slot), got {rows_by_layer}"
+    )
+
+
 @NEEDS_OLLAMA
 def test_embedding_present_synchronously_after_memorize(
     cleanup_pr3_rows: None,

@@ -437,7 +437,16 @@ def _estimate_tokens(messages: List[Dict[str, Any]]) -> int:
 
 
 def _msg_key(msg: Dict[str, Any]) -> str:
-    """Dedup key for a message."""
+    """Dedup key for a buffered message.
+
+    Includes `who` so two sibling agents (korben/ruby/diva/vito) that
+    happen to emit identical assistant content in the same buffered
+    conversation don't collapse to one row and lose cross-attribution.
+    Pre-PR-#358 the dedup was role+content only — fine when there was
+    one bot per conversation, broken now that subagent turns flow
+    through the same buffer with different `who` stamps.
+    """
     role = msg.get("role", "")
+    who = msg.get("who") or ""
     content = str(msg.get("content", ""))
-    return f"{role}:{content[:100]}"
+    return f"{role}:{who}:{content[:100]}"
