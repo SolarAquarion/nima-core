@@ -232,3 +232,110 @@ function inferSender(msg, ctx) {
   // Default
   return "user";
 }
+
+/**
+ * Per-call canonical human-author resolution for the openclaw plugin.
+ *
+ * Multi-human gateways (shared chats, family channels, bot serving
+ * multiple operators) need to distinguish speakers per-turn. The env
+ * value `cfg.humanWho` is install-wide and stamps every user-role
+ * row with the same identity, which loses speaker attribution in
+ * those settings. This helper widens the resolution chain:
+ *
+ *   1. ``ctx.userName`` / ``ctx.userDisplayName`` — gateway supplied
+ *      a canonical name; trust it.
+ *   2. ``NIMA_USER_MAP`` lookup against the gateway-supplied opaque
+ *      id (``ctx.userId`` if non-numeric, then ``senderId``, then
+ *      ``from``). JSON map; operators populate it in their own
+ *      ``~/.nima/.env``. Malformed maps are ignored, never raise.
+ *   3. ``cfg.humanWho`` — the install-wide canonical default
+ *      (NIMA_HUMAN_WHO env, current single-human behavior).
+ *   4. ``inferSender(msg, ctx)`` — last resort; existing fallback
+ *      that hits non-numeric user ids and bare "user".
+ *
+ * Bot identity (``cfg.agentId`` / ``cfg.identityName``) is NEVER in
+ * this chain — that's the column-conflation bug we keep correcting.
+ *
+ * @param {object} ctx
+ * @param {object} cfg
+ * @returns {string}
+ */
+// Cache for parsed user-maps so we don't re-parse the same string on
+// every resolveHumanWho call. The cache is keyed by the raw string —
+// env values and cfg values are typically static for the lifetime of
+// the process, so a single entry per distinct input is enough.
+// `_warnedMaps` tracks which malformed inputs we've already logged
+// about, so a misconfigured env doesn't spam the log on every turn.
+const _userMapCache = new Map();
+const _warnedMaps = new Set();
+
+function _parseUserMap(raw) {
+  if (raw == null || raw === "") return null;
+  // Already-parsed object form: caller passed a JS object directly
+  // via cfg.userMap. Validate shape and pass through.
+  if (typeof raw === "object") {
+    if (Array.isArray(raw)) return null;
+    return raw;
+  }
+  if (typeof raw !== "string") return null;
+  if (_userMapCache.has(raw)) return _userMapCache.get(raw);
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    if (!_warnedMaps.has(raw)) {
+      _warnedMaps.add(raw);
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[nima-plugin] NIMA_USER_MAP is not valid JSON, ignoring: ${e.message}`,
+      );
+    }
+    _userMapCache.set(raw, null);
+    return null;
+  }
+  // JSON.parse may return any JSON value — null, list, string, number.
+  // Only object-shaped values have a meaningful key→name mapping; the
+  // rest are operator misconfiguration and we degrade to the env
+  // fallback rather than silently returning surprising results.
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!_warnedMaps.has(raw)) {
+      _warnedMaps.add(raw);
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[nima-plugin] NIMA_USER_MAP must be a JSON object, got ${
+          Array.isArray(parsed) ? "array" : typeof parsed
+        }; ignoring`,
+      );
+    }
+    _userMapCache.set(raw, null);
+    return null;
+  }
+  _userMapCache.set(raw, parsed);
+  return parsed;
+}
+
+export function resolveHumanWho(ctx = {}, cfg = {}) {
+  const fromCtx = (val) => typeof val === "string" && val.trim() ? val.trim() : null;
+
+  const named = fromCtx(ctx.userName) || fromCtx(ctx.userDisplayName);
+  if (named) return named;
+
+  const userMap = _parseUserMap(process.env.NIMA_USER_MAP || cfg.userMap);
+  if (userMap) {
+    // Try the opaque id fields in priority order. Stringify so
+    // numeric-looking ids (Telegram chat ids, Discord user ids)
+    // match map keys regardless of caller-side typing.
+    for (const key of [ctx.userId, ctx.senderId, ctx.from]) {
+      if (key === undefined || key === null) continue;
+      const mapped = userMap[String(key)];
+      const cleaned = fromCtx(mapped);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  const envDefault = fromCtx(cfg.humanWho);
+  if (envDefault) return envDefault;
+
+  return inferSender(null, ctx);
+}

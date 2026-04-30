@@ -18,7 +18,7 @@
 
 import { createNimaApi } from "./src/nima-api.js";
 import { format } from "./src/formatter.js";
-import { toNimaMessages, toNimaToolCalls, subagentIdFrom, namespaceFromAgent, agentSlotFrom } from "./src/message-utils.js";
+import { toNimaMessages, toNimaToolCalls, subagentIdFrom, namespaceFromAgent, agentSlotFrom, resolveHumanWho } from "./src/message-utils.js";
 import { execFileSync, execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -836,9 +836,13 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
       // its own `who`); otherwise use the explicit cfg.agentId override
       // or fall back to the persona name (identityName).
       const authorId = resolveAuthorId(ctx, cfg, identityName);
+      // Per-call human attribution. resolveHumanWho widens the chain
+      // beyond cfg.humanWho so multi-human gateways (shared chat,
+      // family channel) can attribute each turn to the actual speaker
+      // via ctx.userName/userDisplayName or NIMA_USER_MAP.
       const nimaMessages = toNimaMessages(messages, ctx, {
         agentId: authorId,
-        humanWho: cfg.humanWho,
+        humanWho: resolveHumanWho(ctx, cfg),
       });
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || []);
       if (!nimaMessages.length) return;
@@ -910,12 +914,14 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
         const msg = {
           role: "user",
           content: content,
-          // Honor cfg.humanWho here — the legacy immediate-capture path
-          // would otherwise stamp ctx?.senderId / ctx?.userId raw (e.g.
-          // "5556407150"), bypassing the canonical-name resolution that
-          // runs on batch toNimaMessages calls. NIMA_HUMAN_WHO must
-          // produce the same `who` regardless of which write path fires.
-          who: cfg.humanWho || ctx?.senderId || ctx?.userId || "user",
+          // Run the same canonical-name resolution chain the batch
+          // toNimaMessages call uses, so this legacy immediate-capture
+          // path produces the SAME `who` as the agent_end batch path.
+          // resolveHumanWho prefers ctx.userName / NIMA_USER_MAP /
+          // cfg.humanWho before falling through to inferSender — which
+          // means the senderId / userId raw values only land as `who`
+          // when nothing better is configured.
+          who: resolveHumanWho(ctx, cfg),
           timestamp: Date.now()
         };
         try {
@@ -1047,10 +1053,12 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
         return;
       }
       // Per-agent authorship — see matching block in onAfterModelResponse.
+      // Per-call resolveHumanWho mirror so agent_end matches the modern
+      // path's per-turn attribution.
       const authorId = resolveAuthorId(ctx, cfg, identityName);
       const nimaMessages = toNimaMessages(messages, ctx, {
         agentId: authorId,
-        humanWho: cfg.humanWho,
+        humanWho: resolveHumanWho(ctx, cfg),
       });
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
       if (!nimaMessages.length) {
