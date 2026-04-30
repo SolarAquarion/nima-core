@@ -144,6 +144,12 @@ class IngestRequest(BaseModel):
     text: str
     embedding_b64: str = ""
     created_at: Optional[Union[int, str]] = None
+    # Carry the canonical author + memory layer through to the hub so
+    # /federation/pull can return them to other leaves. Optional for
+    # backward-compat with leaves running older client code that
+    # doesn't yet send these fields.
+    who: Optional[str] = None
+    layer: Optional[str] = None
 
 
 class IngestResponse(BaseModel):
@@ -185,6 +191,13 @@ class PullMemory(BaseModel):
     text: str
     origin_node: Optional[str] = None
     created_at: Optional[int] = None
+    # `who` (canonical author of the turn — see WHO_ATTRIBUTION docs) and
+    # `layer` (input/output/contemplation/...) used to be silently dropped
+    # at pull time, leaving every federated row on every leaf with empty
+    # `who`. Both are now part of the wire shape so cross-bot author
+    # attribution survives the round-trip.
+    who: Optional[str] = None
+    layer: Optional[str] = None
 
 
 class PullResponse(BaseModel):
@@ -342,6 +355,12 @@ def ingest(
     elif ts is None:
         ts = int(time.time() * 1000)
 
+    # Prefer the leaf-supplied canonical `who` (e.g. "korben", "lilu",
+    # "david") over `user_id` (which is the namespace, not the author).
+    # Falling back to user_id keeps backward-compat for leaves on old
+    # client code that don't send `who` yet.
+    canonical_who = req.who or req.user_id
+
     # Use PostgreSQL storage
     try:
         hub_memory_id = pg_storage.ingest_memory(
@@ -351,7 +370,8 @@ def ingest(
             created_at=ts,
             origin_node=origin_node,
             origin_local_id=req.memory_id_local,
-            user_id=req.user_id,
+            user_id=canonical_who,
+            layer=req.layer,
         )
     except Exception as exc:
         logger.warning("[hub] pg ingest failed, falling back to SQLite: %s", exc)
@@ -361,9 +381,10 @@ def ingest(
             cur = conn.execute(
                 "INSERT OR IGNORE INTO memory_nodes "
                 "(namespace, text, embedding, created_at, origin_node, "
-                "origin_local_id, federation_sync_status) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'synced')",
-                (req.namespace, req.text, embedding, ts, origin_node, req.memory_id_local),
+                "origin_local_id, federation_sync_status, who, layer) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'synced', ?, ?)",
+                (req.namespace, req.text, embedding, ts, origin_node,
+                 req.memory_id_local, canonical_who, req.layer),
             )
             conn.commit()
             if cur.lastrowid and cur.rowcount > 0:
@@ -624,7 +645,7 @@ def pull(
         try:
             placeholders = ",".join("?" * len(namespaces))
             rows = conn.execute(
-                f"SELECT id, namespace, text, origin_node, created_at "  # noqa: S608
+                f"SELECT id, namespace, text, origin_node, created_at, who, layer "  # noqa: S608
                 f"FROM memory_nodes "
                 f"WHERE id > ? AND namespace IN ({placeholders}) "
                 f"  AND is_ghost=0 AND (origin_node IS NULL OR origin_node != ?) "
@@ -647,12 +668,15 @@ def pull(
                 created_at = int(dt2.timestamp() * 1000)
             except Exception:
                 created_at = int(time.time() * 1000)
+        # r[5] = who, r[6] = layer (added in PR for who-attribution fix)
         memories.append(PullMemory(
             hub_memory_id=r[0],
             namespace=r[1],
             text=r[2],
             origin_node=r[3],
             created_at=created_at,
+            who=r[5] if len(r) > 5 else None,
+            layer=r[6] if len(r) > 6 else None,
         ))
 
     next_cursor = memories[-1].hub_memory_id if memories else req.cursor

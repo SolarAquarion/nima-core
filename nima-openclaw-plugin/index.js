@@ -18,7 +18,7 @@
 
 import { createNimaApi } from "./src/nima-api.js";
 import { format } from "./src/formatter.js";
-import { toNimaMessages, toNimaToolCalls, subagentIdFrom, namespaceFromAgent } from "./src/message-utils.js";
+import { toNimaMessages, toNimaToolCalls, subagentIdFrom, namespaceFromAgent, agentSlotFrom } from "./src/message-utils.js";
 import { execFileSync, execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -151,7 +151,52 @@ const DEFAULTS = {
   baseline: null, // uses archetype or DEFAULT_BASELINE
   // Wire Issue 1: structured context format mode ("raw" | "structured" | "hybrid" | "compact")
   formatMode: "hybrid",
+  // Canonical name stamped on user-role messages (memory_nodes.who).
+  // Without this, `inferSender` returns whatever ctx.userName / userId /
+  // senderId happens to be set to — leading to the same human appearing
+  // as "User" / "user" / "David Dorta" / "5556407150" in the same DB.
+  // Resolved at register() time from NIMA_HUMAN_WHO env var, falling back
+  // to NIMA_CLAUDE_CODE_HUMAN_WHO for parity with the agent-CLI hooks.
+  humanWho: null,
 };
+
+
+/**
+ * Resolve the author-id stamped on assistant-role memory rows.
+ *
+ * The `who` column is the dominant retrieval-disambiguation key once the
+ * namespace has been collapsed to a single owner (e.g. "lilu"). For per-bot
+ * deployments with subagents, the right behaviour is:
+ *
+ *   agent:korben:subagent:abc12345  → "korben"
+ *   agent:ruby:cron:nightly         → "ruby"
+ *   agent:main:telegram:direct:...  → cfg.agentId (e.g. "lilu")
+ *   agent:main:subagent:xyz         → cfg.agentId (e.g. "lilu") — generic main subagent
+ *   (sessionKey without agent:... ) → cfg.agentId or identityName
+ *
+ * The previous resolver was `subagentIdFrom(ctx) || cfg.agentId || ...`
+ * which produced ids like "subagent-57ec2e92" for subagent sessions —
+ * unique per session but unreadable and unstable across runs. The slot
+ * name (korben/ruby/etc.) is the right grain.
+ *
+ * @param {object} ctx
+ * @param {object} cfg
+ * @param {string|null} identityName
+ * @returns {string|null}
+ */
+function resolveAuthorId(ctx, cfg, identityName) {
+  const slot = agentSlotFrom(ctx);
+  if (slot && slot !== "main") {
+    // Sibling-agent slot (korben, ruby, diva, vito, ...). Use the slot
+    // name verbatim so retrieval can disambiguate sub-personas.
+    return slot;
+  }
+  // main slot OR no agent: prefix at all. Fall back to the bot's own name.
+  return cfg.agentId
+    || identityName
+    || subagentIdFrom(ctx)  // legacy fallback for very old sessionKey shapes
+    || null;
+}
 
 // ── Session filter helpers ─────────────────────────────────────────────────────
 
@@ -500,6 +545,13 @@ export function register(api) {
       || cfg.identityName
       || null;
 
+    // Resolve canonical human-author name from env / config. Used by
+    // toNimaMessages to override inferSender for user-role turns.
+    cfg.humanWho = process.env.NIMA_HUMAN_WHO
+      || cfg.humanWho
+      || process.env.NIMA_CLAUDE_CODE_HUMAN_WHO
+      || null;
+
     if (!identityName && cfg.affectEnabled) {
       log.warn?.(
         "[nima-plugin] affect identity not set "
@@ -716,8 +768,11 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
       // Per-agent authorship. Subagent turns win (each subagent gets
       // its own `who`); otherwise use the explicit cfg.agentId override
       // or fall back to the persona name (identityName).
-      const authorId = subagentIdFrom(ctx) || cfg.agentId || identityName || null;
-      const nimaMessages = toNimaMessages(messages, ctx, { agentId: authorId });
+      const authorId = resolveAuthorId(ctx, cfg, identityName);
+      const nimaMessages = toNimaMessages(messages, ctx, {
+        agentId: authorId,
+        humanWho: cfg.humanWho,
+      });
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || []);
       if (!nimaMessages.length) return;
       const workspacePath = deriveWorkspaceFromContext(ctx);
@@ -788,7 +843,12 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
         const msg = {
           role: "user",
           content: content,
-          who: ctx?.senderId || ctx?.userId || "user",
+          // Honor cfg.humanWho here — the legacy immediate-capture path
+          // would otherwise stamp ctx?.senderId / ctx?.userId raw (e.g.
+          // "5556407150"), bypassing the canonical-name resolution that
+          // runs on batch toNimaMessages calls. NIMA_HUMAN_WHO must
+          // produce the same `who` regardless of which write path fires.
+          who: cfg.humanWho || ctx?.senderId || ctx?.userId || "user",
           timestamp: Date.now()
         };
         try {
@@ -918,8 +978,11 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
         return;
       }
       // Per-agent authorship — see matching block in onAfterModelResponse.
-      const authorId = subagentIdFrom(ctx) || cfg.agentId || identityName || null;
-      const nimaMessages = toNimaMessages(messages, ctx, { agentId: authorId });
+      const authorId = resolveAuthorId(ctx, cfg, identityName);
+      const nimaMessages = toNimaMessages(messages, ctx, {
+        agentId: authorId,
+        humanWho: cfg.humanWho,
+      });
       const nimaToolCalls = toNimaToolCalls(ctx.toolCalls || event.toolCalls || []);
       if (!nimaMessages.length) {
         log.debug?.(`[nima-plugin] agent_end skipped — no nimaMessages after conversion`);

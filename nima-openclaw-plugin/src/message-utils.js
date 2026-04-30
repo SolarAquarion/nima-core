@@ -26,16 +26,22 @@
  * Convert an OpenClaw conversation snapshot to NIMA message format.
  * Strips system messages and flattens content-block arrays to plain text.
  *
- * When `opts.agentId` is provided, it becomes the `who` on assistant
- * messages — this is how per-agent authorship lands on stored rows so
- * retrieval can tell Claude Code turns apart from OpenCode, Cursor, or
- * spawned-subagent turns. User messages continue to carry the human
- * sender's `who` via inferSender.
+ * `opts.agentId` becomes the `who` on assistant messages — that's how
+ * per-agent authorship lands on stored rows so retrieval can tell Claude
+ * Code turns apart from OpenCode, Cursor, or spawned-subagent turns.
+ *
+ * `opts.humanWho`, when provided, overrides `inferSender` for user-role
+ * messages — letting operators canonicalize the human author (e.g.
+ * always "david") instead of accepting whatever `ctx.userName /
+ * ctx.userId / ctx.from` happen to be set to. Without this override,
+ * the same human ends up labelled inconsistently as "User" / "user" /
+ * "David Dorta" / "5556407150" depending on the entry path.
  *
  * @param {OpenClawMessage[]} messages
  * @param {object} [ctx] - OpenClaw context (for sender metadata fallback)
  * @param {object} [opts] - Conversion options
  * @param {string} [opts.agentId] - Author id for assistant messages
+ * @param {string} [opts.humanWho] - Canonical name for user-role messages
  * @returns {NimaMessage[]}
  */
 export function toNimaMessages(messages, ctx = {}, opts = {}) {
@@ -44,6 +50,9 @@ export function toNimaMessages(messages, ctx = {}, opts = {}) {
   const agentId = typeof opts.agentId === "string" && opts.agentId.trim()
     ? opts.agentId.trim()
     : null;
+  const humanWho = typeof opts.humanWho === "string" && opts.humanWho.trim()
+    ? opts.humanWho.trim()
+    : null;
 
   return messages
     .filter((m) => m.role !== "system")
@@ -51,7 +60,9 @@ export function toNimaMessages(messages, ctx = {}, opts = {}) {
       const role = normalizeRole(m.role);
       const content = extractText(m.content);
       const who = m.who
-        || (role === "user" ? inferSender(m, ctx) : agentId);
+        || (role === "user"
+          ? (humanWho || inferSender(m, ctx))
+          : agentId);
 
       return who ? { role, content, who } : { role, content };
     })
@@ -91,6 +102,30 @@ export function subagentIdFrom(ctx) {
 
   return null;
 }
+
+/**
+ * Extract the bare agent slot name from a session key.
+ *
+ * OpenClaw session keys follow `agent:<slot>:<rest>`. For author-attribution
+ * (the `who` column) we want the slot name verbatim — `korben` for sessions
+ * that ran in the korben slot, regardless of whether they were spawned as a
+ * subagent (`agent:korben:subagent:abc`) or directly (`agent:korben:cron:...`).
+ * The caller decides whether to map `main` to a bot-specific identity.
+ *
+ * Distinct from `namespaceFromAgent`, which applies the userIdByAgent
+ * mapping to compute the *namespace* (memory owner) rather than the
+ * author. Most installs collapse all slots → one namespace (the bot
+ * name) and use `who` to disambiguate between them.
+ *
+ * @param {object} ctx
+ * @returns {string|null} the slot name (e.g. "korben") or null
+ */
+export function agentSlotFrom(ctx) {
+  const key = (ctx && ctx.sessionKey) || "";
+  const match = key.match(/^agent:([^:]+):/);
+  return match ? match[1] : null;
+}
+
 
 /**
  * Derive the memory namespace (NIMA `userId`) from an agent's session key.

@@ -364,6 +364,146 @@ def _db_lock_state() -> CheckResult:
 
 
 # ---------------------------------------------------------------------------
+# db.who_attribution — health check for the `who` author column
+# ---------------------------------------------------------------------------
+#
+# After the PR that introduced canonical `who` resolution and federation
+# round-trip preservation, the `who` column should be populated for nearly
+# every recent memory with one of:
+#   - the bot's name (lilu, korben, ruby, ...)
+#   - a coding agent (claude-code, codex)
+#   - the human owner (david, melissa, ...)
+#
+# Any non-trivial fraction of `self`/`user`/`unknown`/empty values in
+# RECENT memories indicates the resolver regressed or a writer code path
+# is bypassing the plugin. We sample the last 14 days because older drift
+# is historical and should be cleaned with scripts/ops/canonicalize_who.py
+# rather than failing the live gate.
+
+# Aligned with scripts/ops/canonicalize_who.py: the diagnostic must count
+# the same drift surface the backfill rewrites. Includes "assistant"/
+# "Assistant" (bot-side aliases) and "USER" (uppercase human) which the
+# initial version of this constant missed.
+_WHO_PLACEHOLDERS = (
+    "self", "Self", "SELF",
+    "assistant", "Assistant",
+    "user", "User", "USER",
+    "unknown", "Unknown",
+)
+# % of recent rows with placeholder/empty `who` above which we WARN.
+_WHO_DRIFT_WARN_PCT = 5.0
+# % above which we ERROR — at this point recall attribution is meaningfully broken.
+_WHO_DRIFT_ERROR_PCT = 20.0
+
+# created_at scale handling. memory_nodes mixes seconds and milliseconds:
+# the openclaw plugin stamps Date.now() (ms), federation pulls preserve
+# ms, but a few legacy paths still write strftime('%s','now') (sec). Use
+# a CASE expression so the 14-day cutoff is correct against either scale.
+# 9_999_999_999 is the seconds-vs-ms watershed (Sat Nov 20 2286).
+_CREATED_AT_SEC = (
+    "(CASE WHEN created_at > 9999999999 THEN created_at / 1000 "
+    "ELSE created_at END)"
+)
+
+
+@check("db.who_attribution")
+def _db_who_attribution() -> CheckResult:
+    """Sample recent memories and flag if `who` is too often a placeholder."""
+    path = _db_path()
+    if not path.exists():
+        return CheckResult(
+            name="db.who_attribution",
+            category=_CATEGORY,
+            status=Status.SKIP,
+            summary="db.exists must pass first",
+        )
+    placeholder_set = set(_WHO_PLACEHOLDERS)
+    placeholder_set.add("")  # Treat empty string the same as the named placeholders.
+    # Query the placeholder count via a parameterised IN clause built from
+    # the constant tuple — no string concatenation of user data, so the
+    # f-string is purely structural.
+    in_params = ",".join("?" * len(placeholder_set))
+    placeholders_list = list(placeholder_set)
+    try:
+        # Pass `_db_path()` explicitly so a monkeypatched NIMA_DB_PATH in
+        # tests (or a multi-DB deployment) routes us to the right file —
+        # without it, open_nima_db() falls back to the path captured by
+        # unified_db at IMPORT time, which can't be redirected after.
+        with open_nima_db(_db_path(), readonly=True) as conn:
+            recent = conn.execute(
+                f"SELECT COUNT(*) FROM memory_nodes "  # noqa: S608 — _CREATED_AT_SEC is a constant
+                f"WHERE {_CREATED_AT_SEC} > CAST(strftime('%s','now','-14 days') AS INTEGER)"
+            ).fetchone()[0]
+            drifted = conn.execute(
+                f"SELECT COUNT(*) FROM memory_nodes "  # noqa: S608 — placeholders parameterized
+                f"WHERE {_CREATED_AT_SEC} > CAST(strftime('%s','now','-14 days') AS INTEGER) "
+                f"  AND (who IS NULL OR who IN ({in_params}))",
+                placeholders_list,
+            ).fetchone()[0]
+    except Exception as exc:  # noqa: BLE001
+        return CheckResult(
+            name="db.who_attribution",
+            category=_CATEGORY,
+            status=Status.WARN,
+            summary=f"who-attribution probe raised {type(exc).__name__}",
+            detail=str(exc),
+        )
+
+    if recent == 0:
+        return CheckResult(
+            name="db.who_attribution",
+            category=_CATEGORY,
+            status=Status.OK,
+            summary="no memories in the last 14 days (nothing to attribute)",
+            metadata={"recent_rows": 0, "drifted_rows": 0},
+        )
+    pct = 100.0 * drifted / recent
+    md = {
+        "recent_rows": recent,
+        "drifted_rows": drifted,
+        "drift_pct": round(pct, 2),
+        "warn_threshold_pct": _WHO_DRIFT_WARN_PCT,
+        "error_threshold_pct": _WHO_DRIFT_ERROR_PCT,
+    }
+    if pct >= _WHO_DRIFT_ERROR_PCT:
+        return CheckResult(
+            name="db.who_attribution",
+            category=_CATEGORY,
+            status=Status.ERROR,
+            summary=(
+                f"{drifted:,} of {recent:,} recent memories ({pct:.1f}%) have placeholder `who`"
+            ),
+            fix_hint=(
+                "1) Run scripts/ops/canonicalize_who.py --dry-run to plan a backfill. "
+                "2) Verify the openclaw plugin's resolveAuthorId is reaching this DB "
+                "(restart gateway if the process is older than the latest plugin code)."
+            ),
+            metadata=md,
+        )
+    if pct >= _WHO_DRIFT_WARN_PCT:
+        return CheckResult(
+            name="db.who_attribution",
+            category=_CATEGORY,
+            status=Status.WARN,
+            summary=(
+                f"{drifted:,} of {recent:,} recent memories ({pct:.1f}%) have placeholder `who`"
+            ),
+            fix_hint="Inspect with scripts/ops/canonicalize_who.py --dry-run; backfill if appropriate.",
+            metadata=md,
+        )
+    return CheckResult(
+        name="db.who_attribution",
+        category=_CATEGORY,
+        status=Status.OK,
+        summary=(
+            f"{recent - drifted:,} of {recent:,} recent memories have canonical `who` "
+            f"({100 - pct:.1f}%)"
+        ),
+        metadata=md,
+    )
+
+
+# ---------------------------------------------------------------------------
 # db.enrichment_coverage — informational metric on memory enrichment
 # ---------------------------------------------------------------------------
 @check("db.enrichment_coverage")

@@ -26,7 +26,9 @@ def _make_db(tmp_path: Path) -> Path:
             federation_retry_count INTEGER DEFAULT 0,
             federation_next_retry_at INTEGER DEFAULT 0,
             federation_last_error TEXT,
-            hub_memory_id INTEGER
+            hub_memory_id INTEGER,
+            who TEXT,
+            layer TEXT
         )
     """)
     conn.commit()
@@ -260,6 +262,8 @@ def _make_pull_db(tmp_path: Path) -> Path:
             federation_next_retry_at INTEGER DEFAULT 0,
             federation_last_error TEXT,
             hub_memory_id INTEGER,
+            who TEXT,
+            layer TEXT,
             UNIQUE (origin_node, origin_local_id)
         );
         CREATE TABLE federation_pull_cursor (
@@ -313,19 +317,20 @@ def test_apply_pulled_memories_inserts_and_dedups(tmp_path: Path) -> None:
                 "created_at": 1001,
             },
         ]
-        inserted = sdmod._apply_pulled_memories(
+        inserted, updated = sdmod._apply_pulled_memories(
             conn, "http://hub", memories, local_node_id="me-leaf"
         )
         conn.commit()
-        assert inserted == 2
+        assert (inserted, updated) == (2, 0)
 
-        # Re-apply the same batch — INSERT OR IGNORE + unique index
-        # means zero new inserts.
-        inserted2 = sdmod._apply_pulled_memories(
+        # Re-apply the same batch — UPSERT path: zero fresh inserts,
+        # repairs are counted as updates because the row already
+        # existed and the UPSERT branch fires.
+        inserted2, updated2 = sdmod._apply_pulled_memories(
             conn, "http://hub", memories, local_node_id="me-leaf"
         )
         conn.commit()
-        assert inserted2 == 0
+        assert (inserted2, updated2) == (0, 2)
 
         rows = conn.execute(
             "SELECT text, origin_node, origin_local_id FROM memory_nodes "
@@ -451,11 +456,11 @@ def test_apply_pulled_memories_skips_own_node_id(tmp_path: Path) -> None:
                 "created_at": 1001,
             },
         ]
-        inserted = sdmod._apply_pulled_memories(
+        inserted, updated = sdmod._apply_pulled_memories(
             conn, "http://hub", memories, local_node_id="me-leaf"
         )
         conn.commit()
-        assert inserted == 1
+        assert (inserted, updated) == (1, 0)
         rows = conn.execute(
             "SELECT text FROM memory_nodes"
         ).fetchall()

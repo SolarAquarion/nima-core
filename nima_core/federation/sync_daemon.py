@@ -23,7 +23,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from nima_core.federation.jwt import decode_jwt_unverified
 
@@ -106,37 +106,83 @@ async def _pull_from_hub(
 
 def _apply_pulled_memories(
     conn, hub_url: str, memories: list, local_node_id: str
-) -> int:
-    """Insert pulled memories into the local memory_nodes table.
+) -> Tuple[int, int]:
+    """Insert/repair pulled memories into the local memory_nodes table.
 
-    Returns the count of rows actually inserted. Uses INSERT OR IGNORE
-    against the unique (origin_node, origin_local_id) index from PR4
-    so re-pulls are no-ops. Skips any row whose ``origin_node``
-    matches ``local_node_id`` as a belt-and-suspenders check (the hub
-    already filters these out, but the leaf shouldn't rely on hub
-    filtering for its own correctness).
+    Returns ``(inserted, updated)``:
+      * ``inserted`` — fresh rows the leaf had never seen.
+      * ``updated`` — rows the leaf already had, repaired in place via
+        UPSERT (typically replays that fill in who/layer for rows
+        ingested before the federation round-trip preserved them).
+
+    Uses UPSERT against the ``(origin_node, origin_local_id)`` index
+    so re-pulls heal stale who/layer columns instead of silently
+    skipping the row. ``INSERT OR IGNORE`` was the previous behavior
+    and left those rows broken forever; see the inline note on the
+    statement for why we keep COALESCE on the UPDATE branch.
+
+    Skips any row whose ``origin_node`` matches ``local_node_id`` as a
+    belt-and-suspenders check (the hub already filters these out, but
+    the leaf shouldn't rely on hub filtering for its own correctness).
     """
     inserted = 0
+    updated = 0
     for m in memories:
         origin_node = m.get("origin_node") or hub_url
         if origin_node == local_node_id:
             continue
+        # Check existence first so we can report insert vs update
+        # accurately. Federation pulls are batched on a cron, not on
+        # the hot request path, so the extra SELECT per row is fine.
+        existing = conn.execute(
+            "SELECT 1 FROM memory_nodes "
+            "WHERE origin_node = ? AND origin_local_id = ? LIMIT 1",
+            (origin_node, int(m["hub_memory_id"])),
+        ).fetchone()
+        # The hub-pulled payload carries the original author in `who`. Earlier
+        # versions of this insert dropped that column, leaving every federated
+        # row with empty `who` and breaking cross-bot author attribution at
+        # retrieval time. Include `who` (and `layer` while we're here — same
+        # class of dropped-on-pull bug) so the leaf-side row matches what the
+        # hub actually stored.
+        # UPSERT (not INSERT OR IGNORE) so historical leaf rows that
+        # were ingested before this PR — and therefore have empty
+        # who/layer — get repaired the next time federation pulls them.
+        # Using IGNORE would advance the cursor past those rows
+        # forever and leave them broken with no recovery path short of
+        # a manual SQL fix on every leaf. The COALESCE on update keeps
+        # already-good values when the hub returns NULL (defensive
+        # against partial-deploy hub-side missing the round-trip fix).
         cur = conn.execute(
-            "INSERT OR IGNORE INTO memory_nodes "
+            "INSERT INTO memory_nodes "
             "(namespace, text, created_at, origin_node, origin_local_id, "
-            " federation_sync_status) "
-            "VALUES (?, ?, ?, ?, ?, 'synced')",
+            " federation_sync_status, who, layer) "
+            "VALUES (?, ?, ?, ?, ?, 'synced', ?, ?) "
+            "ON CONFLICT(origin_node, origin_local_id) "
+            "WHERE origin_node IS NOT NULL AND origin_local_id IS NOT NULL "
+            "DO UPDATE SET "
+            "  namespace = excluded.namespace, "
+            "  text = excluded.text, "
+            "  created_at = COALESCE(excluded.created_at, memory_nodes.created_at), "
+            "  federation_sync_status = 'synced', "
+            "  who = COALESCE(excluded.who, memory_nodes.who), "
+            "  layer = COALESCE(excluded.layer, memory_nodes.layer)",
             (
                 m.get("namespace"),
                 m.get("text"),
                 m.get("created_at"),
                 origin_node,
                 int(m["hub_memory_id"]),
+                m.get("who"),
+                m.get("layer"),
             ),
         )
         if cur.rowcount > 0:
-            inserted += 1
-    return inserted
+            if existing:
+                updated += 1
+            else:
+                inserted += 1
+    return inserted, updated
 
 
 async def _refresh_token(
@@ -181,8 +227,18 @@ async def _push_row(
     token: str,
     row: tuple,
 ) -> Optional[int]:
-    """Push a single memory row to the hub. Returns hub_memory_id or raises."""
-    row_id, namespace, text, created_at, embedding = row
+    """Push a single memory row to the hub. Returns hub_memory_id or raises.
+
+    Accepts both the legacy 5-column tuple and the extended 7-column tuple
+    that includes ``who`` and ``layer``. A leaf running new code against
+    a hub still on the old request schema (or vice versa) doesn't crash;
+    the missing fields just default to None on the wire.
+    """
+    if len(row) >= 7:
+        row_id, namespace, text, created_at, embedding, who, layer = row[:7]
+    else:
+        row_id, namespace, text, created_at, embedding = row[:5]
+        who, layer = None, None
     embedding_b64 = base64.b64encode(embedding).decode() if embedding else ""
     resp = await client.post(
         f"{hub_url}/federation/ingest",
@@ -194,6 +250,12 @@ async def _push_row(
             "text": text,
             "embedding_b64": embedding_b64,
             "created_at": created_at,
+            # Without these on the push side, the hub stores them as
+            # NULL and other leaves pull rows back with empty `who` —
+            # fixing the pull-side INSERT alone leaves new federated
+            # rows broken on day one.
+            "who": who,
+            "layer": layer,
         },
     )
     resp.raise_for_status()
@@ -339,7 +401,7 @@ async def _run_push_phase(conn, client, hub_url: str) -> None:
     conn.commit()
 
     rows = conn.execute(
-        "SELECT id, namespace, text, created_at, embedding "
+        "SELECT id, namespace, text, created_at, embedding, who, layer "
         "FROM memory_nodes "
         "WHERE federation_sync_status='pending' "
         "LIMIT 100"
@@ -450,7 +512,7 @@ async def _run_pull_phase(
 
         memories = payload.get("memories", [])
         if memories:
-            inserted = _apply_pulled_memories(
+            inserted, updated = _apply_pulled_memories(
                 conn, hub_url, memories, local_node_id
             )
             next_cursor = payload.get("next_cursor", cursor)
@@ -458,8 +520,8 @@ async def _run_pull_phase(
             conn.commit()
             logger.info(
                 "[sync_daemon] pulled %d memories from hub "
-                "(%d new inserts), cursor %d -> %d",
-                len(memories), inserted, cursor, next_cursor,
+                "(%d new inserts, %d repairs), cursor %d -> %d",
+                len(memories), inserted, updated, cursor, next_cursor,
             )
         else:
             logger.debug(

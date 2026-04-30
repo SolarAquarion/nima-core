@@ -97,11 +97,14 @@ def _clean(s) -> str | None:
     return str(s).replace("\x00", "")
 
 
-def ingest_memory(namespace, text, embedding_b64, created_at, origin_node, origin_local_id, user_id=""):
+def ingest_memory(namespace, text, embedding_b64, created_at, origin_node, origin_local_id, user_id="", layer=None):
     """Insert or update a memory node in PostgreSQL. Returns hub_memory_id.
 
     On conflict (same origin_node + origin_local_id), updates text, embedding,
-    who, and namespace so leaf-side edits propagate to the hub.
+    who, layer, and namespace so leaf-side edits propagate to the hub.
+
+    ``layer`` is optional for backward-compat with leaves running older
+    client code that doesn't yet send it.
     """
     emb_vec = None
     if embedding_b64:
@@ -114,6 +117,7 @@ def ingest_memory(namespace, text, embedding_b64, created_at, origin_node, origi
     clean_text = _clean(text)
     clean_on = _clean(origin_node)
     clean_who = _clean(user_id) if user_id else clean_on
+    clean_layer = _clean(layer)
 
     with _PGConn() as conn:
         cur = conn.cursor()
@@ -121,18 +125,19 @@ def ingest_memory(namespace, text, embedding_b64, created_at, origin_node, origi
             cur.execute(
                 "INSERT INTO memory_nodes "
                 "(namespace, text, embedding, created_at, origin_node, "
-                " origin_local_id, who, federation_sync_status) "
-                "VALUES (%s, %s, %s::vector, %s, %s, %s, %s, 'synced') "
+                " origin_local_id, who, layer, federation_sync_status) "
+                "VALUES (%s, %s, %s::vector, %s, %s, %s, %s, %s, 'synced') "
                 "ON CONFLICT (origin_node, origin_local_id) "
                 "WHERE origin_node IS NOT NULL AND origin_local_id IS NOT NULL "
                 "DO UPDATE SET "
                 "  text = EXCLUDED.text, "
                 "  embedding = COALESCE(EXCLUDED.embedding, memory_nodes.embedding), "
                 "  who = EXCLUDED.who, "
+                "  layer = COALESCE(EXCLUDED.layer, memory_nodes.layer), "
                 "  namespace = EXCLUDED.namespace "
                 "RETURNING id",
                 (clean_ns, clean_text, emb_vec, created_at,
-                 clean_on, origin_local_id, clean_who),
+                 clean_on, origin_local_id, clean_who, clean_layer),
             )
             conn.commit()
             row = cur.fetchone()
@@ -221,7 +226,7 @@ def pull_memories_pg(cursor, namespaces, origin_node, limit):
         cur = conn.cursor()
         try:
             cur.execute(
-                f"SELECT id, namespace, text, origin_node, created_at "
+                f"SELECT id, namespace, text, origin_node, created_at, who, layer "
                 f"FROM memory_nodes "
                 f"WHERE id > %s "
                 f"  AND namespace IN ({placeholders}) "
@@ -230,7 +235,7 @@ def pull_memories_pg(cursor, namespaces, origin_node, limit):
                 f"ORDER BY id ASC LIMIT %s",
                 (cursor, *ns_list, origin_node, limit),
             )
-            return [(r[0], r[1], r[2], r[3], r[4]) for r in cur.fetchall()]
+            return [(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in cur.fetchall()]
         finally:
             cur.close()
 
