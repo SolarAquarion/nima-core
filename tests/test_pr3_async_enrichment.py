@@ -173,6 +173,121 @@ def test_store_turn_honors_message_who_for_assistant_row(
     )
 
 
+def test_store_turn_promotes_to_pending_on_leaf(
+    cleanup_pr3_rows: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a leaf-role install with a configured hub, `_store_turn` must
+    write rows with federation_sync_status='pending' so sync_daemon
+    picks them up.
+
+    Pre-fix the INSERT relied on the column DEFAULT of 'local' and
+    nothing promoted rows to 'pending', so sync_daemon's
+    `WHERE federation_sync_status='pending'` query was always empty
+    and every fresh conversation turn stayed leaf-local forever.
+    """
+    from nima_core.api import server as srv
+    monkeypatch.setattr(srv, "NIMA_FEDERATION_ROLE", "leaf")
+    monkeypatch.setattr(srv, "NIMA_FEDERATION_HUB_URL", "http://hub.example:8766")
+
+    with TestClient(app) as client:
+        r = client.post(
+            "/memorize",
+            json={
+                "messages": [
+                    {"role": "user", "content": "leaf-promotion probe", "who": "david"},
+                    {"role": "assistant", "content": "leaf-promotion ack", "who": "lilu"},
+                ],
+                "userId": PR3_NS,
+                "sessionKey": "agent:main:leaf-probe",
+            },
+        )
+    assert r.status_code == 200
+    memory_id = r.json()["memory_id"]
+    assert memory_id is not None
+
+    raw = get_unified_conn(str(NIMA_DB_PATH))
+    try:
+        turn_id = raw.execute(
+            "SELECT turn_id FROM memory_nodes WHERE id = ?", (memory_id,)
+        ).fetchone()[0]
+        rows = raw.execute(
+            "SELECT layer, federation_sync_status FROM memory_nodes WHERE turn_id = ?",
+            (turn_id,),
+        ).fetchall()
+    finally:
+        raw.close()
+    by_layer = dict(rows)
+    # The TestClient lifespan starts sync_daemon, which immediately
+    # attempts to push pending rows. Against the unreachable test hub
+    # those pushes 5xx and the row transitions 'pending' → 'failed'.
+    # Either is a valid post-promotion state — what we're locking
+    # against is the pre-fix bug where the row stayed 'local' (i.e.
+    # never got picked up by sync_daemon at all).
+    promoted = {"pending", "failed"}
+    assert by_layer.get("input") in promoted, (
+        f"leaf-role input row must promote out of 'local' (pending or failed), "
+        f"got {by_layer!r}"
+    )
+    assert by_layer.get("output") in promoted, (
+        f"leaf-role output row must promote out of 'local' (pending or failed), "
+        f"got {by_layer!r}"
+    )
+    assert "local" not in by_layer.values(), (
+        f"no row should remain 'local' on a leaf-role install with a "
+        f"hub URL configured — got {by_layer!r}"
+    )
+
+
+def test_store_turn_keeps_local_when_no_federation(
+    cleanup_pr3_rows: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Standalone install (or hub role) must NOT promote rows. Pending
+    rows on a host without a hub URL would queue forever and confuse
+    the federation gauges. Locks the gate so the leaf-only promotion
+    in _store_turn doesn't drift into firing on every install.
+    """
+    from nima_core.api import server as srv
+    # Three negative scenarios — none should produce 'pending' rows.
+    # The third (leaf + whitespace-only hub URL) regresses the bare-
+    # truthy bug coderabbit flagged: pre-fix, "   " counted as truthy
+    # so rows queued as 'pending' against an unreachable destination.
+    for role, hub_url in [
+        ("hub", "http://hub.example:8766"),
+        ("leaf", ""),
+        ("leaf", "   "),
+    ]:
+        monkeypatch.setattr(srv, "NIMA_FEDERATION_ROLE", role)
+        monkeypatch.setattr(srv, "NIMA_FEDERATION_HUB_URL", hub_url)
+        with TestClient(app) as client:
+            r = client.post(
+                "/memorize",
+                json={
+                    "messages": [
+                        {"role": "user", "content": f"no-fed probe {role}/{hub_url!r}", "who": "david"},
+                    ],
+                    "userId": PR3_NS,
+                    "sessionKey": f"agent:main:no-fed-{role}",
+                },
+            )
+        assert r.status_code == 200
+        memory_id = r.json()["memory_id"]
+        assert memory_id is not None
+        raw = get_unified_conn(str(NIMA_DB_PATH))
+        try:
+            status = raw.execute(
+                "SELECT federation_sync_status FROM memory_nodes WHERE id = ?",
+                (memory_id,),
+            ).fetchone()[0]
+        finally:
+            raw.close()
+        assert status == "local", (
+            f"role={role!r} hub_url={hub_url!r} should keep status='local', "
+            f"got {status!r}"
+        )
+
+
 @NEEDS_OLLAMA
 def test_embedding_present_synchronously_after_memorize(
     cleanup_pr3_rows: None,

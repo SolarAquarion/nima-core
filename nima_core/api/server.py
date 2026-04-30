@@ -57,6 +57,7 @@ from nima_core.config import (  # noqa: E402
     NIMA_ENRICHMENT_BATCH,
     NIMA_ENRICHMENT_INTERVAL_SEC,
     NIMA_ENRICHMENT_WORKER_ENABLED,
+    NIMA_FEDERATION_HUB_URL,
     NIMA_FEDERATION_NODE_ID,
     NIMA_FEDERATION_ROLE,
     NIMA_HOME,
@@ -1605,6 +1606,31 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
     summary_input = input_text[:200]
     summary_output = output_text[:250]
 
+    # Federation push promotion. New conversation rows on a leaf-role
+    # install with a configured hub need to land as 'pending' so
+    # sync_daemon picks them up on the next push tick. The column
+    # DEFAULT is 'local' — that's the right default for system-internal
+    # writes (memory_pruner, dream consolidator, NER worker rows) which
+    # take other code paths into memory_nodes and shouldn't federate.
+    # _store_turn is the conversation turn path specifically — anything
+    # flowing through here is operator/agent traffic that DOES federate.
+    #
+    # Pre-fix this was implicit: rows landed as 'local' and nothing
+    # promoted them, so sync_daemon's WHERE federation_sync_status='pending'
+    # query was always empty and the federation push pipeline was
+    # silently dead for fresh writes on every leaf install.
+    # Strip the hub URL before checking truthiness — a whitespace-only
+    # NIMA_FEDERATION_HUB_URL would otherwise pass the bare-truthy test
+    # and we'd queue rows as 'pending' forever against an unreachable
+    # destination. .strip() returns "" for whitespace-only, which IS
+    # falsy, so the row keeps the 'local' DEFAULT.
+    _hub_url = (NIMA_FEDERATION_HUB_URL or "").strip()
+    federation_status = (
+        "pending"
+        if NIMA_FEDERATION_ROLE == "leaf" and _hub_url
+        else "local"
+    )
+
     # Brain-spatial: derive lobe from workspace path at ingest time (zero LLM cost)
     workspace_path = req.workspacePath or ""
     lobe = classify_lobe(workspace_path or None, input_who)
@@ -1664,22 +1690,23 @@ async def _store_turn(req: MemorizeRequest) -> Optional[int]:
                     """INSERT INTO memory_nodes
                        (timestamp, layer, text, summary, who, affect_json, session_key,
                         conversation_id, turn_id, fe_score, workspace_path, lobe, region, memory_type, cortex, namespace,
-                        dedup_hash)
-                       VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?, ?)""",
+                        dedup_hash, federation_sync_status)
+                       VALUES (?, 'input', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (timestamp, input_text, summary_input, input_who,
                      session_key, conversation_id, turn_id, workspace_path, lobe, input_region, input_memory_type, input_cortex,
-                     namespace, dedup_hash_current),
+                     namespace, dedup_hash_current, federation_status),
                 )
                 input_id = cur.lastrowid
 
                 cur = conn.execute(
                     """INSERT INTO memory_nodes
                        (timestamp, layer, text, summary, who, affect_json, session_key,
-                        conversation_id, turn_id, fe_score, workspace_path, lobe, region, memory_type, cortex, namespace)
-                       VALUES (?, 'output', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?)""",
+                        conversation_id, turn_id, fe_score, workspace_path, lobe, region, memory_type, cortex, namespace,
+                        federation_sync_status)
+                       VALUES (?, 'output', ?, ?, ?, '{}', ?, ?, ?, 0.6, ?, ?, ?, ?, ?, ?, ?)""",
                     (timestamp, output_text, summary_output, output_who,
                      session_key, conversation_id, turn_id, workspace_path, lobe, output_region, output_memory_type, output_cortex,
-                     namespace),
+                     namespace, federation_status),
                 )
                 output_id = cur.lastrowid
 
