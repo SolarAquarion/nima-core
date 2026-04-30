@@ -62,8 +62,17 @@ Add to `~/.hermes/.env` or your shell profile:
 # NIMA API endpoint (default: http://localhost:8766)
 export NIMA_API_URL=http://localhost:8766
 
-# Memory namespace — this is your user_id in NIMA
+# Memory namespace — this is your user_id in NIMA. Drives the
+# `userId` field on /memorize and /retrieve so Hermes' writes
+# land in the same pool as the rest of this operator's traffic.
 export NIMA_BOT_NAME=pinky
+
+# Canonical human-author identity stamped on user-role rows'
+# `who` column. Set this separately from NIMA_BOT_NAME — the
+# bot's name is never a valid fallback for the human's `who`,
+# and stamping the human's prompts with the bot's identity
+# breaks retrieval-by-author. Defaults to "human" when unset.
+export NIMA_HUMAN_WHO=david
 
 # Agent attribution stamped on assistant turns
 export NIMA_AGENT_ID=hermes@pinky
@@ -114,7 +123,12 @@ nima affect "I am worried"     # Analyze emotional tone
 nima test                      # Full connectivity test
 ```
 
-The CLI reads `~/.nima/.env` for `NIMA_API_PORT` (default 8766) and `NIMA_BOT_NAME`.
+The CLI reads `~/.nima/.env` for `NIMA_API_PORT` (default 8766),
+`NIMA_BOT_NAME` (namespace owner), and `NIMA_HUMAN_WHO` (canonical
+human author stamped on `nima memorize` writes — defaults to
+`"human"` when unset). `NIMA_BOT_NAME` is never a valid fallback
+for `NIMA_HUMAN_WHO`; set it separately if you care about
+retrieval-by-author.
 
 ## Tools
 

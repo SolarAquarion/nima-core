@@ -11,9 +11,14 @@ Usage:
     python nima_cli.py test            # Run a full connectivity test
 
 Environment (reads from ~/.nima/.env or shell):
-    NIMA_API_URL      — NIMA server URL (default: http://127.0.0.1:8000)
-    NIMA_BOT_NAME     — User ID for queries (default: $USER)
-    NIMA_AGENT_ID     — Agent identity (default: hermes@hostname)
+    NIMA_API_URL      — NIMA server URL (default: http://127.0.0.1:8766)
+    NIMA_BOT_NAME     — Memory namespace / userId for queries (default: $USER)
+    NIMA_HUMAN_WHO    — Canonical human-author stamped on user-role rows
+                        (default: "human"). Bot's name is never a valid
+                        fallback — keeps the human's `who` distinct from
+                        the namespace owner.
+    NIMA_AGENT_ID     — Agent identity stamped on assistant-role rows
+                        (default: hermes@hostname)
 """
 
 from __future__ import annotations
@@ -65,7 +70,23 @@ def _base_url() -> str:
 
 
 def _user_id() -> str:
+    """Memory namespace owner — used as `userId` on /memorize and /retrieve."""
     return _env("NIMA_BOT_NAME", os.environ.get("USER", "user"))
+
+
+def _human_who() -> str:
+    """Canonical human-author identity — stamped on user-role rows.
+
+    Mirrors the resolution shape used in __init__.py and the other hook
+    integrations (PR #355). NIMA_BOT_NAME is NEVER a valid fallback for
+    the human's `who` — that's what attributed every CLI-stored user
+    turn to the bot before this fix.
+
+    Strip + truthiness-check the env value: an explicitly-empty
+    `NIMA_HUMAN_WHO=""` (or whitespace) must NOT win the fallback chain,
+    or we'd write `who=""` and re-introduce the same drift class.
+    """
+    return _env("NIMA_HUMAN_WHO", "").strip() or "human"
 
 
 def _agent_id() -> str:
@@ -192,7 +213,7 @@ def cmd_memorize(args: argparse.Namespace) -> None:
     ts = int(time.time())
     result = _req("POST", "/memorize", {
         "messages": [
-            {"role": "user", "content": text, "who": _user_id()},
+            {"role": "user", "content": text, "who": _human_who()},
         ],
         "userId": _user_id(),
         "sessionKey": f"cli-{ts}",
@@ -275,7 +296,7 @@ def cmd_test(args: argparse.Namespace) -> None:
         ts = int(time.time())
         store = _req("POST", "/memorize", {
             "messages": [
-                {"role": "user", "content": "NIMA CLI test memory", "who": _user_id()},
+                {"role": "user", "content": "NIMA CLI test memory", "who": _human_who()},
             ],
             "userId": _user_id(),
             "sessionKey": f"cli-test-{ts}",

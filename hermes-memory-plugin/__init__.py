@@ -7,8 +7,15 @@ just forwards turns and recalls context.
 
 Environment variables (all optional):
   NIMA_API_URL        — NIMA FastAPI base URL (default: http://localhost:8766)
-  NIMA_BOT_NAME       — Memory namespace / user_id (default: $USER)
-  NIMA_AGENT_ID       — Agent attribution for assistant turns
+  NIMA_BOT_NAME       — Memory namespace / user_id (default: $USER). Drives
+                        the `userId` field on /memorize and /retrieve so
+                        Hermes' writes land in the same pool as the rest of
+                        this operator's bot/agent traffic.
+  NIMA_HUMAN_WHO      — Canonical human-author identity stamped on user-role
+                        rows' `who` column (default: "human"). MUST NEVER
+                        fall back to NIMA_BOT_NAME; the bot's name is not
+                        a valid attribution for the human's turn.
+  NIMA_AGENT_ID       — Agent attribution stamped on assistant-role rows
                         (default: hermes@<hostname>)
   NIMA_HOOK_TOP_K     — Recall depth for prefetch (default: 7)
   NIMA_MEMORY_TYPES   — Comma-separated memory type filter
@@ -254,6 +261,17 @@ class NimaMemoryProvider(MemoryProvider):
                 "env_var": "NIMA_BOT_NAME",
             },
             {
+                "key": "human_who",
+                "description": (
+                    "Canonical human-author identity stamped on user-role "
+                    "rows' `who` column. Set this to the operator's name so "
+                    "retrieval-by-author works; the bot's name is never a "
+                    "valid fallback. Defaults to 'human' when unset."
+                ),
+                "default": "human",
+                "env_var": "NIMA_HUMAN_WHO",
+            },
+            {
                 "key": "agent_id",
                 "description": "Agent attribution for assistant turns (e.g. hermes@host)",
                 "default": f"hermes@{socket.gethostname()}",
@@ -285,6 +303,19 @@ class NimaMemoryProvider(MemoryProvider):
         self._base_url = _env_with_fallback("NIMA_API_URL", DEFAULT_BASE_URL)
         self._user_id = _env_with_fallback("NIMA_BOT_NAME",
                                             os.environ.get("USER", "user"))
+        # Canonical human-author identity — stamped on user-role messages'
+        # `who` column. Pre-fix this code reused `_user_id` (which is
+        # NIMA_BOT_NAME, the bot's identity) for both the userId namespace
+        # AND the human's `who`, which mis-attributed every user turn to
+        # the bot. The two are different concepts and must come from
+        # different env vars; "human" is the safe last-resort fallback.
+        #
+        # Strip + truthiness-check the env value: an explicitly-empty
+        # `NIMA_HUMAN_WHO=""` (or whitespace) must NOT win the fallback
+        # chain, otherwise we'd write `who=""` and break attribution the
+        # same way we were trying to fix.
+        _hw_raw = _env_with_fallback("NIMA_HUMAN_WHO", "").strip()
+        self._human_who = _hw_raw or "human"
         try:
             host = socket.gethostname()
         except Exception:
@@ -455,7 +486,7 @@ class NimaMemoryProvider(MemoryProvider):
 
         sid = session_id or self._session_id
         messages = [
-            {"role": "user", "content": user_content, "who": self._user_id},
+            {"role": "user", "content": user_content, "who": self._human_who},
             {"role": "assistant", "content": assistant_content, "who": self._agent_id},
         ]
 
@@ -510,7 +541,7 @@ class NimaMemoryProvider(MemoryProvider):
                 if last_user or last_assistant:
                     self._client.memorize(
                         messages=[
-                            {"role": "user", "content": last_user or "(session end)", "who": self._user_id},
+                            {"role": "user", "content": last_user or "(session end)", "who": self._human_who},
                             {"role": "assistant", "content": last_assistant or "(session end)", "who": self._agent_id},
                         ],
                         user_id=self._user_id,
@@ -540,12 +571,20 @@ class NimaMemoryProvider(MemoryProvider):
 
         def _mirror() -> None:
             try:
+                # Agent-authored mirror: the agent itself called the
+                # built-in memory tool, so the `who` column should be
+                # the agent's id, not the human's. Earlier revisions
+                # stamped this with `_user_id` (the bot, wrong) and
+                # then `_human_who` (the human, also wrong since the
+                # human didn't write the mirror note). The role stays
+                # "user" because Hermes' buffer treats this as the
+                # input side of the mirror turn.
                 self._client.memorize(
                     messages=[
                         {
                             "role": "user",
                             "content": f"[{target}] {action}: {content}",
-                            "who": self._user_id,
+                            "who": self._agent_id,
                         },
                     ],
                     user_id=self._user_id,
@@ -573,9 +612,14 @@ class NimaMemoryProvider(MemoryProvider):
 
         def _store() -> None:
             try:
+                # The "user" turn here is the *parent agent* issuing a
+                # task to a subagent — not the human. Stamp it with
+                # `_agent_id` (the parent's identity) so retrieval
+                # filters like "show me everything david wrote" don't
+                # surface delegation prompts the human never typed.
                 self._client.memorize(
                     messages=[
-                        {"role": "user", "content": f"[delegation] Task: {task}", "who": self._user_id},
+                        {"role": "user", "content": f"[delegation] Task: {task}", "who": self._agent_id},
                         {"role": "assistant", "content": f"[delegation] Result: {result}", "who": self._agent_id},
                     ],
                     user_id=self._user_id,
@@ -707,7 +751,7 @@ class NimaMemoryProvider(MemoryProvider):
             try:
                 result = self._client.memorize(
                     messages=[
-                        {"role": "user", "content": args["text"], "who": self._user_id},
+                        {"role": "user", "content": args["text"], "who": self._human_who},
                     ],
                     user_id=self._user_id,
                     session_key=self._session_id,
