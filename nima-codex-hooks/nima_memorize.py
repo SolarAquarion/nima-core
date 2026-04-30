@@ -177,8 +177,32 @@ def main() -> None:
 
     cwd = (data.get("cwd") or os.getcwd()).strip()
     user_id = _env("NIMA_CODEX_USER_ID", "codex")
-    user_who = _env("NIMA_CODEX_HUMAN_WHO", _env("NIMA_BOT_NAME", "bot"))
-    agent_who = _env("NIMA_CODEX_AGENT_WHO", "codex")
+    # Resolve canonical human attribution. Order of preference:
+    #   1. NIMA_CODEX_HUMAN_WHO  — codex-specific override (rare)
+    #   2. NIMA_HUMAN_WHO        — canonical human identity (post-PR
+    #      #355; all hook integrations should converge on this)
+    #   3. "human"               — generic placeholder; never the bot
+    #
+    # Pre-fix this defaulted to NIMA_BOT_NAME, which stamped every
+    # Codex user prompt with the bot's name (e.g. who="lilu") and
+    # broke retrieval-by-author. The bot must NEVER be the fallback
+    # for a human-author column. Mirrors nima-claude-code-hooks's
+    # resolution shape.
+    #
+    # Note: an explicitly-empty env value (e.g. `export
+    # NIMA_CODEX_HUMAN_WHO=""`) must NOT win the fallback chain —
+    # otherwise we'd write `who=""` and break retrieval-by-author
+    # the same way we were trying to fix. Walk the chain manually
+    # and only accept a non-empty stripped value at each level.
+    user_who = ""
+    for key in ("NIMA_CODEX_HUMAN_WHO", "NIMA_HUMAN_WHO"):
+        candidate = _env(key, "").strip()
+        if candidate:
+            user_who = candidate
+            break
+    if not user_who:
+        user_who = "human"
+    agent_who = _env("NIMA_CODEX_AGENT_WHO", "").strip() or "codex"
 
     messages = []
     if user_text:
