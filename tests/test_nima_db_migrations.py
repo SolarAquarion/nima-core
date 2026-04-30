@@ -181,6 +181,88 @@ def test_legacy_stripped_db_reconciled_by_runner():
             os.unlink(path)
 
 
+def test_runner_connect_registers_json_changed_fields():
+    """The runner's connection helper must register NIMA's custom SQL
+    functions before handing the connection to a migration body.
+
+    Reproduces the Atlas hub bug: production installs accumulate triggers
+    on ``entities`` (``trg_entity_version_insert``, ``trg_entity_version``)
+    that call ``json_changed_fields(...)``. The runner used to open raw
+    ``sqlite3.connect`` without registering NIMA's custom functions, so
+    ANY migration body that did an INSERT into entities crashed when
+    the trigger fired::
+
+        sqlite3.OperationalError: no such function: json_changed_fields
+
+    Lock the contract: ``nima_runner._connect`` must produce a connection
+    where ``json_changed_fields`` is callable. If a future refactor drops
+    the registration, this test fails immediately rather than masquerading
+    as a migration bug on installs that have the triggers.
+    """
+    from nima_core.storage.migrations.nima_runner import _connect
+
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        conn = _connect(path)
+        try:
+            # Calling the function should not raise. We don't care about
+            # the exact return value — only that SQLite can resolve it
+            # via the connection's create_function registration.
+            row = conn.execute(
+                "SELECT json_changed_fields(NULL, '{\"a\": 1}')"
+            ).fetchone()
+            assert row is not None
+            # And it should also work in a trigger context — the
+            # production failure mode. Build a tiny entities/version
+            # pair locally and prove the trigger fires cleanly.
+            conn.executescript(
+                """
+                CREATE TABLE entities (
+                    id INTEGER PRIMARY KEY,
+                    attributes TEXT,
+                    first_seen INTEGER
+                );
+                CREATE TABLE entity_versions (
+                    id INTEGER PRIMARY KEY,
+                    entity_id INTEGER,
+                    version_number INTEGER,
+                    attributes TEXT,
+                    changed_fields TEXT,
+                    valid_from INTEGER
+                );
+                CREATE TRIGGER trg_entity_version_insert
+                AFTER INSERT ON entities
+                BEGIN
+                    INSERT INTO entity_versions (
+                        entity_id, version_number, attributes,
+                        changed_fields, valid_from
+                    ) VALUES (
+                        NEW.id, 1, NEW.attributes,
+                        json_changed_fields(NULL, NEW.attributes),
+                        NEW.first_seen
+                    );
+                END;
+                """
+            )
+            conn.execute(
+                "INSERT INTO entities (attributes, first_seen) VALUES (?, ?)",
+                ('{"x": 1}', 0),
+            )
+            count = conn.execute(
+                "SELECT COUNT(*) FROM entity_versions"
+            ).fetchone()[0]
+            assert count == 1, (
+                "trigger should have fired and inserted a row "
+                "(json_changed_fields registered correctly)"
+            )
+        finally:
+            conn.close()
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
 def test_runner_dry_run_does_not_record():
     """Dry run must not pollute nima_schema_version."""
     from nima_core.storage.migrations.nima_runner import get_pending, run

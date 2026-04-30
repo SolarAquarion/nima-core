@@ -43,6 +43,45 @@ logger = logging.getLogger("nima.migrations.nima_runner")
 DEFAULT_DB_PATH = str(_NIMA_DB_PATH)
 
 
+def _connect(nima_db_path: str, timeout: float = 30.0) -> sqlite3.Connection:
+    """Open the nima.db connection used by the migration runner.
+
+    Migrations bodies expect the same custom SQL functions the rest of
+    nima_core registers — chiefly ``json_changed_fields`` (used by
+    003_reconcile_entities_schema for change auditing). The runner used
+    to call ``sqlite3.connect`` directly, which produced a connection
+    without those functions and crashed migration 003 on any host
+    where 003 hadn't already been applied:
+
+        sqlite3.OperationalError: no such function: json_changed_fields
+
+    Centralize connection-opening here so every migration site picks up
+    the function registrations. Mirrors the registration block in
+    ``nima_core.storage.open.open_nima_db``; we don't import the full
+    ``open_nima_db`` because it pulls in unified_db and would cause an
+    import cycle when the runner is invoked from ``api.server`` lifespan.
+    """
+    conn = sqlite3.connect(nima_db_path, timeout=timeout)
+    try:
+        from nima_core.storage.open import _json_changed_fields
+        conn.create_function("json_changed_fields", 2, _json_changed_fields)
+    except (ImportError, sqlite3.Error) as exc:
+        # Fail fast. `json_changed_fields` is REQUIRED for any migration
+        # whose body inserts/updates a row that fires a versioning
+        # trigger (production triggers reference it directly). Silently
+        # swallowing the failure here just defers the crash to the
+        # migration body's first INSERT — which is exactly the opaque
+        # cross-host divergence this helper was added to eliminate.
+        # Close the half-set-up connection so the caller doesn't get a
+        # connection in an inconsistent state.
+        conn.close()
+        raise RuntimeError(
+            f"nima_runner._connect({nima_db_path!r}): failed to register "
+            f"json_changed_fields"
+        ) from exc
+    return conn
+
+
 @dataclass(frozen=True)
 class NimaMigration:
     """A standalone nima.db migration identified by version + module path."""
@@ -168,7 +207,7 @@ def get_pending(
         # Do NOT commit — caller owns the transaction boundary.
         return [m for m in _MIGRATIONS if m.version not in done]
 
-    _conn = sqlite3.connect(nima_db_path, timeout=30.0)
+    _conn = _connect(nima_db_path, timeout=30.0)
     try:
         done = _applied_versions(_conn)
         _conn.commit()
@@ -247,7 +286,7 @@ def run(
         results.append(enriched)
 
         if not dry_run:
-            conn = sqlite3.connect(nima_db_path, timeout=30.0)
+            conn = _connect(nima_db_path, timeout=30.0)
             try:
                 _record(conn, migration, audit)
                 conn.commit()
@@ -318,7 +357,7 @@ def nima_migration(
             nima_db_path: str = DEFAULT_DB_PATH,
             dry_run: bool = False,
         ) -> Dict[str, Any]:
-            conn = sqlite3.connect(nima_db_path, timeout=30.0)
+            conn = _connect(nima_db_path, timeout=30.0)
             conn.isolation_level = None
             try:
                 conn.execute("PRAGMA foreign_keys = ON")
