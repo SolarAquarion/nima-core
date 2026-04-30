@@ -482,9 +482,70 @@ function resolveBaseline(configValue) {
   return [...DEFAULT_BASELINE];
 }
 
+/**
+ * Resolve which python interpreter to spawn for precognition subcommands.
+ *
+ * Prior versions hardcoded `python3` as the fallback. The gateway service
+ * runs under launchd with a stripped PATH that resolves bare `python3` to
+ * the system Apple Command Line Tools build (currently 3.9), which has no
+ * `sqlean` and therefore cannot import `nima_core.storage.unified_db`.
+ * That made every `briefing`/`scan` call fail loudly while the actual
+ * working interpreter sat in the project venv. The chain below tries
+ * known-good locations in priority order so operators don't have to set
+ * pythonPath by hand on every host:
+ *
+ *   1. cfg.pythonPath              — explicit plugin override
+ *   2. process.env.NIMA_PYTHON     — env override (set in openclaw.json env)
+ *   3. <nimaCoreDir>/venv/bin/python3   (or .venv/) — project venv next to the package
+ *   4. $OPENCLAW_HOME/workspace/nima-core/venv/bin/python3 — canonical install
+ *   5. "python3"                   — last-resort PATH lookup
+ *
+ * We probe candidates with existsSync so a missing venv silently falls
+ * through; broken interpreters that exist but can't import the package
+ * are caught by the existing try/catch around execFileSync.
+ */
+function resolvePythonInterpreter(cfg, nimaCoreDir) {
+  if (cfg.pythonPath) return cfg.pythonPath;
+  if (process.env.NIMA_PYTHON) return process.env.NIMA_PYTHON;
+  // Layout differs between platforms: Unix venvs put the interpreter at
+  // `<venv>/bin/python3`, Windows venvs at `<venv>\Scripts\python.exe`.
+  // Probe both shapes so the same plugin works regardless of host.
+  const venvBins = process.platform === "win32"
+    ? [
+        ["Scripts", "python.exe"],
+        ["Scripts", "python3.exe"],
+      ]
+    : [
+        ["bin", "python3"],
+      ];
+  const candidates = [];
+  const probeDirs = [];
+  if (nimaCoreDir) {
+    probeDirs.push(join(nimaCoreDir, "venv"));
+    probeDirs.push(join(nimaCoreDir, ".venv"));
+  }
+  const openclawHome = process.env.OPENCLAW_HOME
+    || join(process.env.HOME || os.homedir(), ".openclaw");
+  probeDirs.push(join(openclawHome, "workspace", "nima-core", "venv"));
+  probeDirs.push(join(openclawHome, "workspace", "nima-core", ".venv"));
+  for (const venv of probeDirs) {
+    for (const bin of venvBins) {
+      candidates.push(join(venv, ...bin));
+    }
+  }
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  // Last-resort PATH lookup. Windows shells typically expose `python`
+  // (without the digit suffix); Unix shells expose `python3`. Honor
+  // whichever matches the host so the spawn doesn't fail with
+  // ENOENT just because the operator hasn't aliased one to the other.
+  return process.platform === "win32" ? "python" : "python3";
+}
+
 function runPrecognitionSubcommand(subcommand, cfg) {
-  const python = cfg.pythonPath || "python3";
   const nimaCoreDir = cfg.nimaCoreDir || join(dirname(__filename), "..");
+  const python = resolvePythonInterpreter(cfg, nimaCoreDir);
   const pythonPath = process.env.PYTHONPATH
     ? `${nimaCoreDir}${pathDelimiter}${process.env.PYTHONPATH}`
     : nimaCoreDir;
@@ -500,8 +561,8 @@ function runPrecognitionSubcommand(subcommand, cfg) {
 
 // Async version for modern capability handlers (non-blocking)
 async function runPrecognitionSubcommandAsync(subcommand, cfg) {
-  const python = cfg.pythonPath || "python3";
   const nimaCoreDir = cfg.nimaCoreDir || join(dirname(__filename), "..");
+  const python = resolvePythonInterpreter(cfg, nimaCoreDir);
   const pythonPath = process.env.PYTHONPATH
     ? `${nimaCoreDir}${pathDelimiter}${process.env.PYTHONPATH}`
     : nimaCoreDir;
@@ -721,7 +782,13 @@ function registerModernCapabilities(api, cfg, nimaApi, baseline, identityName, l
         //   log.debug?.("[nima-plugin] Injected dream insights");
         // }
 
-        const memories = await nimaApi.retrieve({
+        // nimaApi.retrieve() always returns { memories: [...], degraded: bool }
+        // (see src/nima-api.js JSDoc). Unwrap to the array — pre-fix this code
+        // bound the response object to `memories` and called .some() on it,
+        // which never matches the expected shape and threw "memories.some is
+        // not a function" on every retrieve attempt, silently disabling
+        // memory injection.
+        const { memories = [] } = await nimaApi.retrieve({
           query,
           topK: cfg.topK,
           types: cfg.memoryTypes,
@@ -928,7 +995,9 @@ function registerLegacyHooks(api, cfg, nimaApi, baseline, identityName, log) {
       const query = extractQueryFromEvent(event, ctx);
       if (!query) return;
       try {
-        const memories = await nimaApi.retrieve({
+        // Same unwrap-into-array pattern as the modern retrieve handler — see
+        // the comment block above the matching call site.
+        const { memories = [] } = await nimaApi.retrieve({
           query,
           topK: cfg.topK,
           types: cfg.memoryTypes,
