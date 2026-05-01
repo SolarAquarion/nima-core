@@ -117,6 +117,52 @@ def test_db_lock_state_dead_pid_warn(fresh_db, tmp_path):
     assert "dead PID" in result.summary
 
 
+def test_db_lock_state_rejects_forged_invalid_pids(fresh_db, tmp_path):
+    """Forged lock files (negative / zero / non-int PIDs) must NOT
+    reach os.kill — on POSIX, os.kill with a non-positive arg has
+    process-group semantics, undefined for a liveness probe.
+    Regression for PR #367 third-pass review."""
+    import json as _json
+    lock = tmp_path / "locks" / "writer.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    from nima_core.diagnostics import db_checks
+
+    # Include True/False — `bool` is an `int` subclass in Python and would
+    # slip past a naive `isinstance(pid, int)` check; the canonical
+    # contract rejects them explicitly.
+    for forged_pid in (-1, 0, -99999, 1.5, "not-an-int", True, False):
+        lock.write_text(_json.dumps({"pid": forged_pid, "host": "forge"}))
+        result = db_checks._db_lock_state()
+        # Should treat as "no PID" rather than calling os.kill on garbage
+        assert result.status is Status.OK, (
+            f"forged pid={forged_pid!r} produced status={result.status}"
+        )
+        assert "no PID" in result.summary, (
+            f"forged pid={forged_pid!r} summary={result.summary!r}"
+        )
+
+
+def test_db_lock_state_reads_json_format(fresh_db, tmp_path):
+    """Regression for PR #367 review feedback: writer_lock now writes a
+    JSON identity blob, not a bare-int PID. Doctor's parser must read
+    JSON form correctly — earlier tokenize-by-whitespace + int(tok)
+    silently regressed to "no PID" for every JSON lock file."""
+    import json as _json
+    lock = tmp_path / "locks" / "writer.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(_json.dumps({
+        "pid": 99999999,
+        "host": "test",
+        "acquired_at": 1234567890.0,
+    }))
+    from nima_core.diagnostics import db_checks
+    result = db_checks._db_lock_state()
+    # Must extract the dead PID from the JSON, not silently fall through
+    # to "no PID" — the failure mode before the fix.
+    assert result.status is Status.WARN
+    assert "dead PID 99999999" in result.summary
+
+
 def test_db_enrichment_coverage_empty_db(fresh_db):
     from nima_core.diagnostics import db_checks
     result = db_checks._db_enrichment_coverage()

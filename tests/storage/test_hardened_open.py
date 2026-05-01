@@ -102,12 +102,18 @@ def test_writer_lock_serializes_within_process(tmp_path: Path) -> None:
 
 
 def test_writer_lock_records_pid(tmp_path: Path) -> None:
+    """Lock file now stores a JSON identity blob (pid, start_time, host,
+    acquired_at) so contenders can run PID-reuse detection. The PID is
+    still front-and-center for doctor / observability."""
+    import json as _json
     lock_path = tmp_path / "writer.lock"
     from nima_core.storage import writer_lock
 
     with writer_lock(lock_path=lock_path, timeout=1.0):
-        contents = lock_path.read_text().strip()
-        assert contents == str(os.getpid())
+        ident = _json.loads(lock_path.read_text())
+        assert ident["pid"] == os.getpid()
+        assert ident["host"]  # whatever socket.gethostname() returns
+        assert ident["version"] == 1
 
 
 def _holder_child(lock_path: str, ready_fd: int, hold_seconds: float) -> None:

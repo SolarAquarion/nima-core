@@ -44,12 +44,14 @@ from __future__ import annotations
 import json as _json
 import logging
 import os
+import socket
 import sqlite3
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Generator, Optional, Union
+from typing import Any, Dict, Generator, Optional, Tuple, Union
 
 
 def _json_changed_fields(old_attrs: Optional[str], new_attrs: Optional[str]) -> str:
@@ -117,6 +119,228 @@ def _writer_lock_path() -> Path:
     locks_dir = base / "locks"
     locks_dir.mkdir(parents=True, exist_ok=True)
     return locks_dir / "writer.lock"
+
+
+# ── writer_lock identity / liveness helpers ────────────────────────────
+# We write a JSON blob into the lock file with PID, process start_time,
+# host, and acquired_at. On contention we read it back, classify the
+# holder (LIVE / DEAD / REUSED / UNKNOWN), and use that to decide whether
+# to wait for a real writer or fast-rotate a stale lock.
+#
+# PID-reuse defense: on Linux/macOS/Windows we resolve the holder PID's
+# process start_time via stdlib + a subprocess shim. If the recorded
+# start_time and the live process's start_time disagree, the recorded
+# PID has been reused — we treat that as STALE rather than blocking.
+
+_HOLDER_LIVE = "live"
+_HOLDER_DEAD = "dead"
+_HOLDER_REUSED = "reused"
+_HOLDER_UNKNOWN = "unknown"
+
+
+def _process_start_time(pid: int) -> Optional[float]:
+    """Best-effort process start time as epoch seconds for PID-reuse defense.
+
+    Returns ``None`` when we cannot determine it (permission, missing
+    process, unsupported platform). A ``None`` return falls back to
+    PID-alive checks only — safe but slightly weaker.
+    """
+    if pid <= 0:
+        return None
+    try:
+        if sys.platform.startswith("linux"):
+            # /proc/<pid>/stat field 22 is start_time in clock-ticks since boot.
+            # Convert via boot_time + ticks/SC_CLK_TCK. Procfs format is space-
+            # separated except for field 2 ("comm") which is wrapped in parens
+            # and may itself contain spaces — split after the trailing ')'.
+            with open(f"/proc/{pid}/stat", "rb") as fh:
+                raw = fh.read()
+            rparen = raw.rfind(b")")
+            if rparen < 0:
+                return None
+            tail = raw[rparen + 2:].split(b" ")
+            # field 22 → tail index 22 - 3 = 19 (1-based fields 1..2 already
+            # consumed by pid+comm before the split)
+            if len(tail) < 20:
+                return None
+            start_ticks = int(tail[19])
+            clk_tck = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+            with open("/proc/stat", "rb") as fh:
+                for line in fh:
+                    if line.startswith(b"btime "):
+                        boot = float(line.split()[1])
+                        return boot + (start_ticks / clk_tck)
+            return None
+
+        if sys.platform == "darwin":
+            # macOS: ps -o lstart= -p <pid> emits a fixed-width local timestamp
+            # like "Wed Apr 30 11:21:04 2026". Parse it; if parsing fails
+            # we just skip the start-time check.
+            res = subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(pid)],
+                capture_output=True, text=True, timeout=2.0, check=False,
+            )
+            if res.returncode != 0 or not res.stdout.strip():
+                return None
+            import time as _time
+            try:
+                tm = _time.strptime(res.stdout.strip(), "%a %b %d %H:%M:%S %Y")
+                return _time.mktime(tm)
+            except ValueError:
+                return None
+
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+                handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+                    PROCESS_QUERY_LIMITED_INFORMATION, False, pid,
+                )
+                if not handle:
+                    return None
+                try:
+                    creation = wintypes.FILETIME()
+                    exit_ = wintypes.FILETIME()
+                    kernel = wintypes.FILETIME()
+                    user = wintypes.FILETIME()
+                    ok = ctypes.windll.kernel32.GetProcessTimes(  # type: ignore[attr-defined]
+                        handle,
+                        ctypes.byref(creation),
+                        ctypes.byref(exit_),
+                        ctypes.byref(kernel),
+                        ctypes.byref(user),
+                    )
+                    if not ok:
+                        return None
+                    # FILETIME is 100ns ticks since 1601-01-01 UTC.
+                    ticks = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+                    return (ticks / 1e7) - 11644473600.0
+                finally:
+                    ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
+            except (OSError, AttributeError, ValueError):
+                return None
+
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+    return None
+
+
+def _read_holder(path: Path) -> Optional[Dict[str, Any]]:
+    """Read the lock file's holder identity.
+
+    Backward compat: a bare integer (legacy format from earlier NIMA
+    versions) is parsed into ``{"pid": N, "legacy": True}``. A holder
+    dict missing ``start_time`` falls back to PID-alive-only liveness.
+    Returns ``None`` for empty/missing/garbled files — caller treats
+    that as "owner unknown, fast-rotate is OK".
+    """
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    # Try JSON first; fall back to legacy bare-int format.
+    try:
+        parsed = _json.loads(raw)
+        if isinstance(parsed, dict):
+            pid = parsed.get("pid")
+            # Reject booleans explicitly — `bool` is a subclass of `int`
+            # in Python, so `{"pid": true}` would pass a naive
+            # `isinstance(pid, int)` check and then coerce to PID 1.
+            # That misclassifies corrupted JSON as "live PID 1" and
+            # blocks fast recovery.
+            if isinstance(pid, int) and not isinstance(pid, bool):
+                return parsed
+    except ValueError:
+        pass
+    try:
+        legacy_pid = int(raw)
+    except ValueError:
+        return None
+    return {"pid": legacy_pid, "legacy": True}
+
+
+def _classify_holder(holder: Optional[Dict[str, Any]]) -> Tuple[str, Optional[int]]:
+    """Classify the lock's recorded holder — drives the recovery decision.
+
+    Returns ``(status, pid)`` where status is one of:
+      * ``"live"``   — PID alive AND (start_time matches OR was unrecorded)
+      * ``"dead"``   — PID is gone; the kernel should already have released
+                       the flock unless an inherited fd is keeping it pinned
+      * ``"reused"`` — PID alive but start_time disagrees with what we
+                       recorded; the int has been recycled by the OS
+      * ``"unknown"``— missing/garbled lock file; rotate-on-doubt is fine
+
+    A ``None`` start_time on the holder side (legacy lock files, or
+    platforms where we couldn't read it) demotes the check to PID-alive
+    only — strictly weaker but never wrong-direction (we only fast-rotate
+    when we KNOW the holder is gone).
+    """
+    if not holder:
+        return _HOLDER_UNKNOWN, None
+    pid = holder.get("pid")
+    # bool is an int subclass — reject explicitly so a corrupted
+    # ``{"pid": true}`` blob doesn't get treated as PID 1.
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return _HOLDER_UNKNOWN, None
+    try:
+        os.kill(pid, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    except (OSError, ValueError):
+        # OSError: no permission to signal — process exists. Assume
+        # live (conservative: we wait rather than fast-rotate).
+        # ValueError: Windows raises this for some out-of-range PIDs;
+        # treat the same as "exists, can't probe" rather than crashing
+        # the contention loop.
+        alive = True
+    if not alive:
+        return _HOLDER_DEAD, pid
+    recorded = holder.get("start_time")
+    if not isinstance(recorded, (int, float)):
+        return _HOLDER_LIVE, pid
+    actual = _process_start_time(pid)
+    if actual is None:
+        # We recorded a start_time but can't verify it now (permission
+        # changed, /proc unavailable). Trust PID-alive — never the other
+        # way around, since false-DEAD would be a correctness bug.
+        return _HOLDER_LIVE, pid
+    # 2-second tolerance for clock-tick rounding across reboots.
+    if abs(actual - float(recorded)) > 2.0:
+        return _HOLDER_REUSED, pid
+    return _HOLDER_LIVE, pid
+
+
+def _write_holder_identity(fd: int) -> None:
+    """Persist our identity into the lock file for future contenders.
+
+    Writes JSON with PID, start_time (as we observe it for ourselves),
+    host, and acquired_at. Truncates first; the lock itself serializes
+    us so a partial write cannot be observed by another holder.
+    Failures are logged at DEBUG and ignored — diagnostics only,
+    correctness rests on the flock.
+    """
+    try:
+        ident: Dict[str, Any] = {
+            "pid": os.getpid(),
+            "host": socket.gethostname(),
+            "acquired_at": time.time(),
+            "version": 1,
+        }
+        st = _process_start_time(os.getpid())
+        if st is not None:
+            ident["start_time"] = st
+        payload = _json.dumps(ident).encode("utf-8")
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, payload)
+    except OSError as exc:
+        logger.debug("writer_lock: could not record identity: %s", exc)
 
 
 def open_nima_db(
@@ -241,53 +465,94 @@ def writer_lock(
     Notes
     -----
     Uses a non-blocking exclusive file lock in a polling loop so we
-    can cap wait time cleanly and release on Ctrl-C. Lock file
-    contents are the PID of the current holder — purely informational.
-    The lock itself mediates mutual exclusion.
+    can cap wait time cleanly and release on Ctrl-C. Lock file contents
+    are a JSON identity blob (pid, start_time, host, acquired_at) so
+    contenders can classify the holder as live / dead / reused before
+    deciding to wait or fast-rotate. Legacy bare-int PID files are
+    parsed for backward compatibility and treated as PID-alive-only.
 
     On POSIX (macOS + Linux): ``fcntl.flock(LOCK_EX | LOCK_NB)``.
     On Windows: ``msvcrt.locking(LK_NBLCK)`` on byte 0 of the lock
     file. Both backends release the lock automatically when the process
-    exits, so SIGKILL / task-kill cannot leave a stale lock.
+    exits, so a clean SIGKILL / task-kill never leaves a stale lock.
+    The stale-lock case we DO recover from is fork-inherited fds: if a
+    holder forked a child that didn't ``exec`` away (so FD_CLOEXEC
+    didn't fire) and the parent died, the kernel keeps the flock alive
+    via the inherited fd. Early-liveness probing classifies the holder
+    as ``dead`` in <1s and rotates the lock file inode so the inherited
+    fd is no longer blocking us.
+
+    .. note::
+       The rotation path has a small known race: if two contenders
+       both observe a stale lock at the same instant, both can rotate
+       and briefly hold "the" lock against different inodes (for the
+       few ms before the second rotator's path overwrite is observed
+       by future contenders). This race window is bounded — recovery
+       happens at most once per acquire — and the highest-value caller
+       (the API migration gate) runs idempotent SQL so the race is
+       harmless there. Backfill scripts running concurrently with a
+       crash recovery should be operator-staged, not run unattended.
     """
     path = lock_path or _writer_lock_path()
 
     def _open_lock_fd(p: Path) -> int:
         # O_CREAT so concurrent first-run doesn't race; O_RDWR so we can
-        # write our PID for diagnostics. Never truncate — holders of the
-        # lock must see a stable file.
-        fd = os.open(str(p), os.O_RDWR | os.O_CREAT, 0o644)
-        # FD_CLOEXEC: prevent child processes (subprocess.Popen, fork) from
-        # inheriting this fd. An inherited flock fd keeps the lock alive
-        # after the parent dies, which is the root cause of stale locks.
+        # write our identity for diagnostics. O_CLOEXEC at open time —
+        # vs setting FD_CLOEXEC after open — closes the race window
+        # where a fork() between open() and the fcntl() call could leak
+        # the fd to a child and pin the lock past our death.
+        flags = os.O_RDWR | os.O_CREAT
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
+        fd = os.open(str(p), flags, 0o644)
+        # Belt-and-suspenders: if O_CLOEXEC isn't honored (older kernels,
+        # macOS quirks), set FD_CLOEXEC explicitly. Best-effort on
+        # Windows where the concept is OS-handle-specific.
         try:
             import fcntl as _fcntl_mod
-            flags = _fcntl_mod.fcntl(fd, _fcntl_mod.F_GETFD)
-            _fcntl_mod.fcntl(fd, _fcntl_mod.F_SETFD, flags | _fcntl_mod.FD_CLOEXEC)
+            cur = _fcntl_mod.fcntl(fd, _fcntl_mod.F_GETFD)
+            _fcntl_mod.fcntl(fd, _fcntl_mod.F_SETFD, cur | _fcntl_mod.FD_CLOEXEC)
         except (ImportError, OSError):
-            pass  # Windows / fallback — best-effort
+            pass
         return fd
 
-    def _read_holder_pid(p: Path) -> Optional[int]:
-        try:
-            raw = p.read_text(encoding="utf-8").strip()
-            return int(raw) if raw else None
-        except (OSError, ValueError):
-            return None
+    def _try_rotate(current_fd: int, holder_status: str, holder_pid: Optional[int]) -> int:
+        """Verify the lock is still blocked, then rotate to a fresh inode.
 
-    def _pid_alive(pid: int) -> bool:
+        Returns the new fd (caller takes ownership). The verify step
+        protects against the common false-positive where the holder's
+        flock has actually been released by the kernel between our
+        first contention probe and now — in that case rotation would
+        be needless churn (and could race with another contender).
+        """
         try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
+            _flock_exclusive_nb(current_fd)
+            # The lock just became free — caller will detect via the
+            # outer loop's next iteration. Release immediately so the
+            # caller's break-on-acquire path can take it cleanly.
+            _flock_unlock(current_fd)
+            return current_fd
         except OSError:
-            return True  # no permission to signal = process exists
+            pass  # still blocked — safe to rotate
+        logger.warning(
+            "writer_lock: rotating stale lock %s (holder=%s pid=%s)",
+            path, holder_status, holder_pid,
+        )
+        try:
+            os.close(current_fd)
+        except OSError:
+            pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return _open_lock_fd(path)
 
     fd = _open_lock_fd(path)
     deadline = time.monotonic() + max(0.0, timeout)
     acquired = False
-    stale_rotated = False
+    stale_rotations = 0
+    probed = False
     try:
         while True:
             try:
@@ -297,65 +562,63 @@ def writer_lock(
             except OSError as _lock_exc:
                 if not _is_lock_contention(_lock_exc):
                     raise
+
+                # Early liveness probe — runs once on the first contention
+                # event rather than waiting for the deadline. If the
+                # holder is provably dead/reused we rotate immediately,
+                # cutting recovery from `timeout` seconds (e.g. 30s for
+                # the API startup gate) to a few hundred milliseconds.
+                # If the holder is live, fall through to the polling
+                # loop and wait normally.
+                if not probed:
+                    probed = True
+                    holder = _read_holder(path)
+                    probe_status, probe_pid = _classify_holder(holder)
+                    # UNKNOWN is ambiguous: a live holder briefly shows
+                    # an empty / partial file in the window between
+                    # ``ftruncate`` and ``write`` inside
+                    # ``_write_holder_identity``. Rotating during that
+                    # window would unlink a legitimately-held inode and
+                    # let a second writer in. Wait a short interval and
+                    # re-probe — much longer than any reasonable
+                    # identity-write completes in (microseconds), so a
+                    # mid-write race resolves to LIVE on re-read while
+                    # genuinely-corrupted lock files stay UNKNOWN and
+                    # are then treated as effectively stale.
+                    if probe_status == _HOLDER_UNKNOWN:
+                        time.sleep(0.05)
+                        holder = _read_holder(path)
+                        probe_status, probe_pid = _classify_holder(holder)
+                    if probe_status in (_HOLDER_DEAD, _HOLDER_REUSED, _HOLDER_UNKNOWN):
+                        if stale_rotations < 1:
+                            fd = _try_rotate(fd, probe_status, probe_pid)
+                            stale_rotations += 1
+                            continue
+
                 if time.monotonic() >= deadline:
-                    holder_pid = _read_holder_pid(path)
-                    holder = str(holder_pid) if holder_pid else "unknown"
-                    # Auto-recover: if the holder PID is dead, the flock
-                    # may be stuck on an inherited fd (fork-inherited
-                    # file descriptions keep flocks alive after the
-                    # parent exits). Rotate the lock file so we get a
-                    # fresh inode — inherited fds still point to the old
-                    # inode and cannot block us on the new one.
-                    if holder_pid and not _pid_alive(holder_pid) and not stale_rotated:
-                        # NOTE: there is a brief window during stale-lock rotation where
-                        # two processes could both acquire the lock; bounded to <5s by
-                        # the retry loop (deadline reset below); acceptable under normal
-                        # operation.
-                        logger.warning(
-                            "writer_lock: stale lock from dead PID %d — rotating %s",
-                            holder_pid, path,
-                        )
-                        # Wire Issue 17: verify flock is actually gone before
-                        # rotating — try non-blocking acquire on the current fd.
-                        # If EWOULDBLOCK, the lock is still live (fork-inherited fd
-                        # from a sibling we can't see); don't rotate in that case.
-                        try:
-                            _flock_exclusive_nb(fd)
-                            # We got the lock — nothing is actually blocking us;
-                            # the prior holder simply exited. No rotation needed.
-                            acquired = True
-                            break
-                        except OSError:
-                            pass  # lock still held — safe to rotate
-                        try:
-                            os.close(fd)
-                        except OSError:
-                            pass
-                        try:
-                            path.unlink()
-                        except OSError:
-                            pass
-                        fd = _open_lock_fd(path)
-                        stale_rotated = True
-                        deadline = time.monotonic() + 5.0  # short retry window
-                        continue
+                    # Re-read holder at deadline rather than reusing the
+                    # first-contention probe — over a 30s wait the lock
+                    # may have been handed off, and a stale repr in the
+                    # error message misleads ops triage.
+                    holder = _read_holder(path)
+                    cur_status, cur_pid = _classify_holder(holder)
+                    held_for = "?"
+                    if holder:
+                        acquired_at = holder.get("acquired_at")
+                        if isinstance(acquired_at, (int, float)):
+                            held_for = f"{time.time() - float(acquired_at):.1f}s"
+                    holder_repr = (
+                        f"pid={cur_pid} status={cur_status}"
+                        if cur_pid is not None else "unknown"
+                    )
                     raise TimeoutError(
                         f"writer_lock: could not acquire {path} within "
-                        f"{timeout:.0f}s (held by pid {holder}). "
+                        f"{timeout:.1f}s (holder: {holder_repr}, age={held_for}). "
                         "Stop the other writer or raise the timeout."
                     ) from None
                 time.sleep(0.2)
 
-        # Record our PID so doctor/other observers can report who
-        # holds the lock. Non-atomic write is fine — the lock itself
-        # serializes us.
-        try:
-            os.ftruncate(fd, 0)
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.write(fd, str(os.getpid()).encode("ascii"))
-        except OSError as exc:
-            logger.debug("writer_lock: could not record pid in %s: %s", path, exc)
-
+        _write_holder_identity(fd)
         yield path
     finally:
         if acquired:

@@ -306,8 +306,13 @@ def _db_lock_state() -> CheckResult:
             status=Status.OK,
             summary="writer.lock not present (no recent writer)",
         )
+    # Delegate parsing to the canonical reader so doctor follows the
+    # same JSON-or-legacy-bare-int rules writer_lock itself uses. Fixes
+    # a regression where the doctor's old whitespace-tokenize parser
+    # never extracted a PID from the new JSON identity blob.
+    from nima_core.storage.open import _read_holder
     try:
-        contents = lock_file.read_text(errors="replace").strip()
+        holder = _read_holder(lock_file)
     except OSError as exc:
         return CheckResult(
             name="db.lock_state",
@@ -315,13 +320,15 @@ def _db_lock_state() -> CheckResult:
             status=Status.WARN,
             summary=f"could not read writer.lock: {exc}",
         )
-    pid: Optional[int] = None
-    for tok in contents.split():
-        try:
-            pid = int(tok)
-            break
-        except ValueError:
-            continue
+    pid: Optional[int] = holder.get("pid") if holder else None
+    # Mirror the canonical holder contract from _classify_holder: only
+    # positive non-bool ints are a valid PID. Defensive in case the
+    # lock file was forged by a script bypassing the canonical writer.
+    # Without this, a `{"pid": -5}` blob would reach os.kill(-5, 0),
+    # which on POSIX has process-group semantics — undefined for a
+    # liveness probe.
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        pid = None
     if pid is None:
         return CheckResult(
             name="db.lock_state",
