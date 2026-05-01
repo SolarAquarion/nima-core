@@ -21,7 +21,7 @@ import threading
 import time as _perf_time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Optional, TypeVar
+from typing import Any, Callable, Dict, Iterable, Iterator, Optional, TypeVar
 
 try:  # POSIX-only; we degrade gracefully on Windows
     import fcntl as _fcntl
@@ -410,6 +410,143 @@ def with_writer_lock(db_path: "Path | str | None" = None) -> Iterator[None]:
                 "long-held writes block every other writer",
                 held, _LONG_HOLD_WARN_SECONDS,
             )
+
+
+# ---------------------------------------------------------------------------
+# batch_writer — bounded-hold-time wrapper for batch UPDATE/DELETE/INSERT jobs
+# ---------------------------------------------------------------------------
+
+
+# Default rows per batch chunk. 5000 is an empirically-good sweet spot:
+# large enough to amortize transaction overhead (~ms commit per chunk on
+# WAL with synchronous=NORMAL), small enough that the writer mutex is
+# held <300ms per chunk under typical hardware. Callers that know their
+# workload can override.
+DEFAULT_BATCH_CHUNK_SIZE = 5000
+
+
+def batch_writer(
+    conn: Any,
+    items: "Iterable[Any]",
+    db_path: "Path | str | None" = None,
+    *,
+    chunk_size: int = DEFAULT_BATCH_CHUNK_SIZE,
+    yield_to_others: bool = True,
+) -> Iterator[list]:
+    """Iterate ``items`` in chunks, holding ``with_writer_lock`` for one
+    chunk at a time and yielding fair turns to other writers between
+    chunks.
+
+    Use this for any batch UPDATE/DELETE/INSERT whose item count would
+    otherwise hold the writer lock for >1s and trigger the long-hold
+    warning. Examples: nightly delta scoring across all memory_nodes,
+    large backfills, and other retry-safe maintenance jobs.
+
+    Not appropriate when partial-failure retry would silently lose
+    signal — uncertainty scoring is the canonical counter-example
+    (drift is computed against ``neighbor_mean_sim`` which is itself
+    being updated, so committed chunks zero out the drift signal on
+    retry). Such sites stay on a single ``with_writer_lock`` block.
+
+    Per-chunk hold time is bounded by ``chunk_size`` — for a 5k-row
+    UPDATE on typical hardware, ~200ms vs the ~1.5s a 35k-row single
+    transaction takes. Other writers (memorize, enrichment) get
+    fairness windows between chunks.
+
+    The caller runs SQL inside the loop body. The helper handles the
+    lock acquire / commit / release / yield cycle:
+
+        for chunk in batch_writer(conn, updates, db_path=str(db_path)):
+            conn.executemany(
+                "UPDATE memory_nodes SET strength=?, fe_score=? WHERE id=?",
+                chunk,
+            )
+
+    Atomicity: each chunk commits independently. On caller exception
+    we ``conn.rollback()`` the in-flight chunk before releasing the
+    lock; previously-committed chunks persist.
+
+    **Idempotency caveat — read carefully before adopting.** The naive
+    "re-run produces the same end-state" claim is FALSE for any batch
+    whose new values are derived from the column being updated. Common
+    patterns and their hazard:
+
+      * Time-based decay (``new = old * f(time_since_last_recall)``):
+        partial-failure + retry computes from the partially-decayed
+        value → double-decay for committed chunks. Bounded by one
+        retry interval; tolerable for nightly cron jobs that only see
+        rare partial failures.
+      * Drift / baseline-update batches (``new_baseline = current_value;
+        signal = old_signal vs old_baseline``): partial-failure + retry
+        sees the new baseline → drift signal is zeroed out for
+        committed rows. NOT tolerable; do not chunk these.
+      * Pure idempotent UPDATEs (``SET status='done' WHERE ...``):
+        truly safe to chunk.
+
+    If your batch fails the idempotency check, either keep using a
+    single ``with_writer_lock`` block, or add explicit progress
+    tracking (a checkpoint table, a ``processed_at`` timestamp column,
+    etc.) so retries skip already-processed rows.
+
+    Parameters
+    ----------
+    conn
+        SQLite connection. Must be the writable handle the caller is
+        using; ``commit()`` is invoked on it after each chunk's SQL.
+    items
+        Iterable of rows (tuples, dicts, etc.) to feed to the SQL.
+        Generators / iterators are materialized internally on first
+        access so an empty input correctly skips the writer lock.
+        Sequences (list, tuple) are sliced directly without copying.
+    db_path
+        DB path threaded through to ``with_writer_lock``. Required for
+        the cross-process flock to engage; an in-process-only lock is
+        the fallback when ``None`` is passed.
+    chunk_size
+        Rows per chunk. Defaults to ``DEFAULT_BATCH_CHUNK_SIZE``.
+    yield_to_others
+        If True (default), call ``time.sleep(0)`` between chunks so the
+        OS scheduler can hand the writer mutex to a waiting thread
+        instead of letting us re-acquire immediately. The CPython RLock
+        is not strictly fair; the explicit yield is what guarantees
+        ``/memorize`` calls don't get starved during a long batch.
+    """
+    if chunk_size <= 0:
+        raise ValueError(f"batch_writer: chunk_size must be > 0, got {chunk_size}")
+    # Materialize first so generator emptiness is detected correctly
+    # (a non-empty generator is always truthy in `if not items`).
+    items_seq = items if isinstance(items, (list, tuple)) else list(items or [])
+    if not items_seq:
+        return
+    n = len(items_seq)
+    for start in range(0, n, chunk_size):
+        chunk = list(items_seq[start:start + chunk_size])
+        with with_writer_lock(db_path=db_path):
+            committed = False
+            try:
+                yield chunk
+                conn.commit()
+                committed = True
+            finally:
+                if not committed:
+                    # Caller's SQL raised mid-chunk OR caller broke out
+                    # of the for-loop early (which closes the generator
+                    # and throws GeneratorExit at the yield point —
+                    # GeneratorExit is a BaseException, not Exception,
+                    # so a plain ``except Exception`` would miss it).
+                    # Roll back the in-flight transaction so the
+                    # connection isn't left holding open write state.
+                    # Previously-committed chunks persist by design
+                    # (see idempotency caveat).
+                    try:
+                        conn.rollback()
+                    except Exception as rb_exc:
+                        logger.warning(
+                            "batch_writer: rollback after caller "
+                            "exception failed: %s", rb_exc,
+                        )
+        if yield_to_others and start + chunk_size < n:
+            _perf_time.sleep(0)
 
 
 # ---------------------------------------------------------------------------

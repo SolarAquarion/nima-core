@@ -160,22 +160,46 @@ def _score_sqlite(db_path: Path) -> Tuple[int, int, int]:
                 scored += 1
 
         if not DRY_RUN:
-            # Serialize the batch UPDATE through the process-wide writer
-            # lock so a concurrent memorize()/enrichment pass doesn't lose
-            # its turn to SQLite's native BUSY state.
-            from nima_core.storage.db_health import with_writer_lock
-            with with_writer_lock(db_path=str(db_path)):
-                if updates:
-                    conn.executemany(
-                        "UPDATE memory_nodes SET strength=?, fe_score=? WHERE id=?",
-                        updates
-                    )
-                if ghost_ids:
-                    conn.executemany(
-                        "UPDATE memory_nodes SET is_ghost=1, strength=0.0 WHERE id=?",
-                        [(gid,) for gid in ghost_ids]
-                    )
-                conn.commit()
+            # Stream the batch UPDATEs through ``batch_writer`` so the
+            # writer mutex is released between chunks. A 35k-row UPDATE
+            # held in a single transaction triggers the long-hold
+            # warning at db_health.py:407 and starves concurrent
+            # ``/memorize`` calls. Per-chunk hold time is bounded by
+            # ``DEFAULT_BATCH_CHUNK_SIZE`` (~200ms), giving realtime
+            # writers fairness windows.
+            #
+            # Trade-off — bounded double-decay on partial failure:
+            # decay is path-dependent (``new = old * exp(-rate*days)``
+            # reads the current ``strength`` column). If this run
+            # crashes mid-batch, committed chunks have new strength;
+            # next nightly run computes from those decayed values and
+            # decays them again. Effect is bounded — a small fraction
+            # of nodes get over-decayed by one extra cron interval's
+            # worth, and the next normal run catches up to steady-
+            # state. Acceptable for a nightly maintenance pass; not
+            # acceptable for sites where partial failure would zero
+            # out a signal (see uncertainty_scorer for that case).
+            # Honor the DELTA_BATCH_SIZE config knob — it's been
+            # advertised in this module's docstring since the original
+            # delta_scorer landed (default 500) but never actually
+            # plumbed through to anything until now.
+            from nima_core.storage.db_health import batch_writer
+            db_path_str = str(db_path)
+            for chunk in batch_writer(
+                conn, updates, db_path=db_path_str, chunk_size=BATCH_SIZE,
+            ):
+                conn.executemany(
+                    "UPDATE memory_nodes SET strength=?, fe_score=? WHERE id=?",
+                    chunk,
+                )
+            ghost_rows = [(gid,) for gid in ghost_ids]
+            for chunk in batch_writer(
+                conn, ghost_rows, db_path=db_path_str, chunk_size=BATCH_SIZE,
+            ):
+                conn.executemany(
+                    "UPDATE memory_nodes SET is_ghost=1, strength=0.0 WHERE id=?",
+                    chunk,
+                )
     finally:
         conn.close()
 

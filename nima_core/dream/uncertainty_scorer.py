@@ -422,11 +422,22 @@ class UncertaintyScorer:
                 (s["uncertainty"], s.get("_neighbor_mean_sim", 0.0), s["id"])
                 for s in scores
             ]
-            conn.executemany(
-                "UPDATE memory_nodes SET uncertainty = ?, neighbor_mean_sim = ? WHERE id = ?",
-                updates,
-            )
-            conn.commit()
+            # NOTE: this site is NOT a candidate for batch_writer
+            # chunked commits. ``neighbor_mean_sim`` is the stored
+            # baseline that drift is computed against; if a partial-
+            # failure run committed updates for chunks 1..k and then
+            # crashed, re-running would compute drift against the
+            # NEW baseline (zero drift) for those rows — silently
+            # suppressing legitimate uncertainty signals. Keep the
+            # single-transaction ``with_writer_lock`` semantics so
+            # partial work is rolled back and retries get full signal.
+            from nima_core.storage.db_health import with_writer_lock
+            with with_writer_lock(db_path=str(self.db_path)):
+                conn.executemany(
+                    "UPDATE memory_nodes SET uncertainty = ?, neighbor_mean_sim = ? WHERE id = ?",
+                    updates,
+                )
+                conn.commit()
             logger.info("Persisted uncertainty scores for %d memories.", len(updates))
             return len(updates)
         finally:
